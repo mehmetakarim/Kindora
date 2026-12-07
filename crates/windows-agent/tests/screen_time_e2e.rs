@@ -19,6 +19,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Windows'ta bütün agent'lar aynı adlandırılmış boruyu kullanır; bu dosyadaki
+/// testler aynı anda agent başlatırsa birbirinin agent'ına bağlanır. Her test
+/// bu kilidi tutarak sırayla çalışır (Unix'te de zararsızdır). Zehirlenmiş
+/// kilit (önceki test paniği) sonraki testi engellemez.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn agent_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_kindora-agent"))
 }
@@ -253,6 +263,7 @@ fn count_events(db: &Path, kind: &str) -> i64 {
 
 #[test]
 fn screen_time_policy_persistence_and_restart() {
+    let _serial = serial();
     let dir = std::env::temp_dir().join(format!("ks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -353,6 +364,7 @@ fn is_connected(e: &BridgeEvent) -> bool {
 /// sorup kullanım süresini göstermelidir.
 #[test]
 fn bridge_shows_screen_time_after_a_delayed_engine_start() {
+    let _serial = serial();
     let dir = std::env::temp_dir().join(format!("ks-race-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -457,6 +469,7 @@ fn alive(pid: u32) -> bool {
 /// BUG-012: test başarısız olduğunda (panik) başlattığı süreçler geride kalmaz.
 #[test]
 fn failing_test_does_not_leave_child_processes_behind() {
+    let _serial = serial();
     let dir = std::env::temp_dir().join(format!("ks-drop-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
