@@ -28,7 +28,9 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 - **Öncelik:** Yüksek
 - **Durum:** Devam ediyor.
   - Kapsam kararları K-1…K-10 verildi (2026-10-31).
-  - E.0 belgeleri ve E.1 düzeltmesi tamam. **Kısıtlama kodu (E.2+) başlamadı**; ADR-0016 onayı bekleniyor.
+  - E.0 belgeleri ve E.1 düzeltmesi tamam (2026-10-31).
+  - ADR-0016 mimari yönü kabul edildi; **E.2 saf durum makinesi tamam** (2026-12-07).
+  - Çekirdek henüz agent'a, helper'a veya ekrana **bağlı değil**; gerçek cihazda hiçbir kısıtlama etkin değil. E.3+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
   - Kısıtlama yalnız DEV dosyasıyla uygulanır; varsayılan 10 dk, mutlak sınır 30 dk; fail-open; geçici Win32 kısıtlama ekranı.
@@ -40,15 +42,23 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [x] **E.1 OBS-011 sağlamlaştırma** — kök neden gerçek Windows'ta doğrulandı ve düzeltildi ([BUG-011](solutions.md)).
     - Konsol kapanışı: düzeltme öncesi 3/3 UNCLEAN → sonrası 3/3 CLEAN.
     - Gerçek oturum kapatma: Lenovo'da isteğe bağlı, NOT RUN.
-  - [ ] E.2…E.10 (plan §8)
+  - [x] **E.2 kısıtlama durum makinesi ve güvenli zaman modeli** — `crates/restriction` (saf Rust; platform, UI, SQLite, IPC yok).
+    - Türler: `RestrictionState` (`Free` / `Restricted`), `RestrictionReason`, `ReleaseReason`, `RestrictionPolicy`, `RestrictionSnapshot`, `RestrictionTransition`; enjekte edilen `TimeSource`.
+    - 22 test: 19 senaryo (görev listesi 1–20), 2 değişmezlik testi, 1 kayıt biçimi testi.
+    - Zaman modeli ve garantilerin varsayımları: [ADR-0016 §13](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+  - [ ] E.3…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
-- **İlgili dosyalar:** `docs/plans/p1e-proposal.md`, [OBS-011](solutions.md).
+- **İlgili dosyalar:** `crates/restriction/`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
 - **Doğrulama sonucu (E.1):**
   - **Windows CI `windows-p1e1`** (gerçek `CTRL_CLOSE_EVENT`): 3/3 CLEAN; Windows birim testi PASS.
   - **macOS:** kök Rust testleri, fmt, clippy (+ `windows-session` için Windows hedefi) PASS.
   - **P1.A–P1.D regresyonu (`658dbb3`):** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/41163273749), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/41163273806), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/41163273805), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/41163273863), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/41163273809) — hepsi PASS.
     - p1d'de zamanlanmış kurtarma yeniden geçti.
     - Bilinçli sonlandırma (kill) testinde `previous_exit=unclean` beklendiği gibi sürüyor; düzeltme yalnız temiz kapanışı etkiler.
+- **Doğrulama sonucu (E.2, 2026-12-07):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS; `restriction` 22 test. Windows hedefli clippy (`restriction`, `windows-session`, `ipc-protocol`, `agent-core`) PASS.
+  - **Windows CI:** aşağıda (push sonrası).
+  - **NOT RUN (saf modülün kapsamı dışı):** gerçek Windows uykusu / yeniden başlatma / oturum kapanışı, boot kimliği, kısıtlama ekranı, servis kaybında ekranın kalkması, DEV dosyası ACL'i, SQLite v2, Lenovo.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-009 — P1.D: Bağımsız Session Helper ve güvenilir arka plan kullanım süresi

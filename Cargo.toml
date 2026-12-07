@@ -6,6 +6,7 @@ members = [
     "crates/windows-agent",
     "crates/windows-session",
     "crates/screen-time",
+    "crates/restriction",
 ]
 
 [workspace.package]

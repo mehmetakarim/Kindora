@@ -1,7 +1,7 @@
 # P1.E planı — Yerel Kindora kullanım kısıtlaması PoC'si (ölçüm odaklı)
 
 - **Tarih:** 2026-10-31 (öneri), 2026-10-31 (kapsam kararları)
-- **Durum:** **Kapsam onaylandı (K-1…K-10); uygulama başlamadı.**
+- **Durum:** **Kapsam onaylandı (K-1…K-10).** E.0, E.1 ve E.2 tamam; E.3+ başlamadı ve ayrı onay ister. Gerçek cihazda kısıtlama etkin değil.
   - Ürün kodu yazmak için önce **E.0 kapısı** geçilmelidir (§8): PoC kabul kriterleri ve geri alma yöntemi kesinleşir, ADR-0016 kullanıcı tarafından onaylanır.
   - **E.0 belgesi:** [ADR-0016 taslağı](../decisions/0016-yerel-kindora-kisitlamasi-poc.md). Kesin kararlar, zaman modeli, fail-open matrisi, kurtarma sınıflandırması ve kabul kriterleri orada; bu planla çelişirse ADR-0016 esas alınır.
   - Görev: [TASK-010](../tasks.md).
@@ -199,7 +199,7 @@ Kindora kullanım kısıtlamasının (ADR-0001) mevcut mimari üzerinde **yerel*
 |---|---|---|---|
 | **E.0** | **Kabul kriterleri + geri alma yöntemi + ADR-0016** (yalnız belge) | §3.2, §10 ve §11 kesin değerler; köprü rolü kararı (K-6); ADR-0016 taslağı | **Kullanıcı onayı olmadan E.2+ başlamaz** (ek koşul 7) |
 | **E.1** | **OBS-011 sağlamlaştırma** (K-9): oturum sonu / konsol kapanışında temiz çıkış izi | Küçük kod değişikliği + Windows CI testi + NOTE güncellemesi | E.0'dan bağımsız; ürün davranışı değişmez |
-| E.2 | `restriction` durum makinesi + §3.2 matrisi (saf modül) | Birim/benzetim testleri | E.0 |
+| E.2 | `restriction` durum makinesi + §3.2 matrisi (saf modül) — **tamamlandı (2026-12-07)**: `crates/restriction`, 22 test; [ADR-0016 §13](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | Birim/benzetim testleri | E.0 |
 | E.3 | SQLite v2 migration | v1 → v2 kayıpsız migration testleri, v1 fixture | E.2 |
 | E.4 | DEV denetim dosyası + ACL denetimi | Birim + Windows ACL testleri | E.2 |
 | E.5 | `GET_RESTRICTION` IPC + köprü snapshot | Protokol testleri, satır sınırı | E.2 |

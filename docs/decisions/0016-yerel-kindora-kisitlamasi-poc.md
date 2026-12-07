@@ -1,7 +1,10 @@
 # ADR-0016 — Yerel Kindora kısıtlaması PoC'si: durum/ekran ayrımı, zaman modeli, fail-open ve kurtarma
 
 - **Tarih:** 2026-10-31
-- **Durum:** **Taslak — kullanıcı onayı bekliyor.** Onaylanmadan P1.E.2 ve sonrası (kısıtlama kodu) başlamaz.
+- **Durum:** **Mimari yönü kabul edildi** (kullanıcı, P1.E.2 yetkilendirmesi, 2026-12-07).
+  - P1.E.2 (saf durum makinesi) uygulandı ve doğrulandı: §13.
+  - Sonraki her adım (E.3 SQLite v2 ve ötesi) ayrı kullanıcı onayı ister.
+  - Geçmiş: 2026-10-31'de taslak olarak yazıldı.
 - **Karar türü:** Teknik uygulama yöntemi (PoC)
 - **İlgili belgeler:** [P1.E planı](../plans/p1e-proposal.md), [ADR-0001](0001-kindora-kullanim-kilidi-ana-kontrol.md), [ADR-0012](0012-mevcut-windows-hesabinda-calisma.md), [ADR-0014](0014-yerel-kullanim-suresi-motoru.md), [ADR-0015](0015-bagimsiz-session-helper-ve-oturum-acilisi.md), [T0-A](../feasibility/T0-A-kindora-lock.md)
 
@@ -209,3 +212,110 @@
   - Fail-open nedeniyle kısıtlama yönetici, saat ve servis müdahalesiyle kolayca kalkar. Bu bilinçli bir PoC tercihidir; ürün güvenlik garantisi değildir.
   - Ekran sonlandırılabilir.
   - Uyku sonrası kısıtlama kalkabilir.
+
+## 13. P1.E.2 uygulama doğrulaması ve zaman modeli açıklamaları (2026-12-07)
+
+**Uygulama:** `crates/restriction` — saf Rust. Platform API'si, ekran, SQLite, IPC ve DEV dosyası yok; hiçbir şey kısıtlamayı kendiliğinden başlatmaz. Agent'a, helper'a veya masaüstüne henüz **bağlanmadı**.
+
+### 13.1 Zaman modeli — uygulanan kurallar
+
+§3 taslağını **daraltır veya netleştirir**; hiçbiri kısıtlamayı uzatmaz.
+
+- **Çalışma dönemi (`ClockEpoch`):** Monoton saat yalnız aynı dönem içinde karşılaştırılır.
+  - Dönem kimliğini çağıran verir. Monoton saatin sıfırlanmış olabileceği her durumda (süreç veya işletim sistemi yeniden başlaması) kimlik değişmelidir.
+  - Gerçek Windows boot kimliğinin toplanması bu aşamanın kapsamı dışındadır.
+- **Aynı dönem:**
+  - Süre monoton saatle tüketilir.
+  - `|Δduvar − Δmonoton| > 60 sn` → `clock_changed`.
+  - Monoton saat geri giderse → `monotonic_regressed`. Sıfırlanmış saat önceki dönemin devamı sayılmaz.
+- **Uyku (§3 kural 2 netleştirildi):**
+  - İşletim sistemi uyku bildirimi **varsa**: uyku süresi kısıtlamadan düşülür (`max(Δmonoton, Δduvar)`) ve kısıtlama sürebilir. Bildirim, saatin geri alınmasını örtemez.
+  - Bildirim **yoksa**: büyük sapma saat değişikliği sayılır ve kısıtlama kalkar.
+- **Dönem değişimi (§3 kural 3 netleştirildi):**
+  - Yalnız duvar saati kanıtı kalır.
+  - Duvar saati başlangıçtan veya son gözlemden önceyse → `clock_backwards`.
+  - Değilse aradaki sürenin **tamamı** kısıtlamadan düşülür ve kalan süre `min(istenen − tüketilen, son tarih − şimdi)` olur.
+- **Zaman kanıtı eksikse** (duvar saati, monoton saat veya dönem yok):
+  - Süren kısıtlama kalkar (`time_evidence_lost`).
+  - Yeni kısıtlama başlatılamaz.
+- **Taşma:** Bütün aritmetik denetimlidir.
+  - Son tarih hesabı taşarsa kısıtlama başlamaz.
+  - Tüketim sayacı taşarsa kısıtlama kalkar (`counter_overflow`).
+- **Sürerken gelen istekler:**
+  - Aynı `request_id` → değişiklik yok.
+  - Başka geçerli istek → reddedilir; süren kısıtlama aynen kalır.
+  - Geçersiz istek → fail-open (`invalid_request`), §4 "bozuk DEV dosyası" satırıyla uyumlu.
+
+### 13.2 Mutlak süre garantisi — hangi varsayımla geçerli
+
+| Garanti | Koşul |
+|---|---|
+| Tek uygulama ≤ 1800 sn ister; daha uzunu reddedilir (kısaltılmaz) | Koşulsuz |
+| `hard_deadline` uygulandığı anda hesaplanır ve hiçbir geçişte artmaz | Koşulsuz (bellekte). Kayıt dosyasını yeniden yazabilen yönetici hariç; aşağıya bakın. |
+| Kısıtlamanın geçerli sayıldığı toplam süre ≤ istenen süre; tekrarlanan istek uzatmaz | Çağıranın verdiği monoton saat ve dönem kimliği doğruysa |
+| Zaman kanıtı eksik, tutarsız veya şüpheli → `FREE` | Koşulsuz |
+| **Gerçek zamanda en geç `uygulama + istenen süre`** | **Varsayım:** dönem değişirken duvar saati "son gözlemden ileride ama gerçek zamandan geride" bir değere alınmamıştır |
+
+**Varsayımın sınırı:**
+
+- Duvar saati tek başına kapalı kalınan süreyi kanıtlayamaz.
+- Yönetici, yeniden başlatma sırasında saati tam bu aralığa alırsa kapalı kalınan süre eksik düşülür.
+- Bu durumda bile kalan süre **kayıttaki kalan bütçeyi aşamaz**; kısıtlama büyümez, yalnız gerçek zamanda daha geç biter.
+- Kapalıyken zaten kimse kısıtlanmaz; agent çalışmıyorken ekran fail-open'dır (D-5).
+
+**Varsayım kabul edilmezse:**
+
+- `RestrictionPolicy::resume_across_epoch = false` seçilir: dönem değişince kısıtlama **her zaman** kalkar (`epoch_changed`).
+- Varsayılan, §3 kural 3 gereği `true`'dur. Hangisinin ürün varsayılanı olacağı açık karardır (§13.5).
+
+**Kapsam dışı tehdit:** Kayıt dosyasını kendi içinde tutarlı biçimde yeniden yazabilen (yönetici) biri yeni bir kısıtlama kaydı üretebilir.
+
+- Böyle bir kayıt da ≤ 1800 sn ve "şimdiden en çok 30 dk sonra" sınırlarını aşamaz (test edildi).
+- Koruma, depolama ACL'idir (E.3/E.4).
+
+### 13.3 Fail-open matrisinin saf modüldeki karşılığı
+
+| §4 satırı | `ReleaseReason` | Test |
+|---|---|---|
+| Süre doldu | `expired` | s01/s04, s02 |
+| DEV `release` | `dev_release` (`ExternalRelease::Admin`) | s17 |
+| Bozuk DEV dosyası (sürerken) | `invalid_request` | s05 |
+| Saat sapması > 60 sn (ileri/geri) | `clock_changed` | s07, s08, s09 |
+| Duvar saati geri gitti | `clock_backwards` | s12 |
+| Bozuk SQLite / kurtarma | `storage_recovered` (`ExternalRelease::StorageRecovered`); bozuk kayıt: `invalid_serialized_state`, `inconsistent_state`, `unknown_state_version` | s14, s15, s17 |
+| Yeniden başlatma / oturum kapanışı | Devam (`RESTRICTION_RESUMED`) veya `expired` / `hard_deadline` / `clock_backwards` / `epoch_changed` | s10, s11, s13, s19 |
+| Uyku/uyanma | Devam veya `expired` / `clock_changed` | s09 |
+| Konsol oturumu değişti | Durum değişmez; `SURFACE_SESSION_CHANGED` | s05, s17 |
+| Kaldırma betiği | `uninstall` | s17 |
+| Agent iç hatası | `fail_open` (`ExternalRelease::InternalError`); iç tutarlılık denetimi | s17 |
+| Mutlak son tarih | `hard_deadline` | s06, s13 |
+| Zaman kanıtı kaybı (yeni) | `time_evidence_lost` | s20 |
+| Sayaç taşması (yeni) | `counter_overflow` | s16 |
+| Monoton saat geri gitti (yeni) | `monotonic_regressed` | s19 |
+
+**Saf modülde karşılığı olmayanlar (NOT RUN; sonraki adımlar):**
+
+- Servis çökünce ekranın ≤ 10 sn'de kalkması (D-5; helper ve ekran)
+- Helper sonlandırma, `SURFACE_LOST` / `SURFACE_RESTORED`
+- DEV dosyası ACL'i
+- Gerçek Windows uykusu, yeniden başlatma, oturum kapanışı ve boot kimliği
+- SQLite v2
+
+### 13.4 Değişmezlik testleri
+
+Bağımlılıksız, sabit tohumlu sözde rastgele diziler: 600 dizi × 250 adım. İşlemler: uygula (geçerli / geçersiz / tekrar), ilerle, saat oynat, uyku, yeniden yükle, bozuk kayıt, kanıt kaybı, oturum değişimi, serbest bırak.
+
+Her adımda doğrulananlar:
+
+- Kalan süre ≤ istenen ≤ 1800 sn.
+- Son tarih aynı kısıtlama boyunca değişmez.
+- Tüketim ≥ kısıtlı geçen monoton süre.
+- Kanıt yokken kilit kalmaz.
+
+Ayrıca 20.000 bozulmuş kayıt: sonuç ya `FREE` ya da sınırları içinde bir kısıtlamadır.
+
+### 13.5 Açık kararlar (§11'e ek)
+
+- **Dönem değişiminde devam mı, her zaman serbest mi** (`resume_across_epoch` varsayılanı): §13.2.
+- **Dönem kimliğinin Windows'ta nasıl üretileceği** (ör. açılış zamanı / boot sayacı ile süreç kimliği) ve agent'ın monoton saatinin süreç ömrüne mi sistem açılışına mı bağlanacağı: E.3/E.6'da.
+- **Uyku bildirimi:** P1.C'de Lenovo'da güç olayı gelmediği gözlendi ([NOTE-008](../solutions.md)). Bildirim gelmezse uyku sonrası kısıtlama kalkar (güvenli yön).

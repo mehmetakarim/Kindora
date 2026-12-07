@@ -4,8 +4,8 @@
 
 ## Son güncelleme
 
-- **Tarih:** 2026-10-31 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.0 (ADR-0016 taslağı) + P1.E.1 (BUG-011 düzeltmesi)
+- **Tarih:** 2026-12-07 (+03, Europe/Istanbul)
+- **Güncelleyen:** Claude Code — P1.E.2 (kısıtlama durum makinesi, saf Rust)
 
 ## Git durumu (son kontrol)
 
@@ -20,12 +20,13 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): Planlandı.** Kapsam onaylandı (K-1…K-10, 2026-10-31). Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md).
+**TASK-010 (P1.E): E.2 tamam; E.3 için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (mimari yönü kabul edildi).
 
-- P1.E ürün kodu **başlamadı**.
-- Kısıtlama kodu (E.2+) için önce **E.0 kapısı** gerekir: PoC kabul kriterleri, geri alma yöntemi ve ADR-0016 kullanıcı onayıyla kesinleşir.
-- **E.0:** [ADR-0016 taslağı](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) hazır; **onay bekliyor**.
-- **E.1:** BUG-011 düzeltildi. `ctrlc` konsol kapanışında hemen dönüyordu; Windows'ta artık `console_ctrl.rs` var. CI'da gerçek konsol kapanışında 3/3 CLEAN.
+- **E.0 / E.1:** tamam (ADR-0016; BUG-011 konsol kapanışı düzeltmesi).
+- **E.2:** `crates/restriction` — saf durum makinesi ve zaman modeli, 22 test.
+  - Agent'a, helper'a veya ekrana **bağlı değil**. Gerçek cihazda kısıtlama **etkin değil**.
+  - Garantilerin varsayımları: ADR-0016 §13.2.
+- **Başlamadı:** E.3 (SQLite v2) ve sonrası; DEV dosyası, IPC, ekran.
 
 **Kapanan aşamalar (geliştirme/test kabulü; üretim yayını değildir):**
 
@@ -82,8 +83,8 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. Kullanıcıdan ADR-0016 onayını al; gerekirse §11 açık kararlarını netleştir.
-2. Onay gelirse **E.2:** `restriction` durum makinesi ve zaman modeli (saf modül, benzetim saatiyle §4 matrisi testleri). Ürün yüzeyi yok.
+1. Kullanıcı onayıyla **E.3 — SQLite v2:** `restriction_state` tablosu, v1 → v2 kayıpsız migration (v1 fixture + karma karşılaştırması), eski sürümün v2 dosyayı bozmadığı testi, `RestrictionMachine::to_json` / `restore` ile kayıt.
+2. E.3'ten önce karara bağlanacaklar (ADR-0016 §13.5): `resume_across_epoch` varsayılanı ve dönem kimliğinin kaynağı.
 
 ## İlgili belgeler
 
