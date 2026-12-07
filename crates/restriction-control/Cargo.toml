@@ -1,0 +1,16 @@
+[package]
+name = "restriction-control"
+description = "Kindora DEV restriction control file (P1.E.4): strict parsing and Windows file/ACL trust evaluation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+restriction = { path = "../restriction" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

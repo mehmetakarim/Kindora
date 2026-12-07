@@ -8,6 +8,7 @@ members = [
     "crates/screen-time",
     "crates/restriction",
     "crates/restriction-store",
+    "crates/restriction-control",
 ]
 
 [workspace.package]

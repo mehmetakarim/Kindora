@@ -211,6 +211,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "restriction-control"
+version = "0.1.0"
+dependencies = [
+ "restriction",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "restriction-store"
 version = "0.1.0"
 dependencies = [
