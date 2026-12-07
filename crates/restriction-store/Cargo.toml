@@ -1,0 +1,18 @@
+[package]
+name = "restriction-store"
+description = "Kindora restriction persistence adapter (P1.E.3): SQLite schema v2 migration and atomic restriction state storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+restriction = { path = "../restriction" }
+rusqlite.workspace = true
+
+[dev-dependencies]
+# Gerçek v1 şeması ve "eski sürüm" kod yolu (P1.C/P1.D deposu) testlerde kullanılır.
+screen-time.workspace = true
+ipc-protocol.workspace = true
+serde_json.workspace = true

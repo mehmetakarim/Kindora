@@ -30,7 +30,8 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - Kapsam kararları K-1…K-10 verildi (2026-10-31).
   - E.0 belgeleri ve E.1 düzeltmesi tamam (2026-10-31).
   - ADR-0016 mimari yönü kabul edildi; **E.2 saf durum makinesi tamam** (2026-12-07).
-  - Çekirdek henüz agent'a, helper'a veya ekrana **bağlı değil**; gerçek cihazda hiçbir kısıtlama etkin değil. E.3+ ayrı onay bekliyor.
+  - **E.3 SQLite v2 kalıcılık adaptörü kodlandı ve macOS'ta test edildi** (2026-12-07); Windows CI regresyonu tamamlanmadan tam PASS sayılmaz.
+  - Çekirdek ve adaptör henüz agent'a, helper'a veya ekrana **bağlı değil**; gerçek cihazda hiçbir kısıtlama etkin değil ve hiçbir veritabanı v2'ye yükseltilmedi. E.4+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
   - Kısıtlama yalnız DEV dosyasıyla uygulanır; varsayılan 10 dk, mutlak sınır 30 dk; fail-open; geçici Win32 kısıtlama ekranı.
@@ -46,9 +47,14 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Türler: `RestrictionState` (`Free` / `Restricted`), `RestrictionReason`, `ReleaseReason`, `RestrictionPolicy`, `RestrictionSnapshot`, `RestrictionTransition`; enjekte edilen `TimeSource`.
     - 22 test: 19 senaryo (görev listesi 1–20), 2 değişmezlik testi, 1 kayıt biçimi testi.
     - Zaman modeli ve garantilerin varsayımları: [ADR-0016 §13](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
-  - [ ] E.3…E.10 (plan §8) — başlamadı.
+  - [x] **E.3 SQLite v2 kalıcılığı ve güvenli geçiş** — `crates/restriction-store` (adaptör; çekirdek SQLite'tan bağımsız kaldı).
+    - Zaman kararları uygulandı: varsayılan `resume_across_epoch = false`; dönem değişince `FREE` / `epoch_changed` ([ADR-0016 §14.1](decisions/0016-yerel-kindora-kisitlamasi-poc.md)).
+    - v1 → v2: yalnız `restriction_state` tablosu; tek transaction; idempotent; v0 ve v3+ dosyalarına yazılmaz.
+    - `load` / `save` / `clear` / `schema_version` / `migrate`; kalıcılık hatalarında güvenli yön (`PersistedMachine`).
+    - 12 test, zorunlu 18 maddeyi kapsar (eşleme aşağıda).
+  - [ ] E.4…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
-- **İlgili dosyalar:** `crates/restriction/`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
+- **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `ci/p1e3-old-binary-v2.ps1`, `.github/workflows/windows-p1e3.yml`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
 - **Doğrulama sonucu (E.1):**
   - **Windows CI `windows-p1e1`** (gerçek `CTRL_CLOSE_EVENT`): 3/3 CLEAN; Windows birim testi PASS.
   - **macOS:** kök Rust testleri, fmt, clippy (+ `windows-session` için Windows hedefi) PASS.
@@ -57,8 +63,33 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Bilinçli sonlandırma (kill) testinde `previous_exit=unclean` beklendiği gibi sürüyor; düzeltme yalnız temiz kapanışı etkiler.
 - **Doğrulama sonucu (E.2, 2026-12-07):**
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS; `restriction` 22 test. Windows hedefli clippy (`restriction`, `windows-session`, `ipc-protocol`, `agent-core`) PASS.
-  - **Windows CI:** aşağıda (push sonrası).
+  - **Windows CI (`686802a`):** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47906190497), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47906190414), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47906190454), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47906190403) PASS; `restriction` testleri Windows'ta da geçti.
+    - [p1d 47906190475](https://github.com/mehmetakarim/Kindora/actions/runs/47906190475): yazım anında Rust test adımında 50 dakikayı aşkın süredir bekliyordu (olağan süre birkaç dakika). Sonucu ve kök nedeni E.3 kaydında.
   - **NOT RUN (saf modülün kapsamı dışı):** gerçek Windows uykusu / yeniden başlatma / oturum kapanışı, boot kimliği, kısıtlama ekranı, servis kaybında ekranın kalkması, DEV dosyası ACL'i, SQLite v2, Lenovo.
+- **Doğrulama sonucu (E.3, 2026-12-07):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS. `restriction` 23 test (yeni varsayılan için 1 senaryo eklendi), `restriction-store` 12 test.
+  - **Zorunlu 18 madde → test** (`crates/restriction-store/tests/sqlite_v2.rs`):
+
+    | Madde | Test |
+    |---|---|
+    | 1–4: geçiş, tablolar, satırlar, içerik karması | `t01_to_t04` |
+    | 5: geçiş ortasında hata (iki ayrı adımda + gerçek SQLite hatası) | `t05` |
+    | 6: ikinci geçiş | `t06` |
+    | 7–9: bozuk JSON, eksik alan, bilinmeyen kayıt sürümü | `t07_t08_t09` |
+    | 10: bilinmeyen SQLite sürümü | `t10` |
+    | 11: atomik güncelleme | `t11` |
+    | 12: `clear` tekrarı | `t12` |
+    | 13: yazma hatası | `t13` |
+    | 14: yeni dönem | `t14` |
+    | 15–16: eski sürüm | `t15_t16` |
+    | 17–18: kullanım süreleri | `t17_t18` |
+    | Ek: örnek veritabanının gerçek v1 şemasıyla aynı olduğu | `t00` |
+
+  - **Eski sürüm uyumluluğu:**
+    - Depo kodu düzeyinde (agent'ın bugünkü deposu = P1.C/P1.D kodu, `584f4d1`'den beri değişmedi): v2 dosya bayt düzeyinde değişmedi; eski sürüm bellek içi çalıştı.
+    - Yayımlanmış `p1d-windows-test.1` ikilisiyle: Windows CI (`windows-p1e3`), sonuç aşağıda.
+  - **Windows CI:** aşağıda (push sonrası). Tüm regresyon bitmeden E.3 tam PASS sayılmaz.
+  - **NOT RUN:** gerçek Lenovo veritabanında geçiş (agent adaptörü kullanmıyor), güç kesintisinde geçiş, DEV dosyası, ekran, IPC.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-009 — P1.D: Bağımsız Session Helper ve güvenilir arka plan kullanım süresi

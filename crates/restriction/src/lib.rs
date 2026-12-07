@@ -30,9 +30,10 @@
 //!   değerin gerisine alınmadığı ama gerçek zamandan geride bırakıldığı** bir
 //!   müdahale olmadığını varsayar. Duvar saati tek başına kapalı kalınan süreyi
 //!   kanıtlayamaz. Böyle bir müdahalede bile kalan süre, kayıttaki kalan
-//!   bütçeyi aşamaz. Bu varsayım kabul edilemiyorsa
-//!   [`RestrictionPolicy::resume_across_epoch`] kapatılır: dönem değişince
-//!   kısıtlama her zaman kalkar.
+//!   bütçeyi aşamaz. Bu varsayım **kabul edilmedi** (ADR-0016 §14): varsayılan
+//!   politikada [`RestrictionPolicy::resume_across_epoch`] kapalıdır ve dönem
+//!   değişince kısıtlama her zaman kalkar. Dönemler arası devam yalnız açıkça
+//!   seçilen politikayla mümkündür.
 
 pub mod machine;
 pub mod persist;

@@ -5,7 +5,7 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-07 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.2 (kısıtlama durum makinesi, saf Rust)
+- **Güncelleyen:** Claude Code — P1.E.3 (SQLite v2 kalıcılık adaptörü)
 
 ## Git durumu (son kontrol)
 
@@ -20,13 +20,14 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): E.2 tamam; E.3 için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (mimari yönü kabul edildi).
+**TASK-010 (P1.E): E.3 kodlandı; Windows CI regresyonu ve E.4 onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman modeli, §14 zaman kararları + SQLite v2).
 
-- **E.0 / E.1:** tamam (ADR-0016; BUG-011 konsol kapanışı düzeltmesi).
-- **E.2:** `crates/restriction` — saf durum makinesi ve zaman modeli, 22 test.
-  - Agent'a, helper'a veya ekrana **bağlı değil**. Gerçek cihazda kısıtlama **etkin değil**.
-  - Garantilerin varsayımları: ADR-0016 §13.2.
-- **Başlamadı:** E.3 (SQLite v2) ve sonrası; DEV dosyası, IPC, ekran.
+- **E.0 / E.1 / E.2:** tamam.
+- **Zaman kararı:** varsayılan `resume_across_epoch = false`. Dönem = agent süreç ömrü; dönem değişince `FREE` / `epoch_changed`. PID tek başına kimlik değildir.
+- **E.3:** `crates/restriction-store` — şema v2 (yalnız `restriction_state` tablosu), tek transaction'lı geçiş, `load`/`save`/`clear`, güvenli hata davranışı. 12 test; çekirdek 23 test.
+  - Agent adaptörü **kullanmıyor**; agent deposu v1'de. Gerçek veritabanı yükseltilmedi; kısıtlama **etkin değil**.
+  - Eski P1.D depo kodu v2 dosyayı değiştirmeden bellek içi çalışır. O sırada geçmişi görmez ve yeni süreyi kalıcı yazmaz.
+- **Başlamadı:** E.4 (DEV denetim dosyası + ACL) ve sonrası; agent entegrasyonu, IPC, ekran.
 
 **Kapanan aşamalar (geliştirme/test kabulü; üretim yayını değildir):**
 
@@ -83,8 +84,8 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. Kullanıcı onayıyla **E.3 — SQLite v2:** `restriction_state` tablosu, v1 → v2 kayıpsız migration (v1 fixture + karma karşılaştırması), eski sürümün v2 dosyayı bozmadığı testi, `RestrictionMachine::to_json` / `restore` ile kayıt.
-2. E.3'ten önce karara bağlanacaklar (ADR-0016 §13.5): `resume_across_epoch` varsayılanı ve dönem kimliğinin kaynağı.
+1. `windows-p1d` ve `windows-p1e3` sonuçlarını TASK-010'a işle. Tüm regresyon bitmeden E.3 tam PASS değildir.
+2. Kullanıcı onayıyla **E.4 — DEV denetim dosyası + ACL doğrulaması** (saf ayrıştırma + Windows ACL testleri; agent'a bağlamadan). Agent entegrasyonu (dönem kimliği üretimi, depo v2, yedek/geri dönüş) ayrı adım.
 
 ## İlgili belgeler
 

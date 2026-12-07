@@ -3,6 +3,7 @@
 - **Tarih:** 2026-10-31
 - **Durum:** **Mimari yönü kabul edildi** (kullanıcı, P1.E.2 yetkilendirmesi, 2026-12-07).
   - P1.E.2 (saf durum makinesi) uygulandı ve doğrulandı: §13.
+  - Zaman güvenliği kararları (dönem değişiminde serbest bırakma, dönem = agent süreç ömrü) ve P1.E.3 (SQLite v2 adaptörü): §14.
   - Sonraki her adım (E.3 SQLite v2 ve ötesi) ayrı kullanıcı onayı ister.
   - Geçmiş: 2026-10-31'de taslak olarak yazıldı.
 - **Karar türü:** Teknik uygulama yöntemi (PoC)
@@ -316,6 +317,106 @@ Ayrıca 20.000 bozulmuş kayıt: sonuç ya `FREE` ya da sınırları içinde bir
 
 ### 13.5 Açık kararlar (§11'e ek)
 
-- **Dönem değişiminde devam mı, her zaman serbest mi** (`resume_across_epoch` varsayılanı): §13.2.
+- ~~**Dönem değişiminde devam mı, her zaman serbest mi** (`resume_across_epoch` varsayılanı): §13.2.~~ — karara bağlandı: her zaman serbest (§14.1).
 - **Dönem kimliğinin Windows'ta nasıl üretileceği** (ör. açılış zamanı / boot sayacı ile süreç kimliği) ve agent'ın monoton saatinin süreç ömrüne mi sistem açılışına mı bağlanacağı: E.3/E.6'da.
 - **Uyku bildirimi:** P1.C'de Lenovo'da güç olayı gelmediği gözlendi ([NOTE-008](../solutions.md)). Bildirim gelmezse uyku sonrası kısıtlama kalkar (güvenli yön).
+
+## 14. Zaman güvenliği kararları ve P1.E.3 — SQLite v2 kalıcılığı (2026-12-07)
+
+### 14.1 Kullanıcı kararları (P1.E.3 yetkilendirmesi)
+
+| Karar | İçerik |
+|---|---|
+| Z-1 | `RestrictionPolicy::resume_across_epoch = false` **varsayılandır**. |
+| Z-2 | Dönem değiştiğinde etkin kısıtlama `FREE` olur; neden `epoch_changed` olarak kaydedilir. |
+| Z-3 | Dönem kimliği **agent süreç ömrüne** bağlıdır; her agent süreci yeni ve benzersiz bir kimlik kullanır. |
+| Z-4 | PID tek başına dönem kimliği sayılmaz (PID'ler yeniden kullanılır). |
+| Z-5 | Windows boot kimliği bu aşamada gerekli değildir. |
+| Z-6 | Agent entegrasyonu sonraki aşamadır; E.3 Windows süreç/servis davranışını değiştirmez. |
+
+**Bu kararların değiştirdikleri (tarihsel kayıt korunur):**
+
+- §3 kural 3 ve §13.1 "dönem değişimi" maddesi, kısıtlamanın duvar saati kanıtıyla **sürmesini** öngörüyordu (`resume_across_epoch = true`).
+  - Gerekçesi şuydu: yeniden başlatma ve oturum kapanışı kısıtlamayı kolayca bitirmesin; kapalı kalınan süre kısıtlamadan düşülerek süre uzatılamasın.
+  - Bu tercih §13.2'deki varsayıma dayanıyordu: dönem değişirken duvar saati gerçek zamandan geride bir değere alınmamıştır.
+- **Yeni karar** bu varsayımı kabul etmez. Yeniden başlatma, kapalı kalınan süreyi kanıtlanamaz kıldığı için kısıtlamayı bitirir.
+- **Sonuç:** §13.2 tablosundaki varsayıma bağlı satır varsayılan politikada **geçersizleşir**. Kısıtlama yalnız tek bir agent süreci boyunca yaşar ve "gerçek zamanda en geç uygulama + istenen süre" garantisi o süreç içinde koşulsuzdur (monoton saat).
+- **Ödünleşim:** agent yeniden başlatması, çökmesi, oturum kapanışı sonrası agent yeniden başlaması ve Windows yeniden başlatması kısıtlamayı kaldırır.
+  - §4 matrisindeki "Yeniden başlatma" ve "Oturum kapanışı" satırlarının sonucu artık her zaman `FREE` (`reason=epoch_changed`).
+  - §8 C-6 ("Servis yeniden başlatmada §3 kural 3") buna göre okunur: servis yeniden başlayınca kısıtlama **kalkar**.
+  - Plan §10 E-05/E-06 beklentisi de "kısıtlama kalkar" olur.
+- `resume_across_epoch = true` kodda **açıkça seçilebilir** bir seçenek olarak kalır ve testlidir; varsayılan değildir ve hiçbir yerde kullanılmaz.
+
+**Dönem kimliğinin üretimi (entegrasyona bırakıldı):** her agent sürecinin başlangıcında bir kez üretilen, öngörülmesi gerekmeyen ama **tekrar etmeyen** 64 bit bir değer.
+
+- Örnek kaynaklar: işletim sistemi rastgele sayısı; ya da süreç başlangıç zamanı + PID + sayaç birleşimi.
+- E.3 testleri yalnız sahte kimlikler kullanır.
+
+### 14.2 P1.E.3 uygulaması
+
+- **Konum:** `crates/restriction-store`. Çekirdek (`crates/restriction`) SQLite'a bağımlı değildir; adaptör çekirdeğe ve `rusqlite`'a bağımlıdır.
+- **Agent bu adaptörü kullanmıyor.** Agent deposu (`crates/screen-time/src/store.rs`) şema v1'de ve değişmedi. Gerçek cihazda hiçbir veritabanı v2'ye yükselmez; hiçbir kısıtlama etkinleşmez.
+- **Şema v2:** yalnız yeni tablo eklenir; v1 tablolarına dokunulmaz.
+
+  ```sql
+  CREATE TABLE restriction_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      state_version INTEGER NOT NULL,
+      state_json TEXT NOT NULL CHECK (length(state_json) BETWEEN 1 AND 4096),
+      updated_wall_ms INTEGER NOT NULL
+  );
+  ```
+
+- **Geçiş:** tek `BEGIN IMMEDIATE` transaction'ı. Adımlar:
+  1. `user_version` denetimi.
+  2. Beş v1 tablosunun varlığı.
+  3. `CREATE TABLE`.
+  4. `PRAGMA user_version = 2`.
+  5. Commit.
+
+  Herhangi bir hata her şeyi geri alır.
+
+  | Başlangıç sürümü | Sonuç |
+  |---|---|
+  | v2 | Değişiklik yok (idempotent) |
+  | v0 | Reddedilir; dosyaya yazılmaz |
+  | v3+ | Reddedilir; dosyaya yazılmaz |
+- **Arayüz:** `RestrictionStore::{schema_version, migrate, load, save, clear}`.
+  - `save` tek satırı atomik olarak değiştirir (upsert, tek transaction).
+  - `clear` tekrarlanabilir.
+  - `load` içeriği yorumlamaz; doğrulama çekirdektedir.
+- **Güvenli hata davranışı (`PersistedMachine`):**
+
+  | Durum | Davranış |
+  |---|---|
+  | Bozuk, eksik, tutarsız veya sürümü bilinmeyen kayıt | `FREE`; kayıt silinir |
+  | Yeni dönemde yüklenen etkin kayıt | `FREE` (`epoch_changed`); kayıt silinir. Silinemese bile sonraki her yükleme yine `FREE` verir. |
+  | Kısıtlama uygulanırken kayıt yazılamadı | Kısıtlama hemen kalkar (`storage_recovered`); kalıcı olmayan kısıtlama sürdürülmez. |
+  | Serbest bırakma yazılamadı | Bellekteki `FREE` yetkilidir. Kayıt "kirli" işaretlenir ve sonraki her işlemde yeniden denenir. Süreç bu hâlde çökerse yeni dönem kaydı yine `FREE` yapar. |
+  | Depo okunamıyor veya bilinmeyen yeni şema | `FREE`; dosyaya yazılmaz. |
+
+  Hiçbir kalıcılık hatası eski etkin durumu geri getiremez.
+- **Eski sürüme dönüş:** v2 → v1 geçişi yoktur.
+  - P1.C/P1.D depo kodu v2 dosyayı "daha yeni şema" olarak görür ve bellek içi çalışır; dosyayı değiştirmez, kenara almaz.
+  - **Etkisi:** eski sürüm çalıştığı sürece geçmiş kullanım süresini **göremez** ve yeni süreyi **kalıcı yazmaz**. O günün sayacı sıfırdan başlar ve süreç bitince kaybolur. Veri dosyada korunur; yeni sürüme dönünce yeniden görünür.
+
+### 14.3 Doğrulama
+
+- Test listesi ve sonuçlar: [TASK-010](../tasks.md).
+- **v1 örnek veritabanı:** `crates/restriction-store/tests/fixtures/p1d_v1.sql`.
+  - Şeması gerçek depo kodunun oluşturduğu şemayla karşılaştırılarak doğrulanır.
+  - Veriler sentetiktir; gerçek kullanım kaydı içermez.
+- **Kayıpsızlık kanıtı:** geçiş öncesi ve sonrası bütün v1 tablolarının satır satır dökümü ve içerik karması eşit; `PRAGMA integrity_check` temiz.
+- **Eski sürüm:**
+  - Depo kodu düzeyinde: dosya baytları geçişten sonra eski sürüm açıp yazmaya çalıştıktan sonra da aynı.
+  - Windows CI'da **yayımlanmış `p1d-windows-test.1` ikilisiyle** ayrıca denenir (`ci/p1e3-old-binary-v2.ps1`).
+- **NOT RUN:**
+  - Gerçek Lenovo veritabanı üzerinde geçiş. Agent adaptörü kullanmadığı için yapılmadı; entegrasyon aşamasında, yedek alınarak yapılmalıdır.
+  - Güç kesintisi sırasında geçiş (SQLite transaction garantisine dayanır; ayrıca sınanmadı).
+  - DEV dosyası, ekran, IPC.
+
+### 14.4 Açık kararlar
+
+- Agent entegrasyonunda dönem kimliğinin kesin kaynağı (§14.1).
+- Gerçek veritabanı v2'ye yükseltilmeden önce yedek alınması ve geri dönüş prosedürü (eski sürüm v2'de kalıcı çalışmadığı için).
+- Agent deposunun v2'ye geçtiği sürümde eski sürüme dönüşün kullanıcıya nasıl duyurulacağı.

@@ -211,6 +211,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "restriction-store"
+version = "0.1.0"
+dependencies = [
+ "ipc-protocol",
+ "restriction",
+ "rusqlite",
+ "screen-time",
+ "serde_json",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,52 @@
+# Kindora P1E.3 — SQLite v2 kalıcılık adaptörü: kısıtlama çekirdeği ve adaptör
+# testleri + YAYIMLANMIŞ P1D ikilisinin şema v2 veritabanını bozmadığının
+# doğrulanması. Hızlı; tam regresyon windows-p1a/b/c/d iş akışlarındadır.
+# Agent bu adaptörü henüz kullanmaz; gerçek kısıtlama etkinleştirilmez.
+
+name: windows-p1e3
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-p1e3-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  sqlite-v2:
+    name: Windows — SQLite v2 geçişi ve eski P1D uyumluluğu
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Kısıtlama çekirdeği + SQLite adaptörü — test
+        run: |
+          cargo test -p restriction -p restriction-store --locked -- --nocapture
+          cargo build -p restriction-store --examples --locked
+
+      - name: Yayımlanmış P1D ikilisi şema v2 veritabanında
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e3-old-binary-v2.ps1 -Fixture target/debug/examples/p1e3_fixture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

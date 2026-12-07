@@ -15,8 +15,9 @@ pub const CLOCK_SKEW_TOLERANCE_MS: u64 = 60_000;
 /// Aynı kimlik = aynı monoton saat alanı (değerler karşılaştırılabilir).
 /// Monoton saatin sıfırlanmış olabileceği her durumda (süreç yeniden
 /// başlaması, işletim sistemi yeniden başlatması) çağıran **farklı** bir kimlik
-/// vermelidir. Kimliğin nasıl üretildiği (boot kimliği vb.) bu çekirdeğin
-/// kapsamı dışındadır.
+/// vermelidir. Karar (ADR-0016 §14): dönem agent süreç ömrüdür; her agent
+/// süreci benzersiz yeni bir kimlik kullanır ve PID tek başına kimlik sayılmaz
+/// (PID'ler yeniden kullanılır). Kimliğin üretimi agent entegrasyonuna aittir.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ClockEpoch(pub u64);
@@ -56,13 +57,16 @@ pub struct RestrictionPolicy {
 }
 
 impl RestrictionPolicy {
-    /// ADR-0016 değerleri: 600 sn varsayılan, 1800 sn üst sınır, 60 sn sapma,
-    /// çalışma dönemi değişiminde duvar saati kanıtıyla devam.
+    /// ADR-0016 değerleri: 600 sn varsayılan, 1800 sn üst sınır, 60 sn sapma.
+    ///
+    /// Çalışma dönemi değişince kısıtlama **serbest bırakılır**
+    /// (`resume_across_epoch = false`; kullanıcı kararı, ADR-0016 §14). Dönem
+    /// agent süreç ömrüne bağlıdır: süreç yeniden başlarsa kısıtlama sürmez.
     pub const DEFAULT: RestrictionPolicy = RestrictionPolicy {
         default_secs: DEFAULT_DURATION_SECS,
         max_secs: MAX_DURATION_SECS,
         skew_tolerance_ms: CLOCK_SKEW_TOLERANCE_MS,
-        resume_across_epoch: true,
+        resume_across_epoch: false,
     };
 
     pub fn new(
@@ -97,8 +101,9 @@ impl RestrictionPolicy {
     pub fn skew_tolerance_ms(&self) -> u64 {
         self.skew_tolerance_ms
     }
-    /// `false`: çalışma dönemi değişince (yeniden başlatma) kısıtlama her zaman
-    /// serbest bırakılır ([`ReleaseReason::EpochChanged`]).
+    /// `false` (varsayılan): çalışma dönemi değişince (yeniden başlatma)
+    /// kısıtlama her zaman serbest bırakılır ([`ReleaseReason::EpochChanged`]).
+    /// `true`: duvar saati kanıtıyla devam eder; yalnız açıkça seçilirse.
     pub fn resume_across_epoch(&self) -> bool {
         self.resume_across_epoch
     }

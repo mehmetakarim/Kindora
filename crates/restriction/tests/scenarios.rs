@@ -126,6 +126,15 @@ fn restore(c: &SimClock, json: &str) -> (RestrictionMachine, RestrictionTransiti
     RestrictionMachine::restore(RestrictionPolicy::DEFAULT, Some(json), &c.sample())
 }
 
+/// Dönemler arası devamı **açıkça** seçen politika (varsayılan değildir).
+fn resuming() -> RestrictionPolicy {
+    RestrictionPolicy::new(600, 1800, 60_000, true).unwrap()
+}
+
+fn restore_resuming(c: &SimClock, json: &str) -> (RestrictionMachine, RestrictionTransition) {
+    RestrictionMachine::restore(resuming(), Some(json), &c.sample())
+}
+
 #[test]
 fn s01_default_is_ten_minutes_and_s04_expires_normally() {
     let c = SimClock::new();
@@ -427,7 +436,7 @@ fn s10_agent_process_restart_resumes_without_gaining_time() {
     let json = m.to_json();
     let before = remaining(&m, &c);
     c.new_epoch(5);
-    let (m2, t) = restore(&c, &json);
+    let (m2, t) = restore_resuming(&c, &json);
     assert_eq!(t.outcome, TransitionOutcome::Continued);
     assert!(t.persist);
     assert_eq!(
@@ -483,7 +492,7 @@ fn s11_windows_reboot_simulation_does_not_reuse_the_old_monotonic_clock() {
     // Yeniden başlatma: monoton saat sıfırlanır (öncekinden KÜÇÜK), 90 sn geçer.
     c.new_epoch(90);
     assert!(c.mono.get() < last_mono);
-    let (mut m2, t) = restore(&c, &json);
+    let (mut m2, t) = restore_resuming(&c, &json);
     assert_eq!(t.outcome, TransitionOutcome::Continued, "{t:?}");
     assert_eq!(restricted(&m2).consumed_ms(), 290_000);
     // Sıfırlanmış saat önceki dönemin devamı sayılmadı; kalan 310 sn.
@@ -499,7 +508,7 @@ fn s11_windows_reboot_simulation_does_not_reuse_the_old_monotonic_clock() {
     m.tick_from(&c2);
     let json = m.to_json();
     c2.new_epoch(401);
-    let (m3, t) = restore(&c2, &json);
+    let (m3, t) = restore_resuming(&c2, &json);
     assert!(!m3.is_restricted());
     assert_eq!(released(&t), ReleaseReason::Expired);
     assert!(
@@ -552,7 +561,7 @@ fn s12_wall_clock_before_the_start_releases() {
     let json = m.to_json();
     c.new_epoch(0);
     c.jump_wall(-40);
-    let (_, t) = restore(&c, &json);
+    let (_, t) = restore_resuming(&c, &json);
     assert_eq!(released(&t), ReleaseReason::ClockBackwards);
 }
 
@@ -582,7 +591,7 @@ fn s13_absolute_deadline_is_never_passed() {
         m.tick_from(&c);
         let json = m.to_json();
         c.new_epoch(late);
-        let (m2, t) = restore(&c, &json);
+        let (m2, t) = restore_resuming(&c, &json);
         assert!(!m2.is_restricted(), "{late}");
         assert!(matches!(
             released(&t),
@@ -817,9 +826,13 @@ fn s17_free_to_free_is_a_quiet_no_op() {
 
 #[test]
 fn s19_epoch_change_while_running() {
-    // Varsayılan politika: duvar saati kanıtıyla sürer, aradaki süre düşülür.
+    // Açıkça seçilen devam politikası: duvar saati kanıtıyla sürer, aradaki süre düşülür.
     let c = SimClock::new();
-    let mut m = applied(&c, None);
+    let mut m = RestrictionMachine::new(resuming());
+    assert_eq!(
+        m.apply_from(&req(1, None), &c).outcome,
+        TransitionOutcome::Applied
+    );
     c.run(100);
     m.tick_from(&c);
     c.new_epoch(7);
@@ -856,6 +869,63 @@ fn s19_epoch_change_while_running() {
     m.apply_from(&req(1, None), &c);
     c.new_epoch(1);
     assert_eq!(released(&m.tick_from(&c)), ReleaseReason::EpochChanged);
+}
+
+#[test]
+fn s19_default_policy_releases_on_every_epoch_change() {
+    // Karar (ADR-0016 §14): varsayılan politikada dönem değişimi kısıtlamayı kaldırır.
+    assert!(!RestrictionPolicy::DEFAULT.resume_across_epoch());
+    assert!(!RestrictionPolicy::default().resume_across_epoch());
+    assert!(ReleaseReason::EpochChanged.is_fail_open());
+    assert_eq!(ReleaseReason::EpochChanged.as_str(), "epoch_changed");
+
+    // Agent süreci yeniden başladı (yeni dönem), yalnız 1 sn geçti, saat tutarlı.
+    let c = SimClock::new();
+    let mut m = applied(&c, None);
+    c.run(100);
+    m.tick_from(&c);
+    let json = m.to_json();
+    c.new_epoch(1);
+    let (m2, t) = restore(&c, &json);
+    assert!(!m2.is_restricted());
+    assert_eq!(released(&t), ReleaseReason::EpochChanged);
+    assert!(t.persist, "eski kayıt temizlenmeli");
+    assert_eq!(
+        t.events,
+        vec![RestrictionEvent::Released {
+            reason: ReleaseReason::EpochChanged,
+            consumed_ms: 100_000,
+        }]
+    );
+    // Aynı kayıt yeniden yüklense de (başka dönemlerle) kısıtlama başlamaz.
+    for _ in 0..3 {
+        c.new_epoch(1);
+        let (again, t) = restore(&c, &json);
+        assert!(!again.is_restricted());
+        assert_eq!(released(&t), ReleaseReason::EpochChanged);
+    }
+    // Yeniden başlatma benzetimi (monoton saat sıfırlandı) da aynı sonucu verir.
+    c.new_epoch(90);
+    assert_eq!(released(&restore(&c, &json).1), ReleaseReason::EpochChanged);
+
+    // Çalışırken dönem değişirse de serbest.
+    let c = SimClock::new();
+    let mut m = applied(&c, None);
+    c.run(10);
+    m.tick_from(&c);
+    c.new_epoch(1);
+    assert_eq!(released(&m.tick_from(&c)), ReleaseReason::EpochChanged);
+
+    // Aynı dönemde yeniden yükleme (yalnız test kimliğiyle mümkün) sürer.
+    let c = SimClock::new();
+    let mut m = applied(&c, None);
+    c.run(10);
+    m.tick_from(&c);
+    let json = m.to_json();
+    c.run(5);
+    let (m2, t) = restore(&c, &json);
+    assert!(m2.is_restricted());
+    assert_eq!(t.outcome, TransitionOutcome::Continued);
 }
 
 #[test]

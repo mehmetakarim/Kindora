@@ -176,7 +176,7 @@ fn corrupt(rng: &mut Rng, json: &str) -> String {
 fn random_operation_sequences_keep_every_invariant() {
     let policies = [
         RestrictionPolicy::DEFAULT,
-        RestrictionPolicy::new(600, 1800, 60_000, false).unwrap(),
+        RestrictionPolicy::new(600, 1800, 60_000, true).unwrap(),
         RestrictionPolicy::new(30, 120, 5_000, true).unwrap(),
     ];
     let mut seen_restricted = 0u64;
