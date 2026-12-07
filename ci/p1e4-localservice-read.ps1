@@ -29,14 +29,22 @@ $fileName = 'kindora-dev-restriction.json'
 try {
     New-Item -ItemType Directory -Path $install, $outDir | Out-Null
 
-    # Kurulum klasoru: Program Files benzeri. LocalService icin OZEL izin yok;
-    # yalniz Users / Authenticated Users oku-calistir.
+    # Kurulum klasoru: Program Files benzeri, SDDL ile birebir kurulur
+    # (devralma kapali). LocalService icin OZEL izin yok; yalniz Users /
+    # Authenticated Users oku-calistir.
+    $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+    $dirAcl = New-Object System.Security.AccessControl.DirectorySecurity
+    $dirAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AU)', $sections)
+    [System.IO.Directory]::SetAccessControl($install, $dirAcl)
+
     Copy-Item $Check (Join-Path $install 'p1e4_check.exe')
     $json = '{"kind":"kindora-dev-restriction","dev_only":true,"version":1,"action":"apply","request_id":42,"duration_secs":300}'
     [System.IO.File]::WriteAllText((Join-Path $install $fileName), $json, (New-Object System.Text.UTF8Encoding($false)))
-    Invoke-Icacls $install /setowner '*S-1-5-32-544' /T /Q
-    Invoke-Icacls $install /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-32-545:(OI)(CI)(RX)' '*S-1-5-11:(OI)(CI)(RX)' /Q
-    Invoke-Icacls (Join-Path $install '*') /reset /Q
+    foreach ($name in @('p1e4_check.exe', $fileName)) {
+        $fileAcl = New-Object System.Security.AccessControl.FileSecurity
+        $fileAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x1200a9;;;AU)', $sections)
+        [System.IO.File]::SetAccessControl((Join-Path $install $name), $fileAcl)
+    }
     # Cikti klasoru: LocalService yazabilir (yalniz sonuc dosyasi icin).
     Invoke-Icacls $outDir /grant '*S-1-5-19:(OI)(CI)(M)' /Q
 

@@ -17,13 +17,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, Ordering};
+use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::Security::Authorization::{SetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+};
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid, ImpersonateLoggedOnUser,
     RevertToSelf, WinBuiltinAdministratorsSid, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE,
     PROTECTED_DACL_SECURITY_INFORMATION, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
     TOKEN_IMPERSONATE, TOKEN_QUERY,
+};
+use windows_sys::Win32::Security::{
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -134,21 +141,68 @@ impl Drop for Sandbox {
     }
 }
 
+/// Program Files benzeri güvenli tanımlayıcılar: sahip Administrators; SYSTEM
+/// ve Administrators tam; Users ve Authenticated Users yalnız oku-çalıştır.
+const DIR_SAFE: &str =
+    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AU)";
+const FILE_SAFE: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x1200a9;;;AU)";
+
+/// Sahibi (SDDL'de varsa) ve DACL'i **birebir** verilen değere ayarlar;
+/// devralma kapatılır (korumalı DACL), böylece üst klasörden hiçbir izin
+/// gelmez. `icacls /inheritance:r` yerine kullanılır: sonuç belirlenimcidir.
+fn set_security(path: &Path, sddl: &str) {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let sddl_w = wide(sddl);
+    let path_w = wide(p(path));
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: NUL sonlu dizge; `sd` başarıda LocalFree ile bırakılır.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_w.as_ptr(),
+            1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "SDDL: {sddl}");
+    let mut owner: PSID = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let (mut present, mut defaulted) = (0, 0);
+    // SAFETY: `sd` yukarıda üretilen geçerli tanımlayıcı.
+    unsafe {
+        assert_ne!(
+            GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted),
+            0
+        );
+        assert_ne!(
+            GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted),
+            0
+        );
+    }
+    assert_ne!(present, 0, "SDDL bir DACL içermeli: {sddl}");
+    let mut info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    if !owner.is_null() {
+        info |= OWNER_SECURITY_INFORMATION;
+    }
+    // SAFETY: işaretçiler `sd` belleğinde; `dacl` null ise NULL DACL yazılır.
+    let rc = unsafe {
+        SetNamedSecurityInfoW(
+            path_w.as_ptr(),
+            SE_FILE_OBJECT,
+            info,
+            owner,
+            null_mut(),
+            dacl,
+            null_mut(),
+        )
+    };
+    // SAFETY: ConvertString… tarafından ayrılan bellek.
+    unsafe { LocalFree(sd) };
+    assert_eq!(rc, 0, "SetNamedSecurityInfoW {path:?} {sddl}");
+}
+
 fn secure(path: &Path, is_dir: bool) {
-    let owner = format!("*{ADMINS}");
-    icacls(&[p(path), "/setowner", &owner, "/L", "/Q"]);
-    let inherit = if is_dir { "(OI)(CI)" } else { "" };
-    icacls(&[
-        p(path),
-        "/inheritance:r",
-        "/grant:r",
-        &format!("*{SYSTEM}:{inherit}(F)"),
-        &format!("*{ADMINS}:{inherit}(F)"),
-        &format!("*{USERS}:{inherit}(RX)"),
-        &format!("*{AUTH_USERS}:{inherit}(RX)"),
-        "/L",
-        "/Q",
-    ]);
+    set_security(path, if is_dir { DIR_SAFE } else { FILE_SAFE });
 }
 
 fn write_control(dir: &Path, content: &str) -> PathBuf {
@@ -499,27 +553,11 @@ fn null_dacl_is_rejected() {
         return;
     };
     let (dir, file) = sb.secure_install("install", APPLY);
+    // NULL DACL: erişim denetimi yok, herkes tam erişir.
+    set_security(&file, "D:NO_ACCESS_CONTROL");
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
-        const WRITE_DAC: u32 = 0x0004_0000;
-        let f = fs::OpenOptions::new()
-            .access_mode(WRITE_DAC)
-            .open(&file)
-            .unwrap();
-        // SAFETY: geçerli tanıtıcı; DACL = NULL (herkese tam erişim).
-        let rc = unsafe {
-            SetSecurityInfo(
-                f.as_raw_handle() as HANDLE,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        assert_eq!(rc, 0, "SetSecurityInfo");
+        let _low = LowPrivilege::impersonate();
+        assert!(open_for_write(&file).is_ok(), "NULL DACL herkese yazdırır");
     }
     assert_eq!(
         load(&dir),
@@ -717,17 +755,7 @@ fn access_errors_are_rejected_safely() {
 
     // Dosya okunamıyor (çağıranın okuma izni yok).
     let (dir, file) = sb.secure_install("unreadable", APPLY);
-    icacls(&[
-        p(&file),
-        "/inheritance:r",
-        "/grant:r",
-        &format!("*{SYSTEM}:(F)"),
-        &format!("*{ADMINS}:(F)"),
-        "/remove",
-        &format!("*{USERS}"),
-        &format!("*{AUTH_USERS}"),
-        "/Q",
-    ]);
+    set_security(&file, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)");
     assert_eq!(load(&dir), Ok(Some(APPLY_REQ)), "yönetici okuyabilir");
     {
         let _low = LowPrivilege::impersonate();
@@ -736,14 +764,8 @@ fn access_errors_are_rejected_safely() {
 
     // Güvenlik tanımlayıcısı okunamıyor: veri okunabilir ama READ_CONTROL yok.
     let (dir, file) = sb.secure_install("no-read-control", APPLY);
-    icacls(&[
-        p(&file),
-        "/remove",
-        &format!("*{USERS}"),
-        &format!("*{AUTH_USERS}"),
-        "/Q",
-    ]);
-    grant(&file, AUTH_USERS, "(RD,RA,REA,S)");
+    // FILE_READ_DATA | FILE_READ_EA | FILE_READ_ATTRIBUTES | SYNCHRONIZE.
+    set_security(&file, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x100089;;;AU)");
     {
         let _low = LowPrivilege::impersonate();
         {
@@ -769,13 +791,7 @@ fn access_errors_are_rejected_safely() {
 
     // Klasör okunamıyor.
     let (dir, _file) = sb.secure_install("dir-unreadable", APPLY);
-    icacls(&[
-        p(&dir),
-        "/remove",
-        &format!("*{USERS}"),
-        &format!("*{AUTH_USERS}"),
-        "/Q",
-    ]);
+    set_security(&dir, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     {
         let _low = LowPrivilege::impersonate();
         assert_eq!(load(&dir), Err(FileError::DirOpen { code: 5 }));
