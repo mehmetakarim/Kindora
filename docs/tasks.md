@@ -26,7 +26,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 ### TASK-011 — BUG-012 düzeltmesi: kullanım süresi köprüsü başlangıç yarışı ve test süreç temizliği
 
 - **Öncelik:** Yüksek
-- **Durum:** Kodlandı; macOS'ta test edildi. **Windows CI bekleniyor** (PASS sayılmaz).
+- **Durum:** Tamamlandı — macOS ve Windows CI PASS (2026-12-08). Gerçek cihazda ayrıca denenmedi (NOT RUN).
 - **Amaç ve kapsam:**
   - Helper'ın `UNAVAILABLE` yanıtını kalıcı "desteklenmiyor" saymasını düzeltmek.
   - Başarısız testlerin alt süreç bırakıp CI'ı askıda bırakmasını önlemek.
@@ -35,8 +35,8 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [x] BUG-012 deterministik olarak yeniden üretildi (macOS: düzeltilmemiş helper 3/3 FAIL).
   - [x] Ürün davranışı düzeltildi (yanıt sınıflandırması + sınırlı yeniden deneme).
   - [x] Test süreç temizliği doğrulandı (`Drop` + panik sonrası süreç kalmadığı testi).
-  - [ ] Windows'ta yeniden üretim (yayımlanmış P1.D helper) ve düzeltme — CI bekleniyor.
-  - [ ] P1.A–P1.D, P1.E.1, P1.E.2/E.3 regresyonu — CI bekleniyor.
+  - [x] Windows'ta yeniden üretim (yayımlanmış P1.D helper) ve düzeltme.
+  - [x] P1.A–P1.D, P1.E.1, P1.E.2/E.3 regresyonu PASS.
 - **Bağımlılıklar:** TASK-008 (hatanın kaynağı), TASK-010 (bulunduğu yer).
 - **İlgili dosyalar:**
   - `crates/windows-session/src/lib.rs`, `crates/windows-session/tests/screen_time_client.rs`
@@ -46,7 +46,12 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - Kayıt: [BUG-012](solutions.md)
 - **Doğrulama sonucu:**
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings` (+ Windows hedefi), `cargo test --workspace` PASS. `screen_time_e2e` 9/9 tekrar PASS; test sonrası Kindora süreci kalmadı.
-  - **Windows CI:** bekleniyor.
+  - **Windows CI (`b0f1b71`, doğrulama dalı `wp-a-bug012`) — yedi iş akışının hepsi PASS:** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/47933835819), [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47933835811), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47933843877), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47933850713), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/47933856945), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47933863388), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/47933871361).
+    - **Yeniden üretim (yayımlanmış `p1d-windows-test.1` helper'ı):** motor kapalıyken 3 anlık görüntü; motor başladıktan sonraki 20 sn'de 9 anlık görüntü, **0**'ında kullanım süresi; bağlantı sayısı 1.
+    - **Düzeltme:** 5/5 turda aynı bağlantıda kullanım süresi; motor başladıktan sonra 4005–4016 ms.
+    - **Tekrar:** `screen_time_e2e` dosyası 5 tekrar PASS (45–48 sn); takılma yok.
+    - **İlk CI turunda bulunan test kusuru:** dosyadaki testler Windows'ta tek adlandırılmış boruyu paylaşıp çakıştı. Hızlıca başarısız oldu, askıda kalmadı; testler sıraya sokuldu.
+  - **NOT RUN:** Lenovo'da doğrulama; CI adımının askıda kalma mekanizmasının (yetim süreç + `tee`) ayrıca kanıtı.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-010 — P1.E: Yerel Kindora kullanım kısıtlaması PoC'si (ölçüm odaklı)

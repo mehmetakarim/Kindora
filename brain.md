@@ -80,7 +80,7 @@
 - **ADR durumları:**
   - ADR-0013/0014/0015 **Kabul edildi** (K-8, 2026-10-31); açık riskler korunur.
   - ADR-0006/0007/0011 Önerildi; ADR-0008…0010 açık.
-- **BUG-012 (açık):** agent başlarken bağlanan köprü kullanım süresini o bağlantıda göstermez; CI'da ara sıra test başarısızlığı + askıda kalma ([solutions](docs/solutions.md)).
+- **BUG-012 (düzeltildi, TASK-011):** helper `UNAVAILABLE` yanıtını artık geçici sayıyor. Agent hâlâ bu yanıtları bağlantı hata bütçesine sayar (motor ~16 sn hazır olmazsa yeniden bağlanma).
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)

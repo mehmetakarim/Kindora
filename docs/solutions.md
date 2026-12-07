@@ -266,4 +266,5 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
   - `crates/windows-session/tests/screen_time_client.rs`: 5 test (sahte agent).
   - `screen_time_e2e.rs`: 2 yeni test.
   - macOS'ta dosyanın tamamı 9/9 tekrar PASS.
-  - Windows CI sonuçları: [TASK-011](tasks.md).
+  - Windows CI: yedi iş akışı PASS. Yayımlanmış helper ile 0/9, düzeltilmiş helper ile 5/5. Ayrıntı: [TASK-011](tasks.md).
+- **Yolda bulunan test kusuru:** aynı dosyadaki uçtan uca testler Windows'ta tek adlandırılmış boruyu paylaşır. Paralel çalışınca birbirinin agent'ına bağlandılar; `SERIAL` kilidiyle sıraya sokuldu.

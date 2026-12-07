@@ -6,7 +6,7 @@ name: windows-bug012
 
 on:
   push:
-    branches: [main, "wp-*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
