@@ -62,15 +62,16 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - E.0 belgeleri ve E.1 düzeltmesi tamam (2026-10-31).
   - ADR-0016 mimari yönü kabul edildi; **E.2 saf durum makinesi tamam** (2026-12-07).
   - **E.3 SQLite v2 kalıcılık adaptörü tamam** (2026-12-07): macOS ve Windows CI regresyonunun tamamı PASS.
-  - Çekirdek ve adaptör henüz agent'a, helper'a veya ekrana **bağlı değil**; gerçek cihazda hiçbir kısıtlama etkin değil ve hiçbir veritabanı v2'ye yükseltilmedi. E.4+ ayrı onay bekliyor.
+  - **E.4 DEV denetim dosyası ayrıştırması ve Windows dosya/ACL güveni kodlandı ve test edildi** (2026-12-08): macOS ve Windows CI sonuçları aşağıda.
+  - Çekirdek, adaptör ve denetim dosyası crate'i henüz agent'a, helper'a veya ekrana **bağlı değil**; dosya izlenmiyor, gerçek cihazda hiçbir kısıtlama etkin değil ve hiçbir veritabanı v2'ye yükseltilmedi. E.5+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
   - Kısıtlama yalnız DEV dosyasıyla uygulanır; varsayılan 10 dk, mutlak sınır 30 dk; fail-open; geçici Win32 kısıtlama ekranı.
   - Klavye kancası, LocalSystem, Windows oturum kilidi, Supabase ve uzaktan kaldırma yok.
   - Ayrıntı: [plans/p1e-proposal.md](plans/p1e-proposal.md).
-- **Kabul kriterleri:** E.0'da kesinleşir. Kesinleşmeden kısıtlama kodu (E.2+) başlamaz. Taslak: plan §3.2, §9, §10, §11.
+- **Kabul kriterleri:** E.0'da kesinleşti ve kullanıcı tarafından onaylandı (ön kapı 2026-10-31, mimari yönü 2026-12-07): [ADR-0016 §8](decisions/0016-yerel-kindora-kisitlamasi-poc.md). Her alt görev ayrı kullanıcı yetkilendirmesiyle başlar.
 - **Alt görevler:**
-  - [x] E.0 belgeleri hazırlandı: [ADR-0016 taslağı](decisions/0016-yerel-kindora-kisitlamasi-poc.md) (kabul kriterleri, fail-open matrisi, kurtarma sınıflandırması, tehdit modeli, CI ve Lenovo planı). **Kullanıcı onayı bekliyor**; onay olmadan E.2+ başlamaz.
+  - [x] E.0 belgeleri hazırlandı: [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md) (kabul kriterleri, fail-open matrisi, kurtarma sınıflandırması, tehdit modeli, CI ve Lenovo planı). **Onaylandı:** E.0 kararları 2026-10-31, mimari yönü 2026-12-07 (E.2 yetkilendirmesi).
   - [x] **E.1 OBS-011 sağlamlaştırma** — kök neden gerçek Windows'ta doğrulandı ve düzeltildi ([BUG-011](solutions.md)).
     - Konsol kapanışı: düzeltme öncesi 3/3 UNCLEAN → sonrası 3/3 CLEAN.
     - Gerçek oturum kapatma: Lenovo'da isteğe bağlı, NOT RUN.
@@ -83,9 +84,15 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - v1 → v2: yalnız `restriction_state` tablosu; tek transaction; idempotent; v0 ve v3+ dosyalarına yazılmaz.
     - `load` / `save` / `clear` / `schema_version` / `migrate`; kalıcılık hatalarında güvenli yön (`PersistedMachine`).
     - 12 test, zorunlu 18 maddeyi kapsar (eşleme aşağıda).
-  - [ ] E.4…E.10 (plan §8) — başlamadı.
+  - [x] **E.4 DEV denetim dosyası: ayrıştırma, doğrulama ve Windows ACL güveni** — `crates/restriction-control` (agent'a bağlı değil).
+    - Şema ve kurallar: [ADR-0016 §15](decisions/0016-yerel-kindora-kisitlamasi-poc.md). Alanlar: `kind`, `dev_only`, `version`, `action`, `request_id`, `duration_secs`; gizli anahtar veya parola yok.
+    - Saf ayrıştırma (19 test): geçerli `apply` / `release`, varsayılan 600, 1800 sınırı, 1801 / 0 / negatif ret, bilinmeyen sürüm, bilinmeyen alan, yanlış tür, eksik alan, bozuk JSON (her uzunlukta kesilmiş dosya dahil), büyük dosya, yinelenen anahtar, taşan ve tamsayı olmayan süre, UTF-8/BOM, kararlı hata kodları.
+    - Güvenlik kuralları (5 saf test): izin listesi; SID ve erişim maskesiyle karar.
+    - Durum makinesiyle bütünleşme (7 test, yalnız testte): tekrarlanan dosya süreyi uzatmaz; farklı kimlik süren kısıtlamayı değiştiremez; geçersiz dosya makineye ulaşmaz; `release` → `AdminRelease`.
+    - Gerçek Windows (12 test + LocalService betiği): aşağıda.
+  - [ ] E.5…E.10 (plan §8) — başlamadı. E.5 için kalan işler: [ADR-0016 §15.6](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
 - **Bağımlılıklar:** TASK-009.
-- **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `ci/p1e3-old-binary-v2.ps1`, `.github/workflows/windows-p1e3.yml`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
+- **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
 - **Doğrulama sonucu (E.1):**
   - **Windows CI `windows-p1e1`** (gerçek `CTRL_CLOSE_EVENT`): 3/3 CLEAN; Windows birim testi PASS.
   - **macOS:** kök Rust testleri, fmt, clippy (+ `windows-session` için Windows hedefi) PASS.
@@ -126,6 +133,32 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
       - Bir kayıt aralığından uzun çalıştıktan sonra dosyanın SHA-256'sı, içerik karması, `user_version` ve kısıtlama kaydı değişmedi; kenara alma yok.
     - **Önceki commit'in takılan `windows-p1d` çalıştırması:** E.3 ile ilgisi yok; P1.C'den kalan bir yarış durumu ([BUG-012](solutions.md), açık). Bu commit'te yeniden tetiklenmedi.
   - **NOT RUN:** gerçek Lenovo veritabanında geçiş (agent adaptörü kullanmıyor), güç kesintisinde geçiş, DEV dosyası, ekran, IPC.
+- **Doğrulama sonucu (E.4, 2026-12-08):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`restriction`, `restriction-control`, `windows-session`, `ipc-protocol`, `agent-core`), `cargo test --workspace` PASS. `restriction-control`: 31 saf test PASS; Windows testleri bu platformda derlenmez (NOT RUN).
+  - **Windows CI `windows-p1e4`** (doğrulama dalı `wp-b-p1e4`, yükseltilmiş süreç zorunlu; atlanan test yok): [47941879554](https://github.com/mehmetakarim/Kindora/actions/runs/47941879554) PASS.
+    - Gerçek NTFS ve güvenlik tanımlayıcılarıyla 12 test:
+
+      | Zorunlu madde | Test | Sonuç |
+      |---|---|---|
+      | Güvenli ACL'e sahip dosya kabul | `safe_acl_file_is_accepted` | PASS |
+      | Düşük yetkili belirteçle yazma reddi | `low_privileged_token_cannot_modify_an_accepted_file` (yazma, ekleme, silme, yeniden adlandırma, yeni dosya → erişim reddedildi) | PASS |
+      | — karşı örnek: yazma gerçekten açıksa ret | `low_privileged_write_access_is_real_and_is_rejected` | PASS |
+      | Geniş yazma izni olan dosya | `broadly_writable_file_is_rejected` (Everyone, Users, Authenticated Users, LocalService, tek kullanıcı) | PASS |
+      | Güvensiz üst klasör | `insecure_parent_folder_is_rejected`, `replacement_directory_made_by_a_low_privileged_user_is_rejected` | PASS |
+      | Beklenmeyen sahiplik | `unexpected_ownership_is_rejected`, `null_dacl_is_rejected` | PASS |
+      | Yeniden ayrıştırma noktası ve bağlantı saldırıları | `reparse_points_and_links_are_rejected` (dosya sembolik bağlantısı, klasör junction / sembolik bağlantı, üst bileşende junction, `..`, sabit bağlantı) | PASS |
+      | Doğrulama sırasında dosya değiştirme | `file_cannot_be_modified_or_swapped_during_validation`, `file_open_for_writing_elsewhere_is_rejected_as_busy` | PASS |
+      | Dosya erişim hatasında güvenli ret | `access_errors_are_rejected_safely` (klasör yok, okuma izni yok, `READ_CONTROL` yok, büyük dosya, geçersiz yol) | PASS |
+      | LocalService güvenli dosyayı okur | `ci/p1e4-localservice-read.ps1` | PASS |
+
+    - LocalService (gerçek `S-1-5-19` süreci, Zamanlanmış Görev): `load=ok apply 42 300`, `write_file=denied:5`, `create_file=denied:5`. LocalService'e yazma izni verilince: `load=error file_insecure: writable_by_untrusted: S-1-5-19`.
+    - Bilgi (kabul ölçütü değil): çalıştırıcıda `C:\Program Files` altında hiçbir ACL ayarı yapılmadan oluşturulan klasör ve dosyanın sahibi Administrators idi ve dosya kabul edildi. Lenovo'da ayrıca ölçülmedi.
+    - İlk CI turu ([47940957667](https://github.com/mehmetakarim/Kindora/actions/runs/47940957667)) 11 testte başarısız oldu: test klasörlerinde `icacls /inheritance:r` çalıştırıcı hesabının tam denetim iznini bırakmıştı ve değerlendirici klasörü (doğru olarak) reddetti. Ürün kodu değişmedi; test kurulumu SDDL ile birebir kurulacak şekilde düzeltildi ([NOTE-011](solutions.md)).
+  - **Regresyon (Windows CI, `wp-b-p1e4`):** yedi iş akışının hepsi PASS (`66f5cbc`; sonraki commit'ler yalnız `ci/p1e4-localservice-read.ps1` ve belgeleri değiştirdi): [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47941681189), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47941688503), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47941696798), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/47941703708), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47941710408), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/47941719011), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/47941725890). `main` üzerindeki çalıştırmalar push sonrasında ayrıca izlenir.
+  - **NOT RUN:**
+    - Lenovo: gerçek `C:\Program Files\KindoraDev` sahipliği ve DACL'i; Windows 11 / Home.
+    - Ayrı bir standart Windows hesabıyla oturum açarak deneme (düşük yetki kısıtlı belirteçle taklit edildi).
+    - Agent entegrasyonu, dosya izleme, IPC, ekran, gerçek kısıtlama.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-009 — P1.D: Bağımsız Session Helper ve güvenilir arka plan kullanım süresi

@@ -4,8 +4,9 @@
 - **Durum:** **Mimari yönü kabul edildi** (kullanıcı, P1.E.2 yetkilendirmesi, 2026-12-07).
   - P1.E.2 (saf durum makinesi) uygulandı ve doğrulandı: §13.
   - Zaman güvenliği kararları (dönem değişiminde serbest bırakma, dönem = agent süreç ömrü) ve P1.E.3 (SQLite v2 adaptörü): §14.
-  - Sonraki her adım (E.3 SQLite v2 ve ötesi) ayrı kullanıcı onayı ister.
-  - Geçmiş: 2026-10-31'de taslak olarak yazıldı.
+  - P1.E.4 (DEV denetim dosyası: katı ayrıştırma + Windows dosya/ACL güveni; agent'a bağlı değil): §15.
+  - Sonraki her adım (E.5 ve ötesi) ayrı kullanıcı onayı ister.
+  - Geçmiş: 2026-10-31'de taslak olarak yazıldı; E.0 ön kapısı (D-1…D-10) 2026-10-31'de, mimari yönü 2026-12-07'de kullanıcı tarafından onaylandı. "Onay bekliyor" ifadeleri bu tarihten sonra geçerli değildir.
 - **Karar türü:** Teknik uygulama yöntemi (PoC)
 - **İlgili belgeler:** [P1.E planı](../plans/p1e-proposal.md), [ADR-0001](0001-kindora-kullanim-kilidi-ana-kontrol.md), [ADR-0012](0012-mevcut-windows-hesabinda-calisma.md), [ADR-0014](0014-yerel-kullanim-suresi-motoru.md), [ADR-0015](0015-bagimsiz-session-helper-ve-oturum-acilisi.md), [T0-A](../feasibility/T0-A-kindora-lock.md)
 
@@ -20,7 +21,7 @@
   - tehdit modeli
   - test ve kabul planı
 
-## 2. Kararlar (taslak)
+## 2. Kararlar (2026-10-31 taslağı; 2026-12-07'de kabul edildi)
 
 | No | Karar |
 |---|---|
@@ -420,3 +421,87 @@ Ayrıca 20.000 bozulmuş kayıt: sonuç ya `FREE` ya da sınırları içinde bir
 - Agent entegrasyonunda dönem kimliğinin kesin kaynağı (§14.1).
 - Gerçek veritabanı v2'ye yükseltilmeden önce yedek alınması ve geri dönüş prosedürü (eski sürüm v2'de kalıcı çalışmadığı için).
 - Agent deposunun v2'ye geçtiği sürümde eski sürüme dönüşün kullanıcıya nasıl duyurulacağı.
+
+## 15. P1.E.4 — DEV denetim dosyası: ayrıştırma ve Windows dosya güveni (2026-12-08)
+
+Kod: `crates/restriction-control`. **Agent bu crate'i kullanmaz.** Dosyayı izleyen döngü, IPC komutu, ekran ve otomatik etkinleştirme yoktur; doğrulanmış isteğin durum makinesine verilmesi yalnız testlerde gösterilir.
+
+### 15.1 Dosya şeması (`kindora-dev-restriction.json`, biçim sürümü 1)
+
+| Alan | Tür | Zorunlu | Kural |
+|---|---|---|---|
+| `kind` | metin | evet | Tam olarak `kindora-dev-restriction` (başka Kindora dosyalarıyla karışmasın) |
+| `dev_only` | mantıksal | evet | `true` olmalı (DEV işareti) |
+| `version` | tamsayı | evet | `1`; diğer alanlardan **önce** denetlenir |
+| `action` | metin | evet | `apply` veya `release` |
+| `request_id` | tamsayı | evet | `1 … 2^64−1`; isteğin benzersiz kimliği |
+| `duration_secs` | tamsayı | hayır | Yalnız `apply`: yoksa 600; `1 … 1800`. `release` isteğinde bulunamaz |
+
+- Başka alan yoktur. Dosyada gizli anahtar, parola veya çocuğa ait veri **bulunmaz**; güven dosyanın içeriğinden değil, konumundan ve Windows izinlerinden gelir.
+- Örnek: `{"kind":"kindora-dev-restriction","dev_only":true,"version":1,"action":"apply","request_id":42,"duration_secs":300}`
+
+### 15.2 Ayrıştırma kuralları
+
+- Boyut sınırı 1024 bayt (ayrıştırmadan önce); geçerli UTF-8 (BOM kabul edilir); tek bir JSON nesnesi; nesneden sonra artık veri yok.
+- **Yinelenen anahtar reddedilir** (kaçışla yazılmış aynı anahtar dahil): "ilk mi son mu geçerli" belirsizliği kalmaz.
+- Bilinmeyen alan, eksik zorunlu alan, yanlış tür, bilinmeyen sürüm ve bilinmeyen işlem reddedilir.
+- Süre yalnız tamsayıdır (`600.0`, `6e2`, metin reddedilir); `≤ 0` ve `> 1800` reddedilir, **kısaltılarak kabul edilmez**; `i64`/`u64` taşan değerler reddedilir.
+- Her hata sabit, makine tarafından ayrıştırılabilir bir koda sahiptir (`ControlError::code`, `FileError::code`, `SecurityRejection::code`).
+- Geçersiz dosya durum makinesine **hiç ulaşmaz**: ne kısıtlama başlatır ne süren kısıtlamayı uzatır veya kaldırır.
+
+### 15.3 Windows dosya güveni modeli
+
+Karar **izin listesidir** ve görünen adlara değil **SID'lere ve erişim maskelerine** dayanır:
+
+- **Güvenilen sahipler:** SYSTEM (`S-1-5-18`), Administrators (`S-1-5-32-544`), TrustedInstaller.
+- **Yazma türü hak taşıyabilenler:** yukarıdakiler + CREATOR OWNER + OWNER RIGHTS.
+- **Yazma türü haklar:** veri yazma/ekleme, EA ve öznitelik yazma, alt öğe silme, `DELETE`, `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE`, `GENERIC_ALL`.
+- Listede olmayan **herhangi** bir SID (Users, Everyone, Authenticated Users, tek bir kullanıcı, **LocalService dahil**) bu haklardan birini taşıyorsa ret.
+- NULL DACL → ret. Tanınmayan ACE türü → ret. Yalnız devralınan (inherit-only) ACE nesnenin kendisine uygulanmaz. Engelleme ACE'leri erişimi yalnız daraltır, yok sayılır.
+- Hem **dosya** hem **içinde bulunduğu klasör** aynı kuralla değerlendirilir (klasöre yazabilen, dosyayı silip yenisini koyabilir).
+
+Denetim sırası (`windows::open_validated`); hepsi **açık tanıtıcı** üzerindedir, yol metni yalnız açmak için kullanılır:
+
+1. Beklenen klasör çağıranın **kendi bildiği** yoldur (agent için kendi çalıştırılabilir dosyasının klasörü); dosyadan, ortamdan veya IPC'den alınmaz. Mutlak sürücü yolu olmalıdır.
+2. Klasör, son bileşen izlenmeden (`FILE_FLAG_OPEN_REPARSE_POINT`) ve silme paylaşımı verilmeden açılır.
+3. Klasör gerçekten klasördür, yeniden ayrıştırma noktası değildir ve `GetFinalPathNameByHandleW` sonucu beklenen yola eşittir (üst bileşendeki junction / sembolik bağlantı / `..` / 8.3 adı burada reddedilir).
+4. Klasörün sahibi ve DACL'i tanıtıcıdan okunur (`GetSecurityInfo`) ve değerlendirilir.
+5. Dosya, bağlantı izlenmeden ve **yalnız okuma paylaşımıyla** açılır. Başka bir süreç dosyayı yazmak için açmışsa açılış başarısız olur (`file_busy`).
+6. Dosya olağan dosyadır (klasör / yeniden ayrıştırma noktası değil), **tek sabit bağlantılıdır**, sınırdan küçüktür ve gerçek yolu doğrulanan klasörün içindeki beklenen addır.
+7. Dosyanın sahibi ve DACL'i tanıtıcıdan okunur ve değerlendirilir.
+8. İçerik **aynı tanıtıcıdan** okunur ve ayrıştırılır.
+
+- **TOCTOU:** tanıtıcılar açık kaldıkça dosya yazılamaz, silinemez, yeniden adlandırılamaz, başka dosyayla değiştirilemez; klasör ve üst klasörü taşınamaz. Doğrulanan nesne ile okunan nesne aynıdır.
+- **Güvenlik tanımlayıcısı okunamıyorsa** (veya dosya/klasör açılamıyorsa) sonuç reddir. Dosyanın **olmaması** hata değildir ("istek yok"), ama klasör yine de güvenli olmalıdır.
+- **LocalService:** agent hesabının dosyayı okuması için özel izin gerekmez; `Program Files` altındaki varsayılan `Users` oku-çalıştır izni yeterlidir. LocalService'e yazma izni **verilmez** (verilirse dosya reddedilir). P1.D güvenlik modeli (LocalService, helper yetkilendirmesi, IPC) değişmedi.
+
+### 15.4 Sınırlar ve açık riskler
+
+- **Yönetici hesap (ADR-0012):** çocuk hesabı yöneticiyse dosyayı yazabilir, izinleri ve sahipliği değiştirebilir, servisi durdurabilir. Bu koruma yalnız **standart hesabı** engeller; yönetici için tespit bile sağlamaz. "Kapatılamaz" iddiası yoktur.
+- **Ayrıcalıklar:** `SeBackupPrivilege` / `SeRestorePrivilege` / `SeTakeOwnershipPrivilege` DACL'i aşar; varsayılan olarak yalnız yöneticilerdedir.
+- **Üst klasörlerin DACL'i değerlendirilmez.** Üst klasöre yazabilen biri güvenli klasörü kenara taşıyıp yerine kendi klasörünü koyabilir; bu klasör sahiplik denetiminde reddedilir (standart kullanıcı sahibi SYSTEM/Administrators yapamaz). Kalan risk: yönetici tarafından daha önce yazılmış güvenli bir klasörün **aynen** yerine konması (eski bir isteğin yeniden oynatılması). Kurulum konumu `C:\Program Files\…` olduğu sürece üst klasör zaten korunur; başka konuma kurulum desteklenmez.
+- **Yeniden oynatma / eski istek:** çekirdek süresi dolmuş isteğin kimliğini hatırlamaz. Dosya yerinde kalırsa aynı `request_id` süre dolduktan sonra **yeniden uygulanır** (test bunu sabitler). Agent entegrasyonu işlenen son `request_id` değerini kalıcı tutmalıdır (E.5).
+- **Sahiplik kurulum gereksinimidir:** klasör ve dosya sahibi güvenilen bir kimlik değilse (ör. dosyayı oluşturan yönetici kullanıcının kendisi) istek **reddedilir** (güvenli yön). Kurulum betiği sahipliği ve DACL'i açıkça ayarlamalıdır (E.8). CI ölçümü: §15.5.
+- **Harf büyüklüğü karşılaştırması** basit Unicode küçük harfe çevirmedir; NTFS'in büyük harf tablosuyla birebir aynı değildir. Yanlış eşleşme yalnız ret üretir.
+- **Yalnız yerel sürücü yolları** desteklenir; UNC ve `\\?\` önekli beklenen yol reddedilir.
+
+### 15.5 Doğrulama
+
+- **Saf testler (her platform):** ayrıştırma 19, güvenlik kuralları 5, durum makinesiyle bütünleşme 7. Tekrarlanan aynı dosya süreyi uzatmaz; farklı `request_id` süren kısıtlamayı değiştiremez; `release` → `AdminRelease`.
+- **Gerçek Windows (GitHub `windows-2022`, yükseltilmiş süreç; gerçek NTFS, gerçek güvenlik tanımlayıcıları):** 12 test + LocalService betiği. Sonuçlar: [TASK-010](../tasks.md).
+  - Düşük yetkili erişim, yönetici grubu yalnız-engelleme yapılmış ve ayrıcalıkları atılmış **kısıtlı belirteçle taklit** edilerek gerçek erişim denetiminden geçirildi.
+  - LocalService, gerçek bir `NT AUTHORITY\LOCAL SERVICE` süreciyle (Zamanlanmış Görev) sınandı.
+- **NOT RUN:**
+  - Lenovo'daki gerçek `C:\Program Files\KindoraDev` klasörünün sahipliği ve DACL'i.
+  - Ayrı bir **standart Windows hesabıyla** oturum açarak deneme (kısıtlı belirteç taklidi kullanıldı; A-10).
+  - Windows Home / Windows 11 istemci sürümü; ReFS, FAT, ağ sürücüsü.
+  - Agent entegrasyonu, dosya izleme, gerçek kısıtlama.
+
+### 15.6 E.5 için kalan işler (başlamadı; ayrı onay ister)
+
+- Agent'ın denetim dosyasını **kendi klasöründen** okuması (yoklama aralığı, `file_busy` ve geçici hatalarda yeniden deneme, hata olayları).
+- İşlenen son `request_id` değerinin kalıcı tutulması (yeniden oynatma ve dosya yerinde kaldığında yeniden uygulama).
+- `release` dosyasının ve geçersiz dosyanın süren kısıtlamaya etkisinin olay kaydı.
+- Çalışma dönemi kimliğinin üretimi ve SQLite v2'ye geçiş (yedek ve geri dönüş prosedürüyle; §14.4).
+- `GET_RESTRICTION` salt okunur IPC'si (plan E.5) ve helper ekranı (E.6) bu adımlara bağlıdır.
+- Kurulum betiğinin klasör ve dosya sahipliğini / DACL'ini açıkça kurması ve doğrulaması (E.8).

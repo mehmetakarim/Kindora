@@ -15,7 +15,7 @@
 **Etiketler:**
 
 - **[Onaylı]:** kullanıcı kararı veya kabul edilmiş ADR
-- **[Öneri]:** onay bekleyen teknik ayrıntı; E.0'da kesinleşir
+- **[Öneri]:** plan yazılırken (2026-10-31) onay bekleyen teknik ayrıntı. E.0'da kesinleşti: güncel karar [ADR-0016](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) içindedir; bu belgedeki "[Öneri]" ve "E.0'da kesinleşir" notları tarihsel kayıttır
 - **[Varsayım]:** doğrulanmamış kabul
 - **[PoC gerekli]:** işletim sistemi davranışı ölçülmeden iddia edilemez
 
@@ -108,7 +108,7 @@ Kindora kullanım kısıtlamasının (ADR-0001) mevcut mimari üzerinde **yerel*
 - Ekranın kapatılabilmesi bir güvenlik açığı olarak değil, **ölçülen davranış** olarak raporlanır (ek koşul 2). Kısıtlama "geçilmez" diye sunulmaz.
 - Agent'a ulaşılamazsa ekran **kendini kaldırır** (fail-open). Ekran agent yokken kendi başına kısıtlama sürdürmez.
 
-### 3.2 Güvenli serbest bırakma matrisi (ek koşul 3) [Öneri — E.0'da kesinleşir]
+### 3.2 Güvenli serbest bırakma matrisi (ek koşul 3) [E.0'da kesinleşti — ADR-0016 §4]
 
 | Durum | Kısıtlama durumu | Ekran | Olay |
 |---|---|---|---|
@@ -140,7 +140,7 @@ Kindora kullanım kısıtlamasının (ADR-0001) mevcut mimari üzerinde **yerel*
 
 **Değişmeyenler:** helper yetkilendirme politikası, LocalService, tek raporlayıcı, ölçüm modeli.
 
-## 5. Önceden çözülmesi gereken belirsizlikler (E.0'da kapanır)
+## 5. Önceden çözülmesi gereken belirsizlikler (E.0'da kapandı — ADR-0016)
 
 1. **Masaüstü köprüsünün rolü (K-6):** Köprü kısıtlama ekranını göstermeli mi?
    - Köprü masaüstünün alt sürecidir ve çocuk tarafından kapatılabilir.
@@ -202,7 +202,7 @@ Kindora kullanım kısıtlamasının (ADR-0001) mevcut mimari üzerinde **yerel*
 | **E.1** | **OBS-011 sağlamlaştırma** (K-9): oturum sonu / konsol kapanışında temiz çıkış izi | Küçük kod değişikliği + Windows CI testi + NOTE güncellemesi | E.0'dan bağımsız; ürün davranışı değişmez |
 | E.2 | `restriction` durum makinesi + §3.2 matrisi (saf modül) — **tamamlandı (2026-12-07)**: `crates/restriction`, 22 test; [ADR-0016 §13](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | Birim/benzetim testleri | E.0 |
 | E.3 | SQLite v2 migration — **kodlandı (2026-12-07)**: `crates/restriction-store`, 12 test; agent'a bağlı değil; [ADR-0016 §14](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | v1 → v2 kayıpsız migration testleri, v1 fixture | E.2 |
-| E.4 | DEV denetim dosyası + ACL denetimi | Birim + Windows ACL testleri | E.2 |
+| E.4 | DEV denetim dosyası + ACL denetimi — **kodlandı ve Windows CI'da test edildi (2026-12-08)**: `crates/restriction-control`; katı ayrıştırma + tanıtıcı tabanlı dosya/klasör güveni; agent'a bağlı değil; [ADR-0016 §15](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | Birim + Windows ACL testleri | E.2 |
 | E.5 | `GET_RESTRICTION` IPC + köprü snapshot | Protokol testleri, satır sınırı | E.2 |
 | E.6 | Helper `RestrictionSurface` (Win32) + agent yokken fail-open | Windows CI pencere testleri | E.5 |
 | E.7 | Masaüstü salt okunur tanılama | Vitest | E.5 |
@@ -262,7 +262,7 @@ Kindora kullanım kısıtlamasının (ADR-0001) mevcut mimari üzerinde **yerel*
 - Kısıtlama sırasında kaldırma betiği çalışır ve cihaz serbest kalır.
 - **CI'da yapılamayanlar (NOT RUN):** gerçek kısayollar, oturum kapatma, yeniden başlatma, uyku, çoklu monitör, DPI.
 
-## 10. Gerçek Lenovo kabul senaryoları (taslak; E.0'da kesinleşir)
+## 10. Gerçek Lenovo kabul senaryoları (taslak; kesin hâli ADR-0016 §10)
 
 | ID | Senaryo | Geçme ölçütü |
 |---|---|---|
@@ -307,7 +307,7 @@ Hesap yöneticiyse rapor bunu belirtir. Standart hesap senaryoları **NOT RUN** 
 | Win32 ekran + çoklu monitör + odak | **Yüksek** | **Yüksek** |
 | Genel | Orta–Yüksek; E.0–E.10 | Yüksek; 30 dk sınırı, fail-open ve R-1…R-6 ile yönetilir |
 
-## 13. Açık karar noktaları (E.0'da kullanıcıya sunulacak)
+## 13. Açık karar noktaları (E.0'da sunuldu ve karara bağlandı — ADR-0016 §2, §11)
 
 - Masaüstü köprüsünün ekran rolü (öneri: ekran oluşturmaz).
 - Saat sapması eşiği (öneri: 60 sn).

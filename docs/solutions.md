@@ -268,3 +268,23 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
   - macOS'ta dosyanın tamamı 9/9 tekrar PASS.
   - Windows CI: yedi iş akışı PASS. Yayımlanmış helper ile 0/9, düzeltilmiş helper ile 5/5. Ayrıntı: [TASK-011](tasks.md).
 - **Yolda bulunan test kusuru:** aynı dosyadaki uçtan uca testler Windows'ta tek adlandırılmış boruyu paylaşır. Paralel çalışınca birbirinin agent'ına bağlandılar; `SERIAL` kilidiyle sıraya sokuldu.
+
+### NOTE-011 — `icacls /inheritance:r` test klasöründe devralınan tam denetim iznini bırakıyor; ACL testleri SDDL ile kurulmalı (P1.E.4)
+
+- **Belirti (GitHub `windows-2022`, [çalıştırma 47940957667](https://github.com/mehmetakarim/Kindora/actions/runs/47940957667)):**
+  - `%TEMP%` altında oluşturulan klasöre `icacls <klasör> /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) … /L /Q` uygulandıktan sonra klasörün DACL'inde çalıştırıcı hesabı (`…-500`) için **tam denetim** izni duruyordu.
+  - `restriction-control` klasörü `dir_insecure: writable_by_untrusted` ile reddetti; 12 Windows testinin 11'i başarısız oldu.
+- **Değerlendirme:**
+  - Ürün kodu doğru davrandı: güvenilmeyen bir kullanıcı SID'i klasöre yazabiliyordu.
+  - Kusur test kurulumundaydı. `/grant:r` yalnız adı geçen kimliklerin izinlerini değiştirir; diğer açık izinler kalır. İznin tam kaynağı (devralmanın kapatılmaması mı, oluşturma anındaki açık izin mi) **ayrıca araştırılmadı** (varsayım).
+- **Çözüm (doğrulandı, [çalıştırma 47941475151](https://github.com/mehmetakarim/Kindora/actions/runs/47941475151)):**
+  - Testler sahibi ve DACL'i SDDL'den üretip `SetNamedSecurityInfoW` + `PROTECTED_DACL_SECURITY_INFORMATION` ile **birebir** yazar (`tests/windows_security.rs::set_security`); PowerShell tarafında `SetSecurityDescriptorSddlForm(…, 'Owner, Access')` + `[System.IO.Directory]::SetAccessControl`.
+  - `icacls` yalnız mevcut güvenli tanımlayıcıya **izin eklemek** (`/grant`) ve sahip değiştirmek için kullanılır.
+- **Not:** NULL DACL, `SetNamedSecurityInfoW` ile SDDL `D:NO_ACCESS_CONTROL` üzerinden kurulur; yalnız `WRITE_DAC` ile açılmış tanıtıcıda `SetSecurityInfo` `ERROR_ACCESS_DENIED` (5) döndürdü.
+
+### BUG-013 — `engine_absent_defers_the_report_without_disabling_support` yük altında zamanlamaya bağlı başarısız (test kusuru, düzeltildi 2026-12-08)
+
+- **Belirti:** macOS'ta `cargo test --workspace` sırasında bir kez `crates/windows-session/tests/screen_time_client.rs` içinde ikinci `report_cycle` `Deferred` yerine `NotReady` döndü; tek başına 8/8 tekrar PASS.
+- **Kök neden:** test, ikinci çağrının 40 ms'lik yeniden deneme alt sınırının **içinde** yapıldığını varsayıyordu. Yük altında iki çağrı arasında 40 ms'den fazla geçebiliyor. Ürün davranışı doğrudur.
+- **Çözüm:** bu test 500 ms alt sınırla çalışır (`fake_agent_with`). Ürün kodu değişmedi.
+
