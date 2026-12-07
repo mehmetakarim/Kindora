@@ -214,7 +214,7 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
   - P1.A–P1.D regresyonu: [TASK-010](tasks.md) kaydında.
 - **Doğrulanmayan (NOT RUN):** gerçek oturum kapatma ve Windows yeniden başlatma (CI'da yapılamaz). Lenovo'da isteğe bağlı doğrulanır: oturumu kapat/aç → `previous_exit` satırı yok.
 
-### BUG-012 — Köprü, agent başlarken bağlanırsa kullanım süresini kalıcı olarak "desteklenmiyor" sayıyor (açık; düzeltilmedi)
+### BUG-012 — Köprü, agent başlarken bağlanırsa kullanım süresini kalıcı olarak "desteklenmiyor" sayıyor (düzeltildi, 2026-12-08)
 
 - **Belirti:** P1.E.2 commit'inin (`686802a`) `windows-p1d` çalıştırması ([47906190475](https://github.com/mehmetakarim/Kindora/actions/runs/47906190475)) Rust test adımında 75 dakikalık zaman aşımına kadar bekledi ve iptal edildi. Aynı commit'te p1a, p1b, p1c ve p1e1 aynı testleri geçti.
 - **Kayıttaki kanıt:**
@@ -236,3 +236,34 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
   2. Test yardımcılarına süreçleri sonlandıran `Drop` eklemek; böylece başarısız test CI adımını askıda bırakmaz.
 - **Doğrulama yöntemi:** Düzeltme yapılırsa agent başlangıcını geciktiren bir test + Windows CI'da tekrarlı çalıştırma.
 - **İlgili görev, dosya veya commit:** TASK-008 (kaynağı), TASK-010 (bulunduğu yer); `crates/windows-session/src/lib.rs`, `crates/windows-agent/tests/screen_time_e2e.rs`.
+
+#### BUG-012 düzeltmesi (2026-12-08, kullanıcı onayıyla)
+
+- **Yeniden üretim (deterministik):**
+  - Agent'a yalnız konsol modunda çalışan `--dev-engine-start-gate FILE` eklendi: motor, dosya oluşana kadar (en çok 60 sn) durum yayımlamaz. Bu sürede `GET_SCREEN_TIME` `UNAVAILABLE` döner. Servis modunda bu seçenek yoktur.
+  - Yeni test `bridge_shows_screen_time_after_a_delayed_engine_start`, düzeltilmemiş helper ile macOS'ta 3/3 başarısız oldu; hata metni CI'dakiyle aynı ("beklenen kullanım süresi durumu gelmedi", `screen_time: None`).
+  - Windows'ta yeniden üretim: `ci/bug012-bridge-race.ps1`, yayımlanmış `p1d-windows-test.1` helper'ını aynı kapılı agent'a karşı çalıştırır.
+  - İlk taslak sabit 3 sn gecikme kullanıyordu ve yük altında kendisi zamana bağlı çıktı (köprü geç başlayınca pencere kaçtı). Kapı dosyasıyla değiştirildi.
+- **Kök neden (doğrulandı):** `Client::screen_time_cycle`, `ScreenTime` dışındaki her yanıtta (`UNAVAILABLE` dahil) `screen_time_supported = false` yapıyordu.
+- **Düzeltme (yalnız helper; agent davranışı ve IPC değişmedi):**
+
+  | Yanıt | Davranış |
+  |---|---|
+  | `ScreenTime` / `ActivityAck` | İşlenir; bekleme sıfırlanır. |
+  | `UNAVAILABLE` | Geçici. Sonraki döngülerde yeniden sorulur; bekleme 1 sn'den başlar, her denemede iki katına çıkar, en çok 30 sn. Yoğun döngü yok. |
+  | `UNKNOWN_COMMAND` | Eski agent protokolü; bu bağlantıda kalıcı olarak gönderilmez (önceki davranış korunur). |
+  | Beklenmeyen hata kodu veya yük | `ClientError::Protocol`; destek sessizce kapatılmaz. Bağlantı mevcut yeniden bağlanma mekanizmasına bırakılır. |
+  | Bağlantı kesintisi | Değişmedi; mevcut yeniden bağlanma. |
+
+  - Durum sorgusu beklerken etkinlik raporu her döngüde gitmeye devam eder.
+  - Arka plan helper'ı (`activity`) aynı sınıflandırmayı kullanır; rapor kabul edilmediğinde bağlantıyı `PING` ile canlı tutar.
+- **Test süreç temizliği:** `screen_time_e2e.rs` ve `bridge_lifecycle.rs` içindeki `Agent` / `Bridge` yardımcılarına `Drop` eklendi.
+  - Sonlandırır ve en çok 3 sn bekler; yalnız testin başlattığı süreç hedeflenir.
+  - `failing_test_does_not_leave_child_processes_behind`: panikleyen bir testten sonra iki sürecin de kalmadığını doğrular.
+- **Doğrulanmayan kısım (varsayım olarak kalır):** CI adımının askıda kalmasının nedeni yetim süreçlerin `tee` borusunu açık tutması. Yetim süreç artık kalmıyor (test edildi); ancak askıda kalmanın tam mekanizması CI'da ayrıca kanıtlanmadı.
+- **Bilinen sınır:** Agent, `UNAVAILABLE` yanıtlarını bağlantının hata bütçesine (5) sayar. Motor ~16 sn'den uzun süre hazır olmazsa agent bağlantıyı kapatır ve helper yeniden bağlanır (mevcut mekanizma). Agent tarafı bu düzeltmede değiştirilmedi.
+- **Testler:**
+  - `crates/windows-session/tests/screen_time_client.rs`: 5 test (sahte agent).
+  - `screen_time_e2e.rs`: 2 yeni test.
+  - macOS'ta dosyanın tamamı 9/9 tekrar PASS.
+  - Windows CI sonuçları: [TASK-011](tasks.md).

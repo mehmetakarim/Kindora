@@ -52,11 +52,40 @@ fn policy_json(version: u32, interval: u32) -> String {
     )
 }
 
+/// Test başarısız olsa (panik) bile alt süreci sonlandırır ve sınırlı süre
+/// bekler. Yetim süreç, test çalıştırıcısının çıktı borusunu açık tutup CI
+/// adımını askıda bırakabilir (BUG-012). Yalnız bu testin başlattığı süreç
+/// hedeflenir.
+fn reap(child: &mut Child) {
+    if child.try_wait().ok().flatten().is_some() {
+        return;
+    }
+    let _ = child.kill();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 struct Agent(Child);
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        reap(&mut self.0);
+    }
+}
 
 impl Agent {
     fn start(dir: &Path) -> Agent {
+        Agent::start_with(dir, &[])
+    }
+
+    fn start_with(dir: &Path, extra: &[&str]) -> Agent {
         let mut args = vec!["console".to_string()];
+        args.extend(extra.iter().map(|s| s.to_string()));
         args.extend(transport_args(dir));
         args.extend([
             "--data-dir".into(),
@@ -94,6 +123,14 @@ struct Bridge {
     child: Child,
     stdin: Option<ChildStdin>,
     events: Arc<Mutex<Vec<BridgeEvent>>>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        // stdin kapanınca köprü kendiliğinden çıkar; çıkmazsa sonlandırılır.
+        drop(self.stdin.take());
+        reap(&mut self.child);
+    }
 }
 
 impl Bridge {
@@ -288,5 +325,163 @@ fn screen_time_policy_persistence_and_restart() {
     // Politika dosyası değişmediği için ikinci açılış yeniden uygulamaz.
     assert_eq!(count_events(&db, "POLICY_APPLIED"), 2);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn bridge_events(bridge: &Bridge, pred: impl Fn(&BridgeEvent) -> bool) -> usize {
+    bridge
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| pred(e))
+        .count()
+}
+
+fn is_connected(e: &BridgeEvent) -> bool {
+    matches!(
+        e,
+        BridgeEvent::Link {
+            state: ipc_protocol::bridge::LinkState::Connected,
+            ..
+        }
+    )
+}
+
+/// BUG-012: köprü, motor ilk durumunu yayımlamadan bağlanırsa agent
+/// `UNAVAILABLE` döner. Köprü bunu kalıcı saymamalı; aynı bağlantıda yeniden
+/// sorup kullanım süresini göstermelidir.
+#[test]
+fn bridge_shows_screen_time_after_a_delayed_engine_start() {
+    let dir = std::env::temp_dir().join(format!("ks-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("policy.json"), policy_json(1, 120)).unwrap();
+    // Motor, kapı dosyası oluşana kadar durum yayımlamaz: yarış hızdan bağımsızdır.
+    let gate = dir.join("engine.gate");
+    let gate_arg = gate.display().to_string();
+    let gated = ["--dev-engine-start-gate", gate_arg.as_str()];
+    let none_snapshots = |b: &Bridge| {
+        bridge_events(
+            b,
+            |e| matches!(e, BridgeEvent::Snapshot(s) if s.screen_time.is_none()),
+        )
+    };
+    let some_snapshots = |b: &Bridge| {
+        bridge_events(
+            b,
+            |e| matches!(e, BridgeEvent::Snapshot(s) if s.screen_time.is_some()),
+        )
+    };
+    let wait = |what: &str, secs: u64, done: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(secs), "{what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let agent = Agent::start_with(&dir, &gated);
+    let bridge = Bridge::spawn(&dir);
+
+    // 1. Yarış gerçekten oluştu: bağlantı var, agent kullanım süresi için
+    //    UNAVAILABLE döndü. Birkaç döngü boyunca da öyle kalıyor.
+    wait("motor kapalıyken anlık görüntü gelmedi", 30, &|| {
+        none_snapshots(&bridge) >= 3
+    });
+    assert_eq!(
+        some_snapshots(&bridge),
+        0,
+        "motor kapalıyken kullanım süresi geldi"
+    );
+    assert_eq!(bridge_events(&bridge, is_connected), 1);
+    std::fs::write(&gate, b"go").unwrap();
+    // 2–3. Sonraki döngülerde, bağlantı kapanmadan kullanım süresi gelir.
+    let st = bridge.wait_screen_time("gecikmeli başlangıç", Duration::from_secs(20), |s| {
+        s.policy.source == PolicySource::DevFile
+    });
+    assert_eq!(st.policy.version, 1);
+    assert_eq!(
+        bridge_events(&bridge, is_connected),
+        1,
+        "köprü yeniden bağlanmadan kurtarmalıydı"
+    );
+    assert_eq!(
+        bridge_events(&bridge, |e| matches!(e, BridgeEvent::Hello { .. })),
+        1
+    );
+
+    // 7. Agent yeniden başlar (motor yine kapalı başlar): bağlantı kurulur,
+    //    önce UNAVAILABLE görülür, kapı açılınca kullanım verisi tekrar görünür.
+    let shown = some_snapshots(&bridge);
+    let hidden = none_snapshots(&bridge);
+    agent.stop();
+    std::fs::remove_file(&gate).unwrap();
+    let agent = Agent::start_with(&dir, &gated);
+    wait("köprü yeniden bağlanmadı", 60, &|| {
+        bridge_events(&bridge, is_connected) >= 2
+    });
+    wait(
+        "yeniden başlatmadan sonra motor kapalıyken anlık görüntü gelmedi",
+        30,
+        &|| none_snapshots(&bridge) > hidden,
+    );
+    assert_eq!(some_snapshots(&bridge), shown);
+    std::fs::write(&gate, b"go").unwrap();
+    wait(
+        "agent yeniden başladıktan sonra kullanım süresi gelmedi",
+        60,
+        &|| some_snapshots(&bridge) > shown,
+    );
+    assert_eq!(bridge_events(&bridge, is_connected), 2);
+    bridge.close();
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    // SAFETY: sinyal 0 yalnız sürecin varlığını sorar.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
+/// BUG-012: test başarısız olduğunda (panik) başlattığı süreçler geride kalmaz.
+#[test]
+fn failing_test_does_not_leave_child_processes_behind() {
+    let dir = std::env::temp_dir().join(format!("ks-drop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pids = Arc::new(Mutex::new((0u32, 0u32)));
+    let seen = pids.clone();
+    let scratch = dir.clone();
+    let result = std::panic::catch_unwind(move || {
+        let agent = Agent::start(&scratch);
+        let bridge = Bridge::spawn(&scratch);
+        *seen.lock().unwrap() = (agent.0.id(), bridge.child.id());
+        assert!(alive(agent.0.id()) && alive(bridge.child.id()));
+        panic!("bilerek: başarısız test benzetimi");
+    });
+    assert!(result.is_err());
+    let (agent_pid, bridge_pid) = *pids.lock().unwrap();
+    assert!(agent_pid != 0 && bridge_pid != 0);
+    let t = Instant::now();
+    while alive(agent_pid) || alive(bridge_pid) {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "yetim süreç kaldı: agent={} köprü={}",
+            alive(agent_pid),
+            alive(bridge_pid)
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

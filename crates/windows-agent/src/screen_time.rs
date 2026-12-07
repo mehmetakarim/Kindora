@@ -42,6 +42,11 @@ pub struct ScreenTimeConfig {
     pub policy_check_every: Duration,
     /// Helper raporu bu süreden eskiyse ölçüm `UNKNOWN` olur.
     pub report_fresh_for: Duration,
+    /// Yalnız test/DEV (konsol): motor, bu dosya oluşana kadar (en çok
+    /// [`MAX_START_GATE_WAIT`]) ilk durumunu yayımlamaz. Bu sürede
+    /// `GET_SCREEN_TIME` `UNAVAILABLE` döner; BUG-012 başlangıç yarışı zamana
+    /// bağlı olmadan yeniden üretilir.
+    pub start_gate: Option<PathBuf>,
     pub signals: Arc<dyn Signals>,
 }
 
@@ -54,10 +59,14 @@ impl ScreenTimeConfig {
             flush_every: Duration::from_secs(15),
             policy_check_every: Duration::from_secs(5),
             report_fresh_for: Duration::from_secs(15),
+            start_gate: None,
             signals: platform::default_signals(),
         }
     }
 }
+
+/// Başlangıç kapısı için üst sınır: dosya hiç oluşmasa da motor başlar.
+pub const MAX_START_GATE_WAIT: Duration = Duration::from_secs(60);
 
 /// Agent klasöründeki DEV politika dosyası yolu.
 pub fn dev_policy_beside_exe() -> Option<PathBuf> {
@@ -470,6 +479,20 @@ pub fn start(
 }
 
 fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
+    if let Some(gate) = &cfg.start_gate {
+        log::event(
+            "screen_time_start_gated",
+            &[("gate", gate.display().to_string())],
+        );
+        let until = Instant::now() + MAX_START_GATE_WAIT;
+        while !gate.exists() && Instant::now() < until && !shutdown.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        log::event(
+            "screen_time_start_released",
+            &[("gate_present", gate.exists().to_string())],
+        );
+    }
     let run_id = format!("a{}-{}", std::process::id(), now_ms());
     let wall = now_ms();
     if let Some(dir) = &cfg.data_dir {

@@ -60,6 +60,11 @@ pub struct HelperConfig {
     pub reconnect_max: Duration,
     /// Köprü modunda bağlıyken agent durumunu yenileme aralığı.
     pub bridge_poll_interval: Duration,
+    /// Agent kullanım süresi için `UNAVAILABLE` dediğinde (motor henüz hazır
+    /// değil) yeniden sormadan önce beklenen en kısa ve en uzun süre. Bekleme
+    /// her denemede iki katına çıkar; yoğun yeniden deneme döngüsü olmaz.
+    pub screen_time_retry_min: Duration,
+    pub screen_time_retry_max: Duration,
     /// Köprü modunda agent yetkisiz dediğinde yeniden deneme aralığı.
     pub unauthorized_retry: Duration,
     #[cfg(unix)]
@@ -75,6 +80,8 @@ impl Default for HelperConfig {
             reconnect_min: Duration::from_millis(250),
             reconnect_max: Duration::from_secs(5),
             bridge_poll_interval: Duration::from_secs(2),
+            screen_time_retry_min: Duration::from_secs(1),
+            screen_time_retry_max: Duration::from_secs(30),
             unauthorized_retry: Duration::from_secs(30),
             #[cfg(unix)]
             socket_path: ipc_protocol::transport::unix_dev::default_socket_path(),
@@ -204,15 +211,93 @@ fn connect_stream(cfg: &HelperConfig) -> io::Result<(Box<dyn Stream>, Option<u32
     }
 }
 
+/// Geçici "hazır değil" yanıtından sonra yeniden denemeyi geciktirir.
+#[derive(Debug, Clone, Copy, Default)]
+struct RetryGate {
+    not_before: Option<Instant>,
+    delay: Duration,
+}
+
+impl RetryGate {
+    fn open(&self, now: Instant) -> bool {
+        self.not_before.is_none_or(|t| now >= t)
+    }
+
+    fn defer(&mut self, now: Instant, min: Duration, max: Duration) {
+        self.delay = if self.delay.is_zero() {
+            min
+        } else {
+            (self.delay * 2).min(max)
+        };
+        self.not_before = Some(now + self.delay);
+    }
+
+    fn reset(&mut self) {
+        *self = RetryGate::default();
+    }
+}
+
+/// Agent'ın bir kullanım süresi isteğine verdiği yanıtın anlamı (BUG-012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reply<T> {
+    Ready(T),
+    /// `UNAVAILABLE`: motor henüz hazır değil veya çalışmıyor — **geçici**.
+    NotReady,
+    /// `UNKNOWN_COMMAND`: eski agent protokolü — bu bağlantıda kalıcı.
+    Unsupported,
+}
+
+/// Yanıtı sınıflandırır. Beklenmeyen hata kodu veya yük sessizce "desteklenmiyor"
+/// sayılmaz; protokol hatası olarak yukarı taşınır.
+fn classify<T>(
+    command: CommandType,
+    resp: Response,
+    extract: impl FnOnce(Payload) -> Option<T>,
+) -> Result<Reply<T>, ClientError> {
+    match resp.error_code {
+        Some(ErrorCode::Unavailable) => Ok(Reply::NotReady),
+        Some(ErrorCode::UnknownCommand) => Ok(Reply::Unsupported),
+        Some(code) => Err(ClientError::Protocol(format!(
+            "unexpected error {code:?} for {}",
+            command.as_str()
+        ))),
+        None => resp
+            .payload
+            .and_then(extract)
+            .map(Reply::Ready)
+            .ok_or_else(|| {
+                ClientError::Protocol(format!("unexpected payload for {}", command.as_str()))
+            }),
+    }
+}
+
+/// Bir etkinlik raporu döngüsünün sonucu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportOutcome {
+    /// Agent raporu aldı; `true`: kabul edilen raporlayıcı bu bağlantı.
+    Acked(bool),
+    /// Motor hazır değil; rapor sonra yeniden denenecek (geçici).
+    NotReady,
+    /// Yeniden deneme bekleniyor; bu döngüde istek gönderilmedi.
+    Deferred,
+    /// Agent bu komutu tanımıyor (eski sürüm); bir daha gönderilmez.
+    Unsupported,
+}
+
 pub struct Client {
     stream: Box<dyn Stream>,
     id_prefix: String,
     counter: u64,
     /// Windows: pipe sunucusunun PID'i (kayıt için).
     pub server_pid: Option<u32>,
-    /// Agent kullanım süresi komutlarını reddettiyse (eski sürüm / motor yok)
-    /// bu bağlantıda bir daha gönderilmez; hata bütçesi tüketilmez.
+    /// Agent kullanım süresi komutlarını **tanımıyorsa** (`UNKNOWN_COMMAND`,
+    /// eski sürüm) bu bağlantıda bir daha gönderilmez; hata bütçesi tüketilmez.
+    /// `UNAVAILABLE` bu bayrağı kapatmaz (BUG-012).
     screen_time_supported: bool,
+    report_gate: RetryGate,
+    status_gate: RetryGate,
+    retry_min: Duration,
+    retry_max: Duration,
     reporter_kind: ReporterKind,
 }
 
@@ -225,8 +310,29 @@ impl Client {
             counter: 0,
             server_pid,
             screen_time_supported: true,
+            report_gate: RetryGate::default(),
+            status_gate: RetryGate::default(),
+            retry_min: cfg.screen_time_retry_min,
+            retry_max: cfg.screen_time_retry_max,
             reporter_kind: cfg.reporter_kind,
         })
+    }
+
+    /// Hazır bir akış üzerinde istemci kurar (testler: sahte agent).
+    #[doc(hidden)]
+    pub fn from_stream(stream: Box<dyn Stream>, cfg: &HelperConfig) -> Self {
+        Client {
+            stream,
+            id_prefix: format!("t{}", now_ms()),
+            counter: 0,
+            server_pid: None,
+            screen_time_supported: true,
+            report_gate: RetryGate::default(),
+            status_gate: RetryGate::default(),
+            retry_min: cfg.screen_time_retry_min,
+            retry_max: cfg.screen_time_retry_max,
+            reporter_kind: cfg.reporter_kind,
+        }
     }
 
     pub fn request(&mut self, command: CommandType) -> Result<Response, ClientError> {
@@ -252,25 +358,71 @@ impl Client {
         self.screen_time_supported
     }
 
-    /// Etkinlik raporu + kullanım süresi durumu. Agent desteklemiyorsa `None`.
+    /// Bu oturumun etkinliğini bildirir ve yanıtı sınıflandırır.
+    ///
+    /// `UNAVAILABLE` geçicidir: sonraki döngülerde (artan bekleme ile) yeniden
+    /// denenir. Yalnız `UNKNOWN_COMMAND` kalıcıdır. Beklenmeyen yanıt hatadır.
+    pub fn report_cycle(&mut self) -> Result<ReportOutcome, ClientError> {
+        if !self.screen_time_supported {
+            return Ok(ReportOutcome::Unsupported);
+        }
+        let now = Instant::now();
+        if !self.report_gate.open(now) {
+            return Ok(ReportOutcome::Deferred);
+        }
+        let resp = self.report_activity(activity::idle_ms())?;
+        match classify(CommandType::ReportActivity, resp, |p| match p {
+            Payload::ActivityAck { applied } => Some(applied),
+            _ => None,
+        })? {
+            Reply::Ready(applied) => {
+                self.report_gate.reset();
+                Ok(ReportOutcome::Acked(applied))
+            }
+            Reply::NotReady => {
+                self.report_gate.defer(now, self.retry_min, self.retry_max);
+                Ok(ReportOutcome::NotReady)
+            }
+            Reply::Unsupported => {
+                self.screen_time_supported = false;
+                Ok(ReportOutcome::Unsupported)
+            }
+        }
+    }
+
+    /// Etkinlik raporu + kullanım süresi durumu.
+    ///
+    /// `Ok(None)`: bu döngüde durum yok — agent eski sürüm (kalıcı), motor
+    /// henüz hazır değil (geçici; sonraki döngülerde yeniden sorulur) veya
+    /// yeniden deneme bekleniyor.
     pub fn screen_time_cycle(
         &mut self,
     ) -> Result<Option<Box<ipc_protocol::ScreenTimeStatus>>, ClientError> {
-        if !self.screen_time_supported {
+        match self.report_cycle()? {
+            ReportOutcome::Acked(_) => {}
+            // Motor yoksa durum da yoktur; köprü için rapor zorunlu değildir.
+            ReportOutcome::NotReady | ReportOutcome::Deferred | ReportOutcome::Unsupported => {
+                return Ok(None)
+            }
+        }
+        let now = Instant::now();
+        if !self.status_gate.open(now) {
             return Ok(None);
         }
-        if self
-            .report_activity(activity::idle_ms())?
-            .error_code
-            .is_some()
-        {
-            self.screen_time_supported = false;
-            return Ok(None);
-        }
-        let r = self.request(CommandType::GetScreenTime)?;
-        match r.payload {
-            Some(Payload::ScreenTime(s)) => Ok(Some(s)),
-            _ => {
+        let resp = self.request(CommandType::GetScreenTime)?;
+        match classify(CommandType::GetScreenTime, resp, |p| match p {
+            Payload::ScreenTime(s) => Some(s),
+            _ => None,
+        })? {
+            Reply::Ready(status) => {
+                self.status_gate.reset();
+                Ok(Some(status))
+            }
+            Reply::NotReady => {
+                self.status_gate.defer(now, self.retry_min, self.retry_max);
+                Ok(None)
+            }
+            Reply::Unsupported => {
                 self.screen_time_supported = false;
                 Ok(None)
             }
@@ -430,19 +582,13 @@ pub fn run_activity(cfg: &HelperConfig, shutdown: &AtomicBool) {
                 break 'outer;
             }
             first = false;
-            let beat = if client.screen_time_supported() {
-                client.report_activity(activity::idle_ms()).map(|r| {
-                    match r.payload {
-                        Some(Payload::ActivityAck { applied }) => Some(applied),
-                        _ => {
-                            // Kullanım süresi motoru yok: bundan sonra PING.
-                            client.screen_time_supported = false;
-                            None
-                        }
-                    }
-                })
-            } else {
-                client.request(CommandType::Ping).map(|_| None)
+            // Rapor kabul edildiyse kalp atışı odur; aksi halde (eski agent,
+            // motor hazır değil, yeniden deneme bekleniyor) bağlantı PING ile
+            // canlı tutulur ve rapor sonraki döngülerde yeniden denenir.
+            let beat = match client.report_cycle() {
+                Ok(ReportOutcome::Acked(applied)) => Ok(Some(applied)),
+                Ok(_) => client.request(CommandType::Ping).map(|_| None),
+                Err(e) => Err(e),
             };
             match beat {
                 Ok(applied) => {

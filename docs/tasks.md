@@ -23,6 +23,32 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
 ## Aktif / son görevler
 
+### TASK-011 — BUG-012 düzeltmesi: kullanım süresi köprüsü başlangıç yarışı ve test süreç temizliği
+
+- **Öncelik:** Yüksek
+- **Durum:** Kodlandı; macOS'ta test edildi. **Windows CI bekleniyor** (PASS sayılmaz).
+- **Amaç ve kapsam:**
+  - Helper'ın `UNAVAILABLE` yanıtını kalıcı "desteklenmiyor" saymasını düzeltmek.
+  - Başarısız testlerin alt süreç bırakıp CI'ı askıda bırakmasını önlemek.
+  - Agent çalışma davranışı ve IPC sözleşmesi değişmez. Agent'a yalnız konsol modunda bir test kapısı eklendi.
+- **Kabul kriterleri:**
+  - [x] BUG-012 deterministik olarak yeniden üretildi (macOS: düzeltilmemiş helper 3/3 FAIL).
+  - [x] Ürün davranışı düzeltildi (yanıt sınıflandırması + sınırlı yeniden deneme).
+  - [x] Test süreç temizliği doğrulandı (`Drop` + panik sonrası süreç kalmadığı testi).
+  - [ ] Windows'ta yeniden üretim (yayımlanmış P1.D helper) ve düzeltme — CI bekleniyor.
+  - [ ] P1.A–P1.D, P1.E.1, P1.E.2/E.3 regresyonu — CI bekleniyor.
+- **Bağımlılıklar:** TASK-008 (hatanın kaynağı), TASK-010 (bulunduğu yer).
+- **İlgili dosyalar:**
+  - `crates/windows-session/src/lib.rs`, `crates/windows-session/tests/screen_time_client.rs`
+  - `crates/windows-agent/src/{main,screen_time}.rs` (test kapısı)
+  - `crates/windows-agent/tests/{screen_time_e2e,bridge_lifecycle}.rs`
+  - `ci/bug012-bridge-race.ps1`, `.github/workflows/windows-bug012.yml`
+  - Kayıt: [BUG-012](solutions.md)
+- **Doğrulama sonucu:**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings` (+ Windows hedefi), `cargo test --workspace` PASS. `screen_time_e2e` 9/9 tekrar PASS; test sonrası Kindora süreci kalmadı.
+  - **Windows CI:** bekleniyor.
+- **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
+
 ### TASK-010 — P1.E: Yerel Kindora kullanım kısıtlaması PoC'si (ölçüm odaklı)
 
 - **Öncelik:** Yüksek

@@ -12,12 +12,15 @@ Kindora Agent (P1.C önizleme — kullanım süresi ölçer; kilit/engelleme yok
 Kullanım:
   kindora-agent console [--idle-timeout-ms N] [--socket PATH]
                         [--data-dir DIR | --no-store] [--dev-policy FILE]
+                        [--dev-engine-start-gate FILE]
       Ön planda çalışır. Ctrl+C ile güvenli kapanır.
       --socket yalnız Unix geliştirme taşımasında geçerlidir.
       --data-dir: SQLite klasörü (varsayılan: Windows %LOCALAPPDATA%\\Kindora\\dev-console,
         Unix soket klasörü/data). --no-store: yalnız bellek.
       --dev-policy: DEV test politika dosyası (varsayılan: agent klasöründeki
         kindora-dev-policy.json). Üretim yetkilendirmesi değildir.
+      --dev-engine-start-gate: yalnız test; kullanım süresi motoru bu dosya
+        oluşana kadar (en çok 60 sn) başlamaz. Servis modunda yoktur.
   kindora-agent service
       Yalnız Windows Service Control Manager tarafından çağrılır.
       Kurulum otomatik değildir; bkz. docs/agent/p1a-windows-agent.md
@@ -28,6 +31,7 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
     let mut data_dir: Option<std::path::PathBuf> = None;
     let mut no_store = false;
     let mut dev_policy = dev_policy_beside_exe();
+    let mut start_gate: Option<std::path::PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{a} için değer eksik"));
@@ -41,6 +45,7 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
             "--data-dir" => data_dir = Some(value()?.into()),
             "--no-store" => no_store = true,
             "--dev-policy" => dev_policy = Some(value()?.into()),
+            "--dev-engine-start-gate" => start_gate = Some(value()?.into()),
             other => return Err(format!("bilinmeyen argüman: {other}")),
         }
     }
@@ -59,7 +64,9 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
     } else {
         data_dir.or_else(default_dir)
     };
-    cfg.screen_time = Some(ScreenTimeConfig::new(dir, dev_policy));
+    let mut screen_time = ScreenTimeConfig::new(dir, dev_policy);
+    screen_time.start_gate = start_gate;
+    cfg.screen_time = Some(screen_time);
     Ok(cfg)
 }
 

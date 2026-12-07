@@ -58,7 +58,30 @@ fn own_session_id() -> u32 {
     s
 }
 
+/// Test başarısız olsa (panik) bile alt süreci sonlandırır ve sınırlı süre
+/// bekler; yetim süreç CI adımını askıda bırakabilir (BUG-012). Yalnız bu
+/// testin başlattığı süreç hedeflenir.
+fn reap(child: &mut Child) {
+    if child.try_wait().ok().flatten().is_some() {
+        return;
+    }
+    let _ = child.kill();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 struct Agent(Child);
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        reap(&mut self.0);
+    }
+}
 
 impl Agent {
     fn start(dir: &Path) -> Agent {
@@ -94,6 +117,13 @@ struct Bridge {
     child: Child,
     stdin: Option<ChildStdin>,
     events: Arc<Mutex<Vec<(Instant, BridgeEvent)>>>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        reap(&mut self.child);
+    }
 }
 
 impl Bridge {
