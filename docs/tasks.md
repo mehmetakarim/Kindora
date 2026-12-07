@@ -30,7 +30,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - Kapsam kararları K-1…K-10 verildi (2026-10-31).
   - E.0 belgeleri ve E.1 düzeltmesi tamam (2026-10-31).
   - ADR-0016 mimari yönü kabul edildi; **E.2 saf durum makinesi tamam** (2026-12-07).
-  - **E.3 SQLite v2 kalıcılık adaptörü kodlandı ve macOS'ta test edildi** (2026-12-07); Windows CI regresyonu tamamlanmadan tam PASS sayılmaz.
+  - **E.3 SQLite v2 kalıcılık adaptörü tamam** (2026-12-07): macOS ve Windows CI regresyonunun tamamı PASS.
   - Çekirdek ve adaptör henüz agent'a, helper'a veya ekrana **bağlı değil**; gerçek cihazda hiçbir kısıtlama etkin değil ve hiçbir veritabanı v2'ye yükseltilmedi. E.4+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
@@ -64,7 +64,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 - **Doğrulama sonucu (E.2, 2026-12-07):**
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS; `restriction` 22 test. Windows hedefli clippy (`restriction`, `windows-session`, `ipc-protocol`, `agent-core`) PASS.
   - **Windows CI (`686802a`):** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47906190497), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47906190414), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47906190454), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47906190403) PASS; `restriction` testleri Windows'ta da geçti.
-    - [p1d 47906190475](https://github.com/mehmetakarim/Kindora/actions/runs/47906190475): yazım anında Rust test adımında 50 dakikayı aşkın süredir bekliyordu (olağan süre birkaç dakika). Sonucu ve kök nedeni E.3 kaydında.
+    - [p1d 47906190475](https://github.com/mehmetakarim/Kindora/actions/runs/47906190475): Rust test adımında takıldı ve 75 dakikalık zaman aşımında **iptal edildi** (PASS değil). Kök neden E.2 kodu değil, P1.C'den kalan bir yarış durumu: [BUG-012](solutions.md). Aynı kod sonraki commit'in p1d çalıştırmasında geçti.
   - **NOT RUN (saf modülün kapsamı dışı):** gerçek Windows uykusu / yeniden başlatma / oturum kapanışı, boot kimliği, kısıtlama ekranı, servis kaybında ekranın kalkması, DEV dosyası ACL'i, SQLite v2, Lenovo.
 - **Doğrulama sonucu (E.3, 2026-12-07):**
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS. `restriction` 23 test (yeni varsayılan için 1 senaryo eklendi), `restriction-store` 12 test.
@@ -88,7 +88,12 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - **Eski sürüm uyumluluğu:**
     - Depo kodu düzeyinde (agent'ın bugünkü deposu = P1.C/P1.D kodu, `584f4d1`'den beri değişmedi): v2 dosya bayt düzeyinde değişmedi; eski sürüm bellek içi çalıştı.
     - Yayımlanmış `p1d-windows-test.1` ikilisiyle: Windows CI (`windows-p1e3`), sonuç aşağıda.
-  - **Windows CI:** aşağıda (push sonrası). Tüm regresyon bitmeden E.3 tam PASS sayılmaz.
+  - **Windows CI (`2bba74e`) — altı iş akışının hepsi PASS:** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47916267731), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47916268222), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47916267829), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/47916267744), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47916267783), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/47916267728).
+    - **`windows-p1e3`:** `restriction` 23 ve `restriction-store` 12 test Windows'ta geçti.
+    - **Yayımlanmış `p1d-windows-test.1` ikilisi** (zip SHA-256 doğrulandı) şema v2 veritabanında:
+      - `persistent=false`, `schema_version=2`, `DB_NEWER_SCHEMA found=2`.
+      - Bir kayıt aralığından uzun çalıştıktan sonra dosyanın SHA-256'sı, içerik karması, `user_version` ve kısıtlama kaydı değişmedi; kenara alma yok.
+    - **Önceki commit'in takılan `windows-p1d` çalıştırması:** E.3 ile ilgisi yok; P1.C'den kalan bir yarış durumu ([BUG-012](solutions.md), açık). Bu commit'te yeniden tetiklenmedi.
   - **NOT RUN:** gerçek Lenovo veritabanında geçiş (agent adaptörü kullanmıyor), güç kesintisinde geçiş, DEV dosyası, ekran, IPC.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 

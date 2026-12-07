@@ -20,7 +20,7 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): E.3 kodlandı; Windows CI regresyonu ve E.4 onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman modeli, §14 zaman kararları + SQLite v2).
+**TASK-010 (P1.E): E.3 tamam (macOS + Windows CI PASS); E.4 için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman modeli, §14 zaman kararları + SQLite v2).
 
 - **E.0 / E.1 / E.2:** tamam.
 - **Zaman kararı:** varsayılan `resume_across_epoch = false`. Dönem = agent süreç ömrü; dönem değişince `FREE` / `epoch_changed`. PID tek başına kimlik değildir.
@@ -80,11 +80,12 @@
 - **ADR durumları:**
   - ADR-0013/0014/0015 **Kabul edildi** (K-8, 2026-10-31); açık riskler korunur.
   - ADR-0006/0007/0011 Önerildi; ADR-0008…0010 açık.
+- **BUG-012 (açık):** agent başlarken bağlanan köprü kullanım süresini o bağlantıda göstermez; CI'da ara sıra test başarısızlığı + askıda kalma ([solutions](docs/solutions.md)).
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. `windows-p1d` ve `windows-p1e3` sonuçlarını TASK-010'a işle. Tüm regresyon bitmeden E.3 tam PASS değildir.
+1. Kullanıcıya sor: **BUG-012** düzeltilsin mi (köprü `UNAVAILABLE` yanıtında kullanım süresini kalıcı kapatıyor; test yardımcılarında süreç temizliği yok). Ara sıra CI'ı 75 dk askıda bırakıyor.
 2. Kullanıcı onayıyla **E.4 — DEV denetim dosyası + ACL doğrulaması** (saf ayrıştırma + Windows ACL testleri; agent'a bağlamadan). Agent entegrasyonu (dönem kimliği üretimi, depo v2, yedek/geri dönüş) ayrı adım.
 
 ## İlgili belgeler

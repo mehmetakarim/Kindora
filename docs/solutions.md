@@ -213,3 +213,26 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
   - Windows birim testi: Ctrl+C anında döner; kapanış ana döngüyü bekler; döngü bitmezse en çok 2 sn.
   - P1.A–P1.D regresyonu: [TASK-010](tasks.md) kaydında.
 - **Doğrulanmayan (NOT RUN):** gerçek oturum kapatma ve Windows yeniden başlatma (CI'da yapılamaz). Lenovo'da isteğe bağlı doğrulanır: oturumu kapat/aç → `previous_exit` satırı yok.
+
+### BUG-012 — Köprü, agent başlarken bağlanırsa kullanım süresini kalıcı olarak "desteklenmiyor" sayıyor (açık; düzeltilmedi)
+
+- **Belirti:** P1.E.2 commit'inin (`686802a`) `windows-p1d` çalıştırması ([47906190475](https://github.com/mehmetakarim/Kindora/actions/runs/47906190475)) Rust test adımında 75 dakikalık zaman aşımına kadar bekledi ve iptal edildi. Aynı commit'te p1a, p1b, p1c ve p1e1 aynı testleri geçti.
+- **Kayıttaki kanıt:**
+  - P1.C testi `screen_time_policy_persistence_and_restart` 20:02:07'de "başlangıç: beklenen kullanım süresi durumu gelmedi" ile başarısız oldu.
+  - Son köprü anlık görüntüsünde sağlık denetimi `screen_time_engine ok` ve `local_storage ok (sqlite schema v1)` gösteriyor, ama `screen_time: None`; agent çalışma süresi 18 sn.
+  - Adım, test başarısız olduktan sonra 21:15'e kadar çıktı üretmeden bekledi.
+- **Kök neden (asıl hata; koddan doğrulandı):**
+  - `crates/windows-session/src/lib.rs` `Client::screen_time_cycle`: `GET_SCREEN_TIME` yanıtı `ScreenTime` değilse `screen_time_supported = false` yapılır ve o bağlantıda bir daha sorulmaz.
+  - Agent, motorun ilk döngüsü durumu yayımlamadan önce bu isteğe `UNAVAILABLE` yanıtı verir.
+  - Köprü bu kısa pencerede bağlanırsa (yavaş runner, SQLite açılışı) kullanım süresi o bağlantı boyunca hiç gösterilmez.
+  - Bu, P1.C'den beri var olan bir yarış durumudur; E.2/E.3 değişiklikleriyle ilgisi yoktur (ilgili dosyalar değişmedi).
+- **Takılmanın nedeni [Çıkarım; doğrulanmadı]:**
+  - Test başarısız olunca başlattığı `kindora-agent` ve `kindora-helper bridge` süreçlerini kapatmıyor: `tests/screen_time_e2e.rs` içindeki `Agent` ve `Bridge` için `Drop` yok.
+  - Yetim süreçler CI adımındaki `cargo test … | tee` borusunu açık tuttuğu için adım bitmedi.
+- **Olası ürün etkisi:** Gerçek cihazda agent başlarken masaüstü açıksa kullanım süresi, köprü yeniden bağlanana (ör. masaüstü yeniden açılana) kadar görünmeyebilir. Ölçüm ve kayıt etkilenmez; yalnız gösterim.
+- **Uygulanan çözüm:** Yok. Kullanıcı talimatı: başarısızlıkta kök neden raporlanır, ilgisiz kod kendiliğinden değiştirilmez.
+- **Önerilen düzeltme (onay gerekir):**
+  1. `UNAVAILABLE` yanıtında bayrağı kalıcı kapatmamak. Yalnız `UNKNOWN_COMMAND` (eski agent) kalıcı sayılır; `UNAVAILABLE` sonraki döngüde yeniden denenir.
+  2. Test yardımcılarına süreçleri sonlandıran `Drop` eklemek; böylece başarısız test CI adımını askıda bırakmaz.
+- **Doğrulama yöntemi:** Düzeltme yapılırsa agent başlangıcını geciktiren bir test + Windows CI'da tekrarlı çalıştırma.
+- **İlgili görev, dosya veya commit:** TASK-008 (kaynağı), TASK-010 (bulunduğu yer); `crates/windows-session/src/lib.rs`, `crates/windows-agent/tests/screen_time_e2e.rs`.
