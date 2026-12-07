@@ -25,6 +25,7 @@ $install = Join-Path $root 'install'
 $outDir = Join-Path $root 'out'
 $taskName = "KindoraP1E4LocalService-$PID"
 $fileName = 'kindora-dev-restriction.json'
+$pfProbe = Join-Path $env:ProgramFiles ("KindoraP1E4Probe-" + $PID)
 
 try {
     New-Item -ItemType Directory -Path $install, $outDir | Out-Null
@@ -89,8 +90,23 @@ try {
         Check-That 'LocalService yazabiliyorsa dosya reddedilir' (($load.Count -eq 1) -and ($load[0] -like 'load=error file_insecure: writable_by_untrusted: S-1-5-19*')) ($load -join ' ')
         Check-That 'karsi ornekte yazma gercekten acik' ($lines -contains 'write_file=ALLOWED')
     }
+
+    # Bilgi (gecme/kalma degil): gercek Program Files altinda, HICBIR ACL
+    # ayari yapilmadan olusturulan klasor ve dosyanin varsayilan sahibi ve
+    # degerlendirme sonucu. Kurulum betiginin (E.8) sahipligi acikca
+    # ayarlamasi gerekip gerekmedigini gosterir.
+    New-Item -ItemType Directory -Path $pfProbe | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $pfProbe $fileName), $json, (New-Object System.Text.UTF8Encoding($false)))
+    $pfOut = Join-Path $outDir 'program-files.txt'
+    & $Check $pfProbe $pfOut | Out-Null
+    $dirSd = (Get-Acl $pfProbe).GetSecurityDescriptorSddlForm('Owner, Access')
+    $fileSd = (Get-Acl (Join-Path $pfProbe $fileName)).GetSecurityDescriptorSddlForm('Owner, Access')
+    Write-Host "BILGI Program Files varsayilan klasor SDDL: $dirSd"
+    Write-Host "BILGI Program Files varsayilan dosya SDDL: $fileSd"
+    if (Test-Path $pfOut) { @(Get-Content $pfOut) | Where-Object { $_ -like 'load=*' -or $_ -like 'user_sid=*' } | ForEach-Object { Write-Host "BILGI Program Files varsayilan: $_" } }
 }
 finally {
+    if (Test-Path $pfProbe) { Remove-Item -Recurse -Force $pfProbe -ErrorAction SilentlyContinue }
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     if (Test-Path $root) {
         & icacls.exe $root /reset /T /C /Q | Out-Null
