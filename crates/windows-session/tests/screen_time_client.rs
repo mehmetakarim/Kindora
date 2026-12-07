@@ -67,6 +67,20 @@ type Seen = Arc<Mutex<Vec<CommandType>>>;
 
 /// Betiklenmiş sahte agent: her isteği kaydeder ve `script`'in yanıtını yazar.
 fn fake_agent(
+    script: impl FnMut(&Request, usize) -> Response + Send + 'static,
+) -> (Client, Seen, HelperConfig) {
+    fake_agent_with(
+        Duration::from_millis(40),
+        Duration::from_millis(160),
+        script,
+    )
+}
+
+/// Bekleme sınırları verilen sahte agent. "Hemen ardından" iddiası yapan
+/// testler, yük altında yanlış başarısız olmamak için uzun alt sınır kullanır.
+fn fake_agent_with(
+    retry_min: Duration,
+    retry_max: Duration,
     mut script: impl FnMut(&Request, usize) -> Response + Send + 'static,
 ) -> (Client, Seen, HelperConfig) {
     let (client_end, mut agent_end) = pipe_pair();
@@ -87,8 +101,8 @@ fn fake_agent(
         }
     });
     let cfg = HelperConfig {
-        screen_time_retry_min: Duration::from_millis(40),
-        screen_time_retry_max: Duration::from_millis(160),
+        screen_time_retry_min: retry_min,
+        screen_time_retry_max: retry_max,
         ..Default::default()
     };
     (Client::from_stream(Box::new(client_end), &cfg), seen, cfg)
@@ -253,7 +267,13 @@ fn unknown_command_is_permanent_for_old_agents() {
 #[test]
 fn engine_absent_defers_the_report_without_disabling_support() {
     // Motoru hiç olmayan agent: REPORT_ACTIVITY de UNAVAILABLE döner.
-    let (mut client, seen, cfg) = fake_agent(|req, _| err(req, ErrorCode::Unavailable));
+    // Alt sınır 500 ms: ikinci çağrının "bekleme içinde" olması yük altındaki
+    // zamanlamaya bağlı kalmasın (40 ms ile aralıklı başarısız oluyordu).
+    let (mut client, seen, cfg) = fake_agent_with(
+        Duration::from_millis(500),
+        Duration::from_millis(2000),
+        |req, _| err(req, ErrorCode::Unavailable),
+    );
     assert_eq!(client.report_cycle().unwrap(), ReportOutcome::NotReady);
     assert_eq!(client.report_cycle().unwrap(), ReportOutcome::Deferred);
     assert_eq!(client.screen_time_cycle().unwrap(), None);
