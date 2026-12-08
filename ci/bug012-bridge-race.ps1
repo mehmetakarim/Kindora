@@ -27,6 +27,12 @@
 #   INCONCLUSIVE. Neither is ever reported as PASS; both end with exit code 1.
 #   The two parts are judged independently of each other.
 #
+#   Part 0 (-DemonstrateReconnect) shows the mechanism on real processes: the
+#   old helper is frozen until the agent drops its idle connection; after it
+#   reconnects it DOES show screen time. That attempt must be classified
+#   INVALID. It is a check of the harness and of the OBS-013 explanation, not
+#   of the product, and does not count towards Part 1.
+#
 # Only processes started by this script are stopped; its temp files are removed.
 # Kept ASCII-only for Windows PowerShell 5.1.
 
@@ -34,6 +40,7 @@ param(
     [Parameter(Mandatory = $true)][string]$BinDir,
     [int]$Rounds = 5,
     [int]$MaxInvalid = 3,
+    [switch]$DemonstrateReconnect,
     [string]$SummaryFile = ''
 )
 
@@ -54,8 +61,18 @@ $work = Join-Path $env:RUNNER_TEMP 'bug012'
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
 
-function Start-Agent([string]$dir, [string]$gate, [string]$data) {
-    $p = Start-Process -FilePath (Join-Path $dir 'kindora-agent.exe') -ArgumentList 'console', '--data-dir', "`"$data`"", '--dev-engine-start-gate', "`"$gate`"" -PassThru -NoNewWindow -RedirectStandardError (Join-Path $dir 'agent.log')
+# Only used by Part 0: freeze and thaw a process started by this script.
+Add-Type -Namespace Kindora -Name Native -MemberDefinition @'
+[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
+[DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
+'@
+$forcedIdleTimeoutMs = 5000
+$forcedFreezeMs = 9000
+
+function Start-Agent([string]$dir, [string]$gate, [string]$data, [int]$idleTimeoutMs = 0) {
+    $extra = @()
+    if ($idleTimeoutMs -gt 0) { $extra = @('--idle-timeout-ms', "$idleTimeoutMs") }
+    $p = Start-Process -FilePath (Join-Path $dir 'kindora-agent.exe') -ArgumentList (@('console', '--data-dir', "`"$data`"", '--dev-engine-start-gate', "`"$gate`"") + $extra) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $dir 'agent.log')
     $started.Add($p)
     return $p
 }
@@ -106,14 +123,19 @@ $timeoutGatedMs = 40000
 
 # One attempt: agent with a closed gate, bridge connects, gate opens. Returns
 # the observations; it does not judge them (see Get-Verdict).
-function Invoke-Scenario([string]$dir, [string]$label, [int]$afterGateMs) {
+# $forceReconnect (Part 0 only): after the gate opens the helper is frozen for
+# longer than the agent's (shortened) idle timeout, so the agent closes the
+# connection and the helper has to reconnect.
+function Invoke-Scenario([string]$dir, [string]$label, [int]$afterGateMs, [bool]$forceReconnect = $false) {
     $gate = Join-Path $dir 'engine.gate'
     $data = Join-Path $dir 'data'
     Remove-Item $gate, $data -Recurse -Force -ErrorAction SilentlyContinue
     $script:pending = $null
     $script:bridgeErr = $null
     $r = @{ Shown = 0; AfterSnaps = 0; Gated = 0; EarlyShown = 0; Connections = 0; AgentConnections = -1; Ms = 0; Evidence = @() }
-    $agent = Start-Agent $dir $gate $data
+    $idle = 0
+    if ($forceReconnect) { $idle = $forcedIdleTimeoutMs }
+    $agent = Start-Agent $dir $gate $data $idle
     $bridge = Start-Bridge $dir
     try {
         $all = New-Object System.Collections.Generic.List[string]
@@ -122,6 +144,12 @@ function Invoke-Scenario([string]$dir, [string]$label, [int]$afterGateMs) {
         $r.Gated = Count-Match $before $snapNoSt
         $r.EarlyShown = Count-Match $before $snapSt
         Set-Content -Path $gate -Value 'go' -Encoding ASCII
+        if ($forceReconnect) {
+            $null = [Kindora.Native]::NtSuspendProcess($bridge.Handle)
+            Start-Sleep -Milliseconds $forcedFreezeMs
+            $null = [Kindora.Native]::NtResumeProcess($bridge.Handle)
+            Write-Host "[$label] helper was frozen for $forcedFreezeMs ms (agent idle timeout $forcedIdleTimeoutMs ms)"
+        }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $after = Read-Bridge $bridge $afterGateMs { param($ls) (Count-Match $ls $snapSt) -ge 1 }
         $all.AddRange($after)
@@ -229,6 +257,17 @@ try {
     New-Item -ItemType Directory $oldDir | Out-Null
     Copy-Item (Join-Path $bin 'kindora-agent.exe') $oldDir
     Copy-Item (Join-Path $pkg 'kindora-helper.exe') $oldDir
+    if ($DemonstrateReconnect) {
+        Write-Host '== Part 0: harness check - a reconnected old helper shows screen time and is INVALID =='
+        $r = Invoke-Scenario $oldDir 'old helper, forced reconnect' 20000 $true
+        $v = Get-Verdict $r $false
+        Write-Host ("{0}: [old helper, forced reconnect] {1}" -f $v.Verdict, $v.Why)
+        Assert-True ($r.Connections -ge 2 -and $r.AgentConnections -ge 2) "the frozen helper had to reconnect (helper=$($r.Connections) agent=$($r.AgentConnections))"
+        Assert-True (@($r.Evidence | Where-Object { $_ -match 'outcome=IdleTimeout' }).Count -ge 1) 'the agent closed the first connection for idleness'
+        Assert-True ($r.Shown -ge 1) 'OBS-013 mechanism confirmed: after reconnecting, the OLD helper shows screen time'
+        Assert-True ($v.Verdict -eq 'INVALID') 'such an attempt is classified INVALID (neither PASS nor FAIL)'
+        $summary.Add("OBS013 mechanism (forced reconnect of the published $tag helper): connections=$($r.Connections), screen time shown=$($r.Shown) -> classified INVALID")
+    }
     $repro = Invoke-Part $oldDir 'old helper' $false 1 20000
     $summary.Add("BUG012 reproduction (published $tag helper): $($repro.Result) - attempts=$($repro.Attempts) invalid(reconnected/timeout)=$($repro.Invalid) - $($repro.Why)")
 
