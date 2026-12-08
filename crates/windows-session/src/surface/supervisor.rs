@@ -723,8 +723,10 @@ fn run(
             Action::Kill(reason) => {
                 if let Some(mut r) = running.take() {
                     let pid = r.child.id();
-                    drop(r.stdin.take());
+                    // Önce sonlandır: süreç yanıt vermiyor olabilir; kanalın
+                    // kapanmasını fark etmesi beklenmez.
                     let code = kill_and_reap(&mut r.child);
+                    drop(r.stdin.take());
                     policy.stats.kills += 1;
                     let mut fields = vec![
                         ("pid", pid.to_string()),
