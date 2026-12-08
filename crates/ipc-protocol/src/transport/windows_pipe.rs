@@ -158,9 +158,16 @@ impl PipeStream {
                 let mut n = 0u32;
                 // `ov` yığında olduğu için iptal tamamlanana kadar beklenmelidir.
                 // SAFETY: aynı tanıtıcı ve aynı OVERLAPPED.
-                unsafe {
+                let completed = unsafe {
                     CancelIoEx(self.handle.0, &ov);
-                    GetOverlappedResult(self.handle.0, &ov, &mut n, 1);
+                    GetOverlappedResult(self.handle.0, &ov, &mut n, 1)
+                };
+                // OBS-014: işlem, bekleme süresinin dolması ile iptal çağrısı
+                // arasında TAMAMLANMIŞ olabilir. O durumda baytlar aktarılmıştır
+                // (okumada borudan çıkmıştır); zaman aşımı bildirmek onları
+                // kaybettirir ve çerçeve eşlemesini bozar. Sonuç aynen döndürülür.
+                if completed != 0 && n > 0 {
+                    return Ok(n as usize);
                 }
                 return Err(io::Error::from(io::ErrorKind::TimedOut));
             }

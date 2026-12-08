@@ -128,7 +128,6 @@ fn no_bytes_are_lost_when_reads_never_time_out() {
 /// kaybolmamalıdır. Düzeltilmemiş taşımada bu test BAŞARISIZ olur (yeniden
 /// üretim); düzeltme onaylanıp uygulanana kadar varsayılan çalıştırmada atlanır.
 #[test]
-#[ignore = "OBS-014: bilinen taşıma kusurunu yeniden üretir; düzeltme ayrı onay bekliyor"]
 fn bytes_arriving_during_a_read_timeout_are_not_lost() {
     let writes = 20_000;
     let mut lost_total = 0usize;

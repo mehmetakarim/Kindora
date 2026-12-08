@@ -35,12 +35,12 @@ jobs:
       - name: Ham boru yarisi
         run: |
           set +e
-          cargo test -p ipc-protocol --test windows_pipe_timeout_race --locked -- --ignored --nocapture
+          cargo test -p ipc-protocol --test windows_pipe_timeout_race --locked -- --nocapture
           echo "RESULT raw_pipe_race exit=$?"
       - name: Gercek baglanti kodunda yaris
         run: |
           set +e
-          cargo test -p windows-agent --test windows_pipe_timeout_race --locked -- --ignored --nocapture
+          cargo test -p windows-agent --test windows_pipe_timeout_race --locked -- --nocapture
           echo "RESULT connection_race exit=$?"
 
   hunt:
