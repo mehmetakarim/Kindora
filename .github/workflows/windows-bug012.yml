@@ -1,6 +1,8 @@
 # Kindora BUG-012 — kullanım süresi başlangıç yarışı: gerçek Windows'ta
 # deterministik yeniden üretim (yayımlanmış P1D helper'ı) ve düzeltmenin
 # tekrarlı doğrulaması. Hızlı; tam regresyon windows-p1a/b/c/d iş akışlarındadır.
+# OBS-013: her deneme bağlantı kanıtıyla sınıflandırılır; yeniden bağlanan eski
+# helper geçersiz ölçümdür (yinelenir), sınır aşılırsa sonuç INCONCLUSIVE'dir.
 
 name: windows-bug012
 
@@ -56,5 +58,5 @@ jobs:
       - name: Gerçek Windows'ta yeniden üretim (yayımlanmış P1D helper) ve düzeltme
         shell: pwsh
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/bug012-bridge-race.ps1 -BinDir target/debug -Rounds 5
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/bug012-bridge-race.ps1 -BinDir target/debug -Rounds 5 -DemonstrateReconnect
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
