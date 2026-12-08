@@ -68,7 +68,7 @@ function Start-Agent {
     $null = Wait-Until { @(Get-AgentLog | Where-Object { $_ -match 'event=agent_started ' }).Count -gt $before } 20000 'agent_started'
     $null = Wait-Until { @(Get-Events 'AGENT_START').Count -gt $script:starts } 20000 'AGENT_START event'
     $script:starts = @(Get-Events 'AGENT_START').Count
-    $last = (Get-Events 'AGENT_START')[-1]
+    $last = @(Get-Events 'AGENT_START')[-1]
     if ($last -notmatch 'persistent=true') { throw "agent store is not persistent: $last" }
 }
 function Stop-Agent {
@@ -157,7 +157,7 @@ try {
     $null = Wait-Event 'DB_BACKUP_CREATED' 'content_hash=' 15000
     $null = Wait-Event 'DB_MIGRATED' 'from=1 to=2' 15000
     $null = Wait-Event 'RESTRICTION_ENABLED' 'last_request_id=0 ledger_readable=true' 15000
-    $backupLine = (Get-Events 'DB_BACKUP_CREATED')[-1]
+    $backupLine = @(Get-Events 'DB_BACKUP_CREATED')[-1]
     Assert-True ($backupLine -match 'file=(\S+) content_hash=([0-9a-f]+)') 'backup event names the file and its content hash'
     $backupFile = Join-Path $dataDir $Matches[1]
     $backupHash = $Matches[2]
