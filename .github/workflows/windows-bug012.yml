@@ -46,6 +46,14 @@ jobs:
           cargo build --workspace --locked
           cargo test -p windows-session --locked
 
+      # OBS-014: okuma zaman aşımı anında gelen baytlar kaybolmamalı (ham boru
+      # ve gerçek bağlantı kodu; zaman aşımı sıfıra indirilerek pencere her
+      # döngüde açılır).
+      - name: Taşıma yarışı — zaman aşımı anında gelen veri kaybolmaz (OBS-014)
+        run: |
+          cargo test -p ipc-protocol --test windows_pipe_timeout_race --locked -- --nocapture
+          cargo test -p windows-agent --test windows_pipe_timeout_race --locked -- --nocapture
+
       # Aynı uçtan uca dosya art arda çalıştırılır: yarış testi, süreç temizliği
       # testi ve P1.C kalıcılık testi. Bir tekrar takılırsa iş zaman aşımına uğrar.
       - name: Uçtan uca yarış + süreç temizliği testleri (5 tekrar)
