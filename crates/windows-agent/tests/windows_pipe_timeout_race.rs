@@ -31,7 +31,6 @@ impl Authorizer for AllowAll {
 }
 
 #[test]
-#[ignore = "OBS-014: bilinen taşıma kusurunu yeniden üretir; düzeltme ayrı onay bekliyor"]
 fn a_request_arriving_during_the_agent_read_timeout_does_not_break_the_connection() {
     let name = format!(r"\\.\pipe\kindora-race-conn-{}", std::process::id());
     let shutdown = Arc::new(AtomicBool::new(false));
