@@ -2,11 +2,17 @@
 # NT AUTHORITY\LocalService agent service and the real background helper
 # (kindora-helper activity --dev-restriction-surface).
 #
+# Since P1E.6B.0 the window lives in a SEPARATE process (kindora-helper
+# surface) that the background helper starts and supervises; the helper itself
+# creates no window. The lifecycle scenarios below are unchanged; where the
+# process model changed the expectation, the comment says so. The process
+# model itself is tested by ci/p1e6b0-surface-process.ps1.
+#
 # The surface in this phase is a NORMAL-SIZED diagnostic window: not full
 # screen, not topmost, never takes focus, blocks nothing, installs no hook and
-# can be closed by the user. The script only looks at the window the helper it
-# started created (found by window class AND owning process id). It touches no
-# other window or process.
+# can be closed by the user. The script only looks at the window owned by the
+# surface process that the helper it started created (window class AND owning
+# process id). It touches no other window or process.
 #
 # Scenarios (numbers = test plan of the task):
 #    1 no window at start            11 DEV file removed -> closes
@@ -14,7 +20,7 @@
 #    3 FREE (DEV release) -> closes  13 helper closed normally -> no window
 #    4 DISABLED -> no window         14 helper killed -> no window
 #    7 agent stopped -> gone <=10 s  15 no repeated window creation
-#    8 agent restarted -> old state  16 UI thread stalled -> watchdog (measured)
+#    8 agent restarted -> old state  16 UI thread stalled -> outer watchdog
 #      not used                      17 query thread stalled -> measured
 #                                    18 background usage reporting unaffected
 # Not here (a real agent cannot produce them): 5 UNAVAILABLE, 6 UNSUPPORTED,
@@ -191,30 +197,53 @@ function Get-RestrictionState {
 # ---- the background helper with the DEV surface ----------------------------
 $script:hp = $null
 $script:hlog = $null
+$script:slog = $null
 $stallUi = Join-Path $work 'stall-ui.flag'
 $stallQuery = Join-Path $work 'stall-query.flag'
 function Get-HelperLog {
     if ($script:hlog -and (Test-Path $script:hlog)) { return @(Get-Content $script:hlog) }
     return @()
 }
+function Get-ChildLog {
+    if ($script:slog -and (Test-Path $script:slog)) { return @(Get-Content $script:slog) }
+    return @()
+}
+# Events of the surface process (its own log, appended by every process the
+# supervisor starts) / of the supervisor (helper log).
 function Get-Surface([string]$name, [string]$regex = '') {
+    return @(Get-ChildLog | Where-Object { $_ -match ("event=" + $name + "( |$)") -and $_ -match $regex })
+}
+function Get-Sup([string]$name, [string]$regex = '') {
     return @(Get-HelperLog | Where-Object { $_ -match ("event=" + $name + "( |$)") -and $_ -match $regex })
 }
-function Start-SurfaceHelper([string]$name) {
+function Use-Logs([string]$name) {
     $script:hlog = Join-Path $work "$name.log"
+    $script:slog = Join-Path $work "$name.surface.log"
+}
+function Start-SurfaceHelper([string]$name) {
+    Use-Logs $name
     $args_ = @('activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"",
         '--dev-restriction-surface', '--dev-surface-stall-ui', "`"$stallUi`"", '--dev-surface-stall-query', "`"$stallQuery`"")
     $script:hp = Start-Process -FilePath $helper -ArgumentList $args_ -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work "$name.stderr.txt")
     $started.Add($script:hp)
     # Keeps the process handle so that ExitCode is available after it exits.
     $null = $script:hp.Handle
-    $null = Wait-Until { @(Get-Surface 'surface_started').Count -ge 1 } 15000 "helper $name started the surface"
+    $null = Wait-Until { @(Get-Sup 'supervisor_started').Count -ge 1 } 15000 "helper $name started its supervisor"
     Write-Host "helper $name pid=$($script:hp.Id) log=$($script:hlog)"
 }
-# True when the surface window of OUR helper is visible.
+# Pid of the surface process the supervisor started last (from its log).
+function Get-SurfacePid {
+    $l = @(Get-Sup 'surface_process_started')
+    if ($l.Count -eq 0) { return [uint32]0 }
+    if ($l[-1] -match ' pid=(\d+) ') { return [uint32]$Matches[1] }
+    return [uint32]0
+}
+# True when the surface window is visible and owned by the surface process OUR
+# helper started.
 function Test-Window {
     if ($null -eq $script:hp) { return $false }
-    return ([KdSurface]::VisibleOwner($windowClass) -eq [uint32]$script:hp.Id)
+    $owner = [KdSurface]::VisibleOwner($windowClass)
+    return ($owner -ne 0 -and $owner -eq (Get-SurfacePid))
 }
 function Wait-Window([bool]$want, [int]$ms, [string]$what) {
     return Wait-Until { (Test-Window) -eq $want } $ms $what 50
@@ -232,7 +261,7 @@ function Open-Surface([int]$id, [int]$secs) {
     $shownBefore = @(Get-Surface 'surface_shown').Count
     Write-Control (Apply-Json $id $secs)
     $applied = Wait-Event 'RESTRICTION_APPLIED' "request_id=$id " 20000
-    $null = Wait-Window $true 8000 "window opens for request $id"
+    $null = Wait-Window $true 12000 "window opens for request $id"
     $null = Wait-Until { @(Get-Surface 'surface_shown').Count -gt $shownBefore } 5000 'surface_shown logged'
     $shown = @(Get-Surface 'surface_shown')[-1]
     $delay = (Ts $shown) - (Ts $applied)
@@ -269,13 +298,13 @@ try {
     $started.Add($plain)
     $null = Wait-Until { (Test-Path $plainLog) -and @(Get-Content $plainLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 1 } 20000 'default helper is the active reporter'
     Assert-NoWindowFor 3000 'default helper creates no window'
-    Assert-True (@(Get-Content $plainLog | Where-Object { $_ -match 'event=surface_' }).Count -eq 0) 'default helper logs no surface activity at all'
+    Assert-True (@(Get-Content $plainLog | Where-Object { $_ -match 'event=(surface_|supervisor_)' }).Count -eq 0) 'default helper logs no surface or supervisor activity at all'
     Stop-Process -Id $plain.Id -Force
     $null = $plain.WaitForExit(5000)
 
     Write-Host '== 4 + 18. Surface helper against an agent WITHOUT the feature: DISABLED, no window, reporting unaffected =='
     Start-SurfaceHelper 'h1'
-    $null = Wait-Until { @(Get-Surface 'surface_observed' 'verdict=disabled').Count -ge 1 } 15000 'surface saw DISABLED'
+    $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=disabled').Count -ge 1 } 15000 'supervisor saw DISABLED'
     $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 1 } 20000 'surface helper is the active usage reporter'
     Assert-NoWindowFor 4000 'DISABLED never opens a window'
     $st = (Invoke-Helper 'screen-time').Text | ConvertFrom-Json
@@ -286,14 +315,14 @@ try {
     Set-BinPath ' --dev-restriction --dev-restriction-migrate'
     Start-Agent
     $null = Wait-Event 'RESTRICTION_ENABLED' 'last_request_id=0' 15000
-    $null = Wait-Until { @(Get-Surface 'surface_observed' 'verdict=free').Count -ge 1 } 20000 'surface saw FREE after the agent restart'
+    $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=free').Count -ge 1 } 20000 'supervisor saw FREE after the agent restart'
     Assert-NoWindowFor 4000 'FREE never opens a window'
-    Assert-True (@(Get-Surface 'surface_shown').Count -eq 0) 'no window was ever created so far'
+    Assert-True (@(Get-Surface 'surface_shown').Count -eq 0 -and @(Get-Sup 'surface_process_started').Count -eq 0) 'no window and no surface process was ever created so far'
 
     Write-Host '== 2 + 15. RESTRICTED: the window opens once; it is a harmless diagnostic window =='
     $d = Open-Surface 42 600
     Measure-Note "open delay (agent RESTRICTION_APPLIED -> surface_shown): $d ms"
-    Assert-True ($d -ge 0 -and $d -lt 3000) "window opened within 3 s of the agent applying the restriction ($d ms)"
+    Assert-True ($d -ge 0 -and $d -lt 6000) "window opened within 6 s of the agent applying the restriction, process start included ($d ms)"
     $desc = [KdSurface]::Describe($windowClass) -split ' '
     Write-Host "window: size=$($desc[0])x$($desc[1]) screen=$($desc[2])x$($desc[3]) exstyle=0x$('{0:X}' -f [int]$desc[4]) style=0x$('{0:X}' -f [int]$desc[5]) foreground=$($desc[6])"
     Assert-True ([int]$desc[0] -eq 520 -and [int]$desc[1] -eq 300) 'window has its normal fixed size (520x300)'
@@ -303,16 +332,17 @@ try {
     Assert-True (([int]$desc[5] -band 0x00C80000) -eq 0x00C80000) 'window has a caption and a close button'
     Assert-True ([int]$desc[6] -eq 0) 'window did not take the foreground'
     # CPU and query rate while the window is shown and nothing changes.
-    $cpu0 = (Get-Process -Id $script:hp.Id).TotalProcessorTime.TotalMilliseconds
+    $surfacePid = Get-SurfacePid
+    $cpu0 = (Get-Process -Id $script:hp.Id).TotalProcessorTime.TotalMilliseconds + (Get-Process -Id $surfacePid).TotalProcessorTime.TotalMilliseconds
     $t0 = Now-Ms
     Start-Sleep -Seconds 10
-    $cpu1 = (Get-Process -Id $script:hp.Id).TotalProcessorTime.TotalMilliseconds
+    $cpu1 = (Get-Process -Id $script:hp.Id).TotalProcessorTime.TotalMilliseconds + (Get-Process -Id $surfacePid).TotalProcessorTime.TotalMilliseconds
     $wallMs = (Now-Ms) - $t0
     $cpuPct = [Math]::Round(100.0 * ($cpu1 - $cpu0) / $wallMs, 2)
-    Measure-Note "helper CPU while the window is shown: $([Math]::Round($cpu1 - $cpu0)) ms over $wallMs ms = $cpuPct % of one core"
-    Assert-True ($cpuPct -lt 5) "helper CPU stays low while showing the window ($cpuPct %)"
+    Measure-Note "helper + surface process CPU while the window is shown: $([Math]::Round($cpu1 - $cpu0)) ms over $wallMs ms = $cpuPct % of one core"
+    Assert-True ($cpuPct -lt 5) "helper and surface process CPU stays low while showing the window ($cpuPct %)"
     Assert-True (Test-Window) 'window is still shown after 10 s of the same state'
-    Assert-True (@(Get-Surface 'surface_shown').Count -eq 1 -and @(Get-Surface 'surface_shown')[-1] -match 'windows_created=1') 'exactly one window was created for the unchanged state'
+    Assert-True (@(Get-Surface 'surface_shown').Count -eq 1 -and @(Get-Surface 'surface_shown')[-1] -match 'windows_created=1' -and @(Get-Sup 'surface_process_started').Count -eq 1) 'exactly one window in exactly one surface process was created for the unchanged state'
     Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'agent is RESTRICTED'
 
     Write-Host '== 3. DEV release -> FREE -> the window closes =='
@@ -360,16 +390,16 @@ try {
     Measure-Note "agent stop -> window gone: $fromLoss ms after the agent's AGENT_STOP event, $gone ms after 'sc stop' was issued (limit $deadlineMs ms)"
     Assert-True ($fromLoss -le $deadlineMs) "window gone within 10 s of losing the agent ($fromLoss ms)"
     Assert-True ((Last-Hidden) -match 'reason=disconnected') 'the window closed because the connection was lost'
-    Assert-True (-not $script:hp.HasExited) 'the helper keeps running (no watchdog needed when the UI thread works)'
-    Assert-True (@(Get-Surface 'surface_watchdog' 'action=terminate').Count -eq 0) 'watchdog did not have to terminate the helper'
+    Assert-True (-not $script:hp.HasExited) 'the helper keeps running'
+    Assert-True (@(Get-Surface 'surface_watchdog' 'action=terminate').Count -eq 0 -and @(Get-Sup 'surface_process_killed' 'reason=(heartbeat_lost|ui_stalled|bad_heartbeat)').Count -eq 0) 'no watchdog had to act: the surface process closed its window itself'
     Assert-NoWindowFor 4000 'no window while the agent is down'
 
     Write-Host '== 8. Agent restarted -> the old state is not used =='
     $shown = @(Get-Surface 'surface_shown').Count
-    $freeBefore = @(Get-Surface 'surface_observed' 'verdict=free').Count
+    $freeBefore = @(Get-Sup 'supervisor_observed' 'verdict=free').Count
     Start-Agent
     $null = Wait-Event 'RESTRICTION_RELEASED' 'reason=epoch_changed' 15000
-    $null = Wait-Until { @(Get-Surface 'surface_observed' 'verdict=free').Count -gt $freeBefore } 20000 'surface saw FREE from the restarted agent'
+    $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=free').Count -gt $freeBefore } 20000 'supervisor saw FREE from the restarted agent'
     Assert-NoWindowFor 8000 'the restarted agent does not bring the old window back'
     Assert-True (@(Get-Surface 'surface_shown').Count -eq $shown) 'no window was created after the restart'
     Assert-True ((Get-RestrictionState) -eq 'FREE') 'agent is FREE (request 46 is not replayed)'
@@ -382,39 +412,43 @@ try {
     $null = Wait-Until { @(Get-Surface 'surface_hidden' 'reason=proof_expired').Count -ge 1 } 5000 'surface_hidden reason=proof_expired logged'
     Measure-Note "query thread stalled -> window gone: $gone ms from creating the stall file (limit $deadlineMs ms; UI closes on proof age, no watchdog)"
     Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'the agent is still RESTRICTED: closing the window did not change the agent state'
-    Assert-True (-not $script:hp.HasExited -and @(Get-Surface 'surface_watchdog' 'action=terminate').Count -eq 0) 'helper kept running, watchdog did not terminate it'
+    Assert-True (-not $script:hp.HasExited -and @(Get-Surface 'surface_watchdog' 'action=terminate').Count -eq 0) 'helper kept running, the in-process watchdog did not have to act'
     Remove-Item $stallQuery
-    $null = Wait-Window $true 10000 'window returns once fresh snapshots arrive again'
+    $null = Wait-Window $true 20000 'window returns once fresh snapshots arrive again'
     Write-Host 'OK: window returned after the query loop recovered'
 
-    # Long-running sample of the query loop (helper h1 has been running for
-    # more than a minute; it logs its counters every 30 s).
-    $h1Stats = @(Get-Surface 'surface_stats')[-1]
-    Assert-True ($h1Stats -match 'polls=(\d+) replies=(\d+) rtt_avg_us=(\d+) rtt_max_us=(\d+) .*uptime_ms=(\d+)') "helper h1 logged its counters: $h1Stats"
+    # Query load. The supervisor polls for the whole life of the helper; a
+    # surface process only while it runs (the longest-lived one is used).
+    $null = Wait-Until { @(Get-Sup 'supervisor_stats').Count -ge 1 } 35000 'supervisor logged its counters' 500
+    $supStats = @(Get-Sup 'supervisor_stats')[-1]
+    Assert-True ($supStats -match 'polls=(\d+) .*uptime_ms=(\d+)') "supervisor counters: $supStats"
+    $rate = [Math]::Round(1000.0 * [int]$Matches[1] / [int]$Matches[2], 2)
+    Measure-Note "supervisor query loop (helper h1): $($Matches[1]) polls in $($Matches[2]) ms = $rate per second"
+    Assert-True ($rate -le 1.1) "supervisor query rate stays at about one per second, also across agent restarts ($rate/s)"
+    $best = $null; $bestUp = 0
+    foreach ($l in @(Get-Surface 'surface_stats')) { if ($l -match 'uptime_ms=(\d+)' -and [int]$Matches[1] -gt $bestUp) { $bestUp = [int]$Matches[1]; $best = $l } }
+    Assert-True ($best -match 'polls=(\d+) replies=(\d+) rtt_avg_us=(\d+) rtt_max_us=(\d+) .*uptime_ms=(\d+)' -and $bestUp -ge 8000) "longest-lived surface process logged its counters: $best"
     $rate = [Math]::Round(1000.0 * [int]$Matches[1] / [int]$Matches[5], 2)
-    Measure-Note "query loop (helper h1): $($Matches[1]) polls in $($Matches[5]) ms = $rate per second; GET_RESTRICTION round trip avg $($Matches[3]) us, max $($Matches[4]) us over $($Matches[2]) replies"
-    Assert-True ($rate -le 1.1) "query rate stays at about one per second, also across agent restarts and a stalled query loop ($rate/s)"
+    Measure-Note "surface process query loop: $($Matches[1]) polls in $($Matches[5]) ms = $rate per second; GET_RESTRICTION round trip avg $($Matches[3]) us, max $($Matches[4]) us over $($Matches[2]) replies"
+    Assert-True ($rate -le 1.2) "surface process query rate stays at about one per second ($rate/s)"
 
-    Write-Host '== 16. UI thread stalled, then the agent stops -> watchdog removes the window by ending the process =='
+    Write-Host '== 16. UI thread stalled -> the window is removed although the UI thread cannot act (P1E.6B.0: by the OUTER watchdog; the helper keeps running) =='
+    $stalledPid = Get-SurfacePid
+    Start-Sleep -Seconds 11
     Set-Content -Path $stallUi -Value 'stall' -Encoding ASCII
-    Start-Sleep -Seconds 5
-    Assert-True (Test-Window) 'with a stalled UI thread and a still RESTRICTED agent the window stays (nothing to fail open from)'
-    Assert-True (@(Get-Surface 'surface_watchdog' 'action=ui_unresponsive').Count -ge 1) 'watchdog noticed the unresponsive UI thread'
-    $t0 = Now-Ms
-    sc.exe stop $svc | Out-Null
     $gone = Wait-Window $false $deadlineMs 'window disappears although the UI thread is stalled'
-    $exited = $script:hp.WaitForExit(5000)
-    $null = Wait-Until { (Get-Service $svc).Status -eq 'Stopped' } 30000 'service Stopped' 250
-    Get-Surface 'surface_watchdog' | ForEach-Object { Write-Host "  $_" }
-    $stopTs = Ts (@(Get-Events 'AGENT_STOP')[-1])
-    $fromLoss = $t0 + $gone - $stopTs
-    Measure-Note "UI thread stalled + agent stopped -> window gone: $fromLoss ms after the agent's AGENT_STOP event, $gone ms after 'sc stop' was issued (limit $deadlineMs ms), by process termination"
-    Assert-True ($fromLoss -le $deadlineMs) "window gone within 10 s of losing the agent although the UI thread was stalled ($fromLoss ms)"
-    Assert-True (@(Get-Surface 'surface_watchdog' 'action=force_hide').Count -ge 1) 'watchdog first asked the window to close'
-    Assert-True (@(Get-Surface 'surface_watchdog' 'action=terminate').Count -eq 1) 'watchdog then terminated the helper process'
-    Assert-True ($exited -and $script:hp.ExitCode -eq 86) "helper exited with the watchdog exit code (exit=$($script:hp.ExitCode))"
-    Assert-True (-not [KdSurface]::Exists($windowClass)) 'no surface window is left'
     Remove-Item $stallUi
+    $null = Wait-Until { @(Get-Sup 'surface_process_killed' "pid=$stalledPid ").Count -ge 1 } 5000 'supervisor logged the kill'
+    Get-Sup 'surface_process_killed' | ForEach-Object { Write-Host "  $_" }
+    Measure-Note "UI thread stalled -> window gone: $gone ms from creating the stall file (limit $deadlineMs ms), by the outer watchdog ending the surface process"
+    Assert-True (@(Get-Sup 'surface_process_killed' "pid=$stalledPid reason=ui_stalled").Count -eq 1) 'the supervisor ended the surface process because its UI thread did not respond'
+    Assert-True (-not $script:hp.HasExited) 'the helper (usage reporter) keeps running; only the surface process ended'
+    Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'the agent is still RESTRICTED'
+    $null = Wait-Window $true 20000 'a new surface process shows the still valid restriction'
+    Stop-Process -Id $script:hp.Id -Force
+    $null = $script:hp.WaitForExit(5000)
+    $null = Wait-Until { -not [KdSurface]::Exists($windowClass) } 5000 'no surface window after stopping helper h1' 20
+    Stop-Agent
 
     Write-Host '== 14. Helper killed while the window is shown -> no window is left =='
     Start-Agent
@@ -428,11 +462,11 @@ try {
     Measure-Note "helper killed -> window gone: $gone ms"
 
     Write-Host '== 13. Helper closed normally (console close) while the window is shown -> no window is left =='
-    $script:hlog = Join-Path $work 'h3.log'
+    Use-Logs 'h3'
     $host_ = Start-Process -FilePath $conhost -ArgumentList "`"$helper`" activity --launch manual --interval-ms 1000 --log-file `"$($script:hlog)`" --dev-restriction-surface" -PassThru
     $started.Add($host_)
-    $null = Wait-Until { @(Get-Surface 'surface_started').Count -ge 1 } 15000 'helper h3 started the surface'
-    $h = @(Get-CimInstance Win32_Process -Filter "Name='kindora-helper.exe'" | Where-Object { $_.CommandLine -match 'h3\.log' })
+    $null = Wait-Until { @(Get-Sup 'supervisor_started').Count -ge 1 } 15000 'helper h3 started its supervisor'
+    $h = @(Get-CimInstance Win32_Process -Filter "Name='kindora-helper.exe'" | Where-Object { $_.CommandLine -match ' activity ' -and $_.CommandLine -match 'h3\.log' })
     Assert-True ($h.Count -eq 1) 'exactly one helper h3 process'
     $script:hp = Get-Process -Id $h[0].ProcessId
     # Request 48 is still active on the agent: the new helper shows it.
@@ -445,17 +479,17 @@ try {
     Assert-True ($script:hp.WaitForExit(10000)) 'helper h3 exited'
     $gone = Wait-Until { -not [KdSurface]::Exists($windowClass) } 5000 'window disappears with the closed helper' 20
     Start-Sleep -Milliseconds 300
-    Get-HelperLog | Where-Object { $_ -match 'event=(surface_hidden|surface_stats|surface_stopped|helper_stopped|shutdown_requested)' } | ForEach-Object { Write-Host "  $_" }
+    Get-HelperLog | Where-Object { $_ -match 'event=(surface_process_exited|supervisor_stats|supervisor_stopped|helper_stopped|shutdown_requested)' } | ForEach-Object { Write-Host "  $_" }
     Measure-Note "helper closed normally -> window gone: $((Now-Ms) - $t0) ms after the console close"
-    Assert-True (@(Get-Surface 'surface_hidden' 'reason=helper_stopping').Count -eq 1) 'the helper closed its window itself'
-    Assert-True (@(Get-Surface 'surface_stopped').Count -eq 1 -and @(Get-HelperLog | Where-Object { $_ -match 'event=helper_stopped' }).Count -eq 1) 'clean helper shutdown logged'
+    Assert-True (@(Get-Sup 'surface_process_exited' 'reason=stopping').Count -eq 1) 'the helper ended its surface process itself while stopping'
+    Assert-True (@(Get-Sup 'supervisor_stopped').Count -eq 1 -and @(Get-HelperLog | Where-Object { $_ -match 'event=helper_stopped' }).Count -eq 1) 'clean helper shutdown logged'
     Assert-True (-not (Test-Path ($script:hlog + '.running'))) 'clean exit marker removed'
-    $stats = @(Get-Surface 'surface_stats')[-1]
-    if ($stats -match 'polls=(\d+) replies=(\d+) rtt_avg_us=(\d+) rtt_max_us=(\d+) .*uptime_ms=(\d+)') {
-        $rate = [Math]::Round(1000.0 * [int]$Matches[1] / [int]$Matches[5], 2)
-        Measure-Note "IPC round trip (GET_RESTRICTION, helper h3): avg $($Matches[3]) us, max $($Matches[4]) us over $($Matches[2]) replies; query rate $rate per second"
-        Assert-True ($rate -le 1.1) "query rate stays at about one per second ($rate/s)"
-    } else { throw "FAILED: no surface_stats line: $stats" }
+    $stats = @(Get-Sup 'supervisor_stats')[-1]
+    if ($stats -match 'polls=(\d+) .*uptime_ms=(\d+)') {
+        $rate = [Math]::Round(1000.0 * [int]$Matches[1] / [int]$Matches[2], 2)
+        Measure-Note "supervisor query loop (helper h3): $($Matches[1]) polls in $($Matches[2]) ms = $rate per second"
+        Assert-True ($rate -le 1.15) "query rate stays at about one per second ($rate/s)"
+    } else { throw "FAILED: no supervisor_stats line: $stats" }
     Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'agent is still RESTRICTED after the helper closed'
 
     Write-Host '== Final state =='
@@ -473,7 +507,9 @@ try {
 catch {
     Write-Host "ERROR: $_"
     Write-Host '== helper log (surface, last 40) =='
-    Get-HelperLog | Where-Object { $_ -match 'surface_|connect|reporter|helper_' } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+    Get-HelperLog | Where-Object { $_ -match 'supervisor_|surface_|connect|reporter|helper_' } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+    Write-Host '== surface process log (last 30) =='
+    Get-ChildLog | Select-Object -Last 30 | ForEach-Object { Write-Host $_ }
     Write-Host '== agent log (last 40 relevant lines) =='
     Get-AgentLog | Where-Object { $_ -match 'RESTRICTION|AGENT_ST|error' } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
     throw

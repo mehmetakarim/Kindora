@@ -22,10 +22,16 @@ Kullanım:
       Windows oturumunun kapanmasıyla temiz çıkar. `run` eski adıdır.
       Windows kaydı: %LOCALAPPDATA%\\Kindora\\helper\\activity.log
       --dev-restriction-surface: DEV/CI, yalnız Windows ve yalnız `activity`.
-        Agent RESTRICTED bildirdiğinde NORMAL BOYUTLU bir tanılama penceresi
-        gösterir (tam ekran değil, en üstte değil, odak almaz, girdi
-        engellemez, kapatılabilir). Güvenilir durum yoksa pencere kalkar.
-        Agent'ın durumunu değiştirmez. Varsayılan kapalıdır.
+        Agent RESTRICTED bildirdiğinde AYRI bir süreçte (`surface`) NORMAL
+        BOYUTLU bir tanılama penceresi gösterilir (tam ekran değil, en üstte
+        değil, odak almaz, girdi engellemez, kapatılabilir). `activity`
+        pencere oluşturmaz; ekran sürecini başlatır, izler ve güvenilir durum
+        yoksa ya da süreç yanıt vermezse sonlandırır. Agent'ın durumunu
+        değiştirmez. Varsayılan kapalıdır.
+  kindora-helper surface
+      Elle kullanım için değildir. Yalnız `activity --dev-restriction-surface`
+      tarafından başlatılır; başka yolla başlatılırsa pencere oluşturmadan
+      çıkar. Yalnız agent'ın durumunu OKUR ve tanılama penceresini gösterir.
   kindora-helper bridge [--socket PATH]
       Masaüstü uygulamasının alt süreci: stdin'den JSON istek satırları
       (yalnız op=refresh) okur, stdout'a agent durumunu JSON satırları olarak yazar; stdin
@@ -48,10 +54,11 @@ struct Args {
     surface: Option<windows_session::surface::SurfaceOptions>,
 }
 
-fn parse(args: &[String]) -> Result<Args, String> {
+/// `surface_role`: `surface` alt komutu (ekran sürecinin kendisi).
+fn parse(args: &[String], surface_role: bool) -> Result<Args, String> {
     let mut cfg = HelperConfig::default();
     let mut log_file = None;
-    let mut surface_enabled = false;
+    let mut surface_enabled = surface_role;
     let mut surface = windows_session::surface::SurfaceOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -154,12 +161,22 @@ fn activity(
     if let Err(e) = windows_session::session_end::watch(shutdown.clone(), stopped.clone()) {
         log_event("session_end_watch_failed", &[("error", e.to_string())]);
     }
-    // Kısıtlama tanılama penceresi (yalnız açık DEV/CI bayrağıyla). Kendi
-    // salt okunur bağlantısını kullanır; etkinlik raporlamasını etkilemez.
+    // Kısıtlama ekranı (yalnız açık DEV/CI bayrağıyla) AYRI bir süreçtir
+    // (P1.E.6B.0). Bu süreç pencere oluşturmaz; yalnız gözetir. Gözetmen kendi
+    // salt okunur bağlantısını kullanır; etkinlik raporlamasını etkilemez ve
+    // ekran süreci başarısız olsa da raporlama sürer.
     #[cfg(windows)]
     let surface_handle = surface.and_then(|opts| {
-        let source = Box::new(windows_session::surface::AgentSource::new(cfg.clone()));
-        match windows_session::surface::win32::start(source, opts) {
+        use windows_session::surface::{process::HelperLauncher, supervisor, AgentSource};
+        let surface_log = log_file.as_ref().map(|p| p.with_extension("surface.log"));
+        let started = HelperLauncher::new(&opts, surface_log).and_then(|launcher| {
+            supervisor::start(
+                Box::new(AgentSource::new(cfg.clone())),
+                Box::new(launcher),
+                Box::new(supervisor::os_nonce),
+            )
+        });
+        match started {
             Ok(h) => Some(h),
             Err(e) => {
                 log_event("surface_start_failed", &[("error", e.to_string())]);
@@ -175,7 +192,7 @@ fn activity(
         );
     }
     run_activity(&cfg, &shutdown);
-    // Temiz çıkış: pencere bırakılmaz.
+    // Temiz çıkış: ekran süreci bırakılmaz.
     #[cfg(windows)]
     if let Some(h) = surface_handle {
         h.stop();
@@ -185,6 +202,34 @@ fn activity(
     }
     stopped.store(true, Ordering::SeqCst);
     ExitCode::SUCCESS
+}
+
+/// Ekran süreci (P1.E.6B.0). Gözetmen olmadan başlatılırsa pencere
+/// oluşturmadan çıkar. Etkinlik raporu göndermez (raporlayıcı türü yoktur).
+fn surface_process(
+    cfg: HelperConfig,
+    log_file: Option<PathBuf>,
+    opts: windows_session::surface::SurfaceOptions,
+) -> ExitCode {
+    if let Some(path) = &log_file {
+        if let Err(e) = set_log_file(path) {
+            eprintln!("kayıt dosyası açılamadı ({}): {e}", path.display());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let code = windows_session::surface::process::run_surface_process(cfg, opts);
+        ExitCode::from(code.clamp(0, 255) as u8)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cfg, opts);
+        log_event(
+            "surface_refused",
+            &[("reason", "yalnız Windows'ta desteklenir".into())],
+        );
+        ExitCode::from(windows_session::surface::supervisor::exit_code::UNSUPPORTED as u8)
+    }
 }
 
 fn one_shot(cfg: &HelperConfig, command: CommandType) -> ExitCode {
@@ -263,7 +308,7 @@ fn main() -> ExitCode {
         mut cfg,
         log_file,
         surface,
-    } = match parse(&args[1..]) {
+    } = match parse(&args[1..], cmd == "surface") {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}\n\n{USAGE}");
@@ -278,12 +323,13 @@ fn main() -> ExitCode {
     }
     // Ekranı yalnız arka plan helper'ı yönetir; köprü ve tek seferlik komutlar
     // pencere oluşturamaz.
-    if surface.is_some() && !matches!(cmd, "activity" | "run") {
+    if surface.is_some() && !matches!(cmd, "activity" | "run" | "surface") {
         eprintln!("--dev-restriction-surface yalnız `activity` ile kullanılır\n\n{USAGE}");
         return ExitCode::from(2);
     }
     match cmd {
         "activity" | "run" => activity(cfg, log_file, surface),
+        "surface" => surface_process(cfg, log_file, surface.unwrap_or_default()),
         "bridge" => {
             // Köprü yalnız yedek raporlayıcıdır; agent arka plan helper'ını önceler.
             cfg.reporter_kind = ReporterKind::DesktopBridge;

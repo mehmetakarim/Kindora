@@ -33,6 +33,9 @@
 //! Bu dosyadaki mantık platformdan bağımsızdır ve saat dışarıdan verilir.
 
 #[cfg(windows)]
+pub mod process;
+pub mod supervisor;
+#[cfg(windows)]
 pub mod win32;
 
 use crate::{Client, ClientError, HelperConfig};

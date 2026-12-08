@@ -9,7 +9,7 @@ name: windows-p1e6a
 
 on:
   push:
-    branches: [main]
+    branches: [main, "wp-e6b0*"]
   workflow_dispatch:
 
 permissions:
