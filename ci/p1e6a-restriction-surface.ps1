@@ -387,6 +387,14 @@ try {
     $null = Wait-Window $true 10000 'window returns once fresh snapshots arrive again'
     Write-Host 'OK: window returned after the query loop recovered'
 
+    # Long-running sample of the query loop (helper h1 has been running for
+    # more than a minute; it logs its counters every 30 s).
+    $h1Stats = @(Get-Surface 'surface_stats')[-1]
+    Assert-True ($h1Stats -match 'polls=(\d+) replies=(\d+) rtt_avg_us=(\d+) rtt_max_us=(\d+) .*uptime_ms=(\d+)') "helper h1 logged its counters: $h1Stats"
+    $rate = [Math]::Round(1000.0 * [int]$Matches[1] / [int]$Matches[5], 2)
+    Measure-Note "query loop (helper h1): $($Matches[1]) polls in $($Matches[5]) ms = $rate per second; GET_RESTRICTION round trip avg $($Matches[3]) us, max $($Matches[4]) us over $($Matches[2]) replies"
+    Assert-True ($rate -le 1.1) "query rate stays at about one per second, also across agent restarts and a stalled query loop ($rate/s)"
+
     Write-Host '== 16. UI thread stalled, then the agent stops -> watchdog removes the window by ending the process =='
     Set-Content -Path $stallUi -Value 'stall' -Encoding ASCII
     Start-Sleep -Seconds 5
@@ -430,6 +438,8 @@ try {
     # Request 48 is still active on the agent: the new helper shows it.
     $null = Wait-Window $true 10000 'helper h3 shows the active restriction'
     Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'agent is still RESTRICTED (killing a helper changed nothing)'
+    Start-Sleep -Seconds 12
+    Assert-True (Test-Window) 'window still shown before the helper is closed'
     $t0 = Now-Ms
     Assert-True ([KdSurface]::CloseConsoleOf([uint32]$script:hp.Id)) 'console close sent to helper h3'
     Assert-True ($script:hp.WaitForExit(10000)) 'helper h3 exited'
@@ -444,7 +454,7 @@ try {
     if ($stats -match 'polls=(\d+) replies=(\d+) rtt_avg_us=(\d+) rtt_max_us=(\d+) .*uptime_ms=(\d+)') {
         $rate = [Math]::Round(1000.0 * [int]$Matches[1] / [int]$Matches[5], 2)
         Measure-Note "IPC round trip (GET_RESTRICTION, helper h3): avg $($Matches[3]) us, max $($Matches[4]) us over $($Matches[2]) replies; query rate $rate per second"
-        Assert-True ($rate -le 1.2) "query rate stays at about one per second ($rate/s)"
+        Assert-True ($rate -le 1.1) "query rate stays at about one per second ($rate/s)"
     } else { throw "FAILED: no surface_stats line: $stats" }
     Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'agent is still RESTRICTED after the helper closed'
 
