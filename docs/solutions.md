@@ -337,16 +337,29 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **İkinci betik kusuru ([48025519183](https://github.com/mehmetakarim/Kindora/actions/runs/48025519183)):** betik, `GET_SCREEN_TIME` günlük toplamının birkaç saniyede büyümesini bekliyordu. Motor süreyi girdi sınırı modeliyle **gecikmeli** atar; toplam o sürede sabit kalabilir. Denetim "motor hesaplamayı sürdürüyor, rapor kabul ediyor, depolama sağlıklı, toplam azalmıyor" olarak değiştirildi.
 - **İlgili görev, dosya veya commit:** TASK-010 (E.5B); `ci/p1e5b-restriction-ipc.ps1`.
 
-### OBS-014 — BUG-012 uçtan uca testinde **yeni** helper bir kez kendiliğinden yeniden bağlandı (açık, 2026-12-08)
+### OBS-014 — Windows boru taşıması, okuma zaman aşımı anında gelen baytları atıyordu (kök neden kanıtlandı, 2026-12-08)
 
-- **Belirti:** [windows-bug012 48047901475](https://github.com/mehmetakarim/Kindora/actions/runs/48047901475) (`7617176`, dal `wp-e6a`), "Uçtan uca yarış + süreç temizliği testleri (5 tekrar)" adımının 2. tekrarında `bridge_shows_screen_time_after_a_delayed_engine_start`: `köprü yeniden bağlanmadan kurtarmalıydı — left: 2, right: 1`. Aynı dalda yeniden çalıştırma [48049744695](https://github.com/mehmetakarim/Kindora/actions/runs/48049744695) ve aynı commit'in diğer tekrarları PASS.
-- **Bilinenler:**
-  - Test, **düzeltilmiş** helper'ı köprü kipinde, başlangıç kapılı konsol agent'ıyla çalıştırır. Kapı açıldıktan sonra kullanım süresi geldi (düzeltme çalıştı) ama bağlantı bir kez yenilenmişti.
-  - Bu yolda P1.E.6A kodu çalışmaz (ekran yalnız `activity --dev-restriction-surface` ile başlar). İlişki olmadığı **kanıtlanmadı**.
-  - Hata bütçesiyle açıklanmıyor: kapı açılana kadar helper en çok 3 `UNAVAILABLE` hatası alır (sınır 5); `GET_RESTRICTION` bütçe tüketmez.
-  - Biçim, OBS-013 (yukarıda)'teki ilk olayla aynıdır: kapı açıldıktan **sonra**, kendiliğinden tek bir yeniden bağlanma. OBS-013'te eski helper'da, burada yeni helper'da görüldü; yani olay helper sürümüne bağlı görünmüyor.
-- **Bilinmeyen (kök neden):** bağlantının neden kapandığı. Test agent ve helper'ın stderr çıktısını atıyor; kopma nedeni (`client_disconnected … outcome=…`) kaydedilmedi. Adaylar (hiçbiri doğrulanmadı): helper'ın 3 sn'lik yanıt zaman aşımı (yoğun çalıştırıcı veya motor başlarken agent'ın yanıtı gecikiyorsa); agent tarafında motorun ilk adımındaki bir gecikme.
-- **Sıklık:** bugün bu test, 5'er tekrarla en az 15 `windows-bug012` çalıştırmasında koştu; bu tek başarısızlık görüldü. Oran küçük ama sıfır değil.
-- **Etki:** ürün açısından köprü yeniden bağlanıp süreyi gösterdi (kullanıcıya görünen sonuç doğru). Test ise "yeniden bağlanmadan" koşulunu arıyor; bu koşul BUG-012 düzeltmesinin kanıtıdır ve gevşetilmemelidir.
-- **Durum:** açık. **Kod veya test değiştirilmedi** (ilgisiz değişiklik yapılmaz; ayrı karar). Öneri: testin agent ve köprü stderr çıktısını saklayıp başarısızlıkta yazdırması (yalnız tanılama); neden görülünce ya zaman aşımı/gecikme düzeltilir ya da `ci/bug012-bridge-race.ps1`'deki gibi "birden çok bağlantı = geçersiz ölçüm" sınıflandırması bu teste de uygulanır.
-- **İlgili görev, dosya veya commit:** TASK-011; `crates/windows-agent/tests/screen_time_e2e.rs`, `crates/windows-session/src/lib.rs` (`response_timeout`).
+- **Belirti:** bağlı bir helper kendiliğinden bir kez yeniden bağlanıyor. İlk görülen: [windows-bug012 48047901475](https://github.com/mehmetakarim/Kindora/actions/runs/48047901475) (`7617176`), `bridge_shows_screen_time_after_a_delayed_engine_start`: `köprü yeniden bağlanmadan kurtarmalıydı — left: 2, right: 1`. O çalıştırmada kopma nedeni kaydedilmemişti. OBS-013'teki ilk olay da aynı biçimdeydi.
+- **Kök neden (kanıtlandı):** `crates/ipc-protocol/src/transport/windows_pipe.rs` → `PipeStream::overlapped_io`. Okuma zaman aşımına uğrayınca bekleyen işlem `CancelIoEx` ile iptal ediliyor ve sonuç ne olursa olsun `TimedOut` dönülüyordu. Veri, bekleme süresinin dolması ile iptal çağrısı **arasında** gelirse okuma başarıyla tamamlanmıştır ve baytlar borudan çıkmıştır; kod bunları atıyordu.
+  - Agent tarafında: bir isteğin 4 baytlık uzunluk başlığı kaybolur → agent sonraki baytları (JSON gövdesinin başı) uzunluk sanar → `MESSAGE_TOO_LARGE` yanıtlar ve bağlantıyı kapatır (`outcome=MessageTooLarge`).
+  - Helper tarafında: `message_id` taşımayan bu yanıt `protocol: response message_id mismatch` olur → bağlantı yenilenir.
+  - Zaman aşımı, bağlantı hata bütçesi veya motorun geç başlaması **değildir**.
+- **Kanıtlar** (dal `wp-obs014`, çalıştırma [48080236741](https://github.com/mehmetakarim/Kindora/actions/runs/48080236741)):
+  1. **Ham boru** (`ipc-protocol/tests/windows_pipe_timeout_race.rs`): okuma zaman aşımı sıfıra indirilince 80 000 bayttan ~11 000'i (%14) kayboldu (üç turda 11 116 / 10 820 / 11 720). Aynı testin kontrolü (zaman aşımı hiç dolmuyor) kayıpsız.
+  2. **Gerçek bağlantı kodu** (`windows-agent/tests/windows_pipe_timeout_race.rs`, gerçek `serve_connection`): 13. istekte `agent_outcome=MessageTooLarge`, istemci `message_id=None error=MessageTooLarge` aldı.
+  3. **Doğal olay yakalandı:** BUG-012 yarış testi 6 × 70 = 420 kez çalıştırıldı; 1 başarısızlık (2. parça, 66. tekrar). Tanılama dökümü: agent `client_disconnected … outcome=MessageTooLarge requests=15 errors=4`, köprü `bridge_link state=Disconnected reason="protocol: response message_id mismatch"`, kopma kapı açıldıktan 2,0 sn sonra, hata bütçesi dolmadan (4 < 5), zaman aşımı olmadan.
+  4. **E.6B.0 uçtan uca çalıştırması** ([48085786249](https://github.com/mehmetakarim/Kindora/actions/runs/48085786249)): 60 sn içinde iki kez `outcome=MessageTooLarge` (biri gözetmenin, biri ekran sürecinin bağlantısında); ikincisi pencerenin gereksiz kapanmasına yol açtı.
+- **Neden "nadir" değil:** agent 500 ms'de bir yoklar; helper'lar bunun tam katı aralıklarla (köprü 2 sn, ekran 1 sn, arka plan 5 sn) soruyor. İstek, agent'ın bir zaman aşımının dolduğu ana denk gelmeye yatkın. (Çıkarım; ölçülen: köprüde 420'de 1, saniyede bir sorgulayan iki bağlantıda bir dakikada 2.)
+- **Sıklık (düzeltmesiz):** köprü yarış testinde 420'de 1.
+- **Düzeltme:** iptalden sonra `GetOverlappedResult` başarılıysa ve bayt aktarıldıysa sonuç aynen döndürülür (8 satır). Zaman aşımı süreleri, bağlantı yaşam döngüsü, protokol ve yetkilendirme **değişmez**.
+  - Doğrulama (dal `wp-obs014-fix`, [48080907144](https://github.com/mehmetakarim/Kindora/actions/runs/48080907144)): ham boru 3 × 80 000 bayt kayıpsız; gerçek bağlantı 5 000 / 5 000 istek yanıtlandı; yarış testi 420 / 420 geçti.
+  - **Durum:** DURUM_SATIRI
+- **Tanılama (kalıcı, yalnız test):** `crates/windows-agent/tests/screen_time_e2e.rs` artık agent ve köprünün stderr çıktısını ve köprü olaylarını zaman damgasıyla topluyor (borular ayrı iş parçacıklarında sürekli boşaltılır); test başarısız olursa bağlantı sayısı, her kopmanın agent sonucu ve köprü nedeni ile sınıflandırması yazdırılıyor. Testin kabul koşulu gevşetilmedi; agent kaydıyla ek doğrulama eklendi.
+- **Kontrollü durumlar (aynı dosya):**
+  - Motorun gecikmeli başlaması ve bağlantı kapanmadan `UNAVAILABLE` → geçerli kullanım süresi: mevcut yarış testi (geçiyor).
+  - Bağlantıyı agent kapatır: motor hiç başlamazsa 5. hatada `TooManyErrors` (ölçülen ≈ 16,3 sn) → sınıflandırma `agent_error_budget`.
+  - Bağlantıyı helper bırakır: agent 7 sn dondurulur → köprü `response timeout`, agent `Broken("io error: broken pipe")` → sınıflandırma `helper_response_timeout`.
+  - Yanıtın zaman aşımı eşiğine denk gelmesi: yukarıdaki iki taşıma testi.
+- **Kanıtlanmayan:** ilk olayın (48047901475) nedeni doğrudan kanıtlanamaz (kayıt yok). Aynı test, aynı belirti ve yakalanan olayın imzası bu kusuru gösteriyor; başka bir neden görülmedi.
+- **Sınanmayan:** aynı yarışın helper'ın 3 sn'lik yanıt okumasında (yanıt tam 3. saniyede gelirse) oluşması — aynı kod yolu, ayrıca ölçülmedi.
+- **İlgili görev, dosya veya commit:** TASK-011, TASK-010; `crates/ipc-protocol/src/transport/windows_pipe.rs`, `crates/windows-agent/tests/screen_time_e2e.rs`, `crates/ipc-protocol/tests/windows_pipe_timeout_race.rs`, `crates/windows-agent/tests/windows_pipe_timeout_race.rs`.
