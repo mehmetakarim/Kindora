@@ -67,6 +67,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - **E.5A agent entegrasyonu ve güvenli kalıcılık kodlandı ve test edildi** (2026-12-08): tekrar oynatma koruması, çalışma dönemi, yedekli v2 geçişi; sonuçlar aşağıda.
     - **E.5A CI kabulü (2026-12-08):** `936a16d` commit'ine bağlı dokuz Windows iş akışının hepsi `main` üzerinde `success` (bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; gerçek Lenovo kabulü veya üretim yayını değildir (ikisi de NOT RUN / yok).
   - **E.5B salt okunur IPC kodlandı ve test edildi** (2026-12-08): `GET_RESTRICTION`, beş durumlu yanıt modeli, köprü anlık görüntüsü; macOS ve Windows CI sonuçları aşağıda. Lenovo NOT RUN.
+  - **E.6A kısıtlama ekranı yaşam döngüsü ve fail-open güvenliği kodlandı ve test edildi** (2026-12-08): normal boyutlu tanılama penceresi (tam ekran değil, en üstte değil, odak almaz, kapatılabilir), yalnız `--dev-restriction-surface` ile. **Kullanım kısıtlaması değildir; tam ekran kısıtlamanın güvenli olduğunun kanıtı da değildir.** E.6B (tam ekran) başlamadı ve ayrı onay gerektirir.
   - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
@@ -107,7 +108,13 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Agent tek tutarlı anlık görüntü yayımlar (her adımda, `tick`'ten sonra); 5 sn'den eski anlık görüntü `UNAVAILABLE` olarak yanıtlanır. "Hazır değil" hata kodu değildir, bağlantı hata bütçesini tüketmez.
     - Helper yanıtı aynen aktarır; süre üretmez, önceki yanıtı saklamaz. Eski agent → `UNSUPPORTED` (yalnız o bağlantıda). Bozuk/tutarsız yanıt → `UNAVAILABLE` (bağlantı korunur) veya protokol hatası (zarf bozuksa).
     - Köprü anlık görüntüsünde isteğe bağlı `restriction` alanı; köprü isteği hâlâ yalnız `refresh`. Masaüstü arayüzü **değiştirilmedi** (gösterim E.7).
-  - [ ] **E.6 Win32 kısıtlama ekranı** — başlamadı.
+  - [x] **E.6A Kısıtlama ekranı yaşam döngüsü ve fail-open** — `crates/windows-session/src/surface/`. Tasarım: [ADR-0016 §18](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - `RestrictionSurface`: `Hidden` / `Visible` / `Closing` / `Unavailable`. Yalnız `kindora-helper activity --dev-restriction-surface` yönetir; köprü pencere oluşturamaz.
+    - Pencere: 520×300, başlık ve kapatma düğmesi; tam ekran / en üstte / odak / kanca / girdi engelleme yok.
+    - Görünürlük yalnız taze (≤ 4 sn) ve doğrulanmış `RESTRICTED` kanıtına dayanır; kalan süreyi helper üretmez.
+    - IPC ayrı iş parçacığında (1 sn); UI kanıt yaşını kendisi de denetler; kilitsiz watchdog 5,5 sn'de kapatma iletisi, 7 sn'de süreç sonlandırma. Kabul sınırı 10 sn.
+    - Pencerenin kapanması (kullanıcı dahil) agent'ın durumunu değiştirmez.
+  - [ ] **E.6B Tam ekran davranışı** (çoklu monitör, üstte kalma, odak, kullanıcı kurtarma) — **başlamadı; ayrı onay.** Taslak kabul testleri ve önerilen plan: ADR-0016 §18.9–18.10.
   - [ ] E.7…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
 - **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `ci/p1e5a-agent-restriction.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `.github/workflows/windows-p1e5a.yml`, `crates/windows-agent/src/restriction.rs`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
@@ -266,7 +273,48 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Lenovo: kurulum ve gerçek cihazda `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü davranışı (yalnız benzetimle sınandı).
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
-    - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6) — kapsam dışı; masaüstü arayüzü değiştirilmedi.
+    - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.6A, 2026-12-08):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session` dahil), `cargo test --workspace` PASS (217 test; 10'u yeni). Gerçek pencere testleri macOS'ta çalışmaz (yalnız Windows).
+  - **Senaryo eşlemesi** (`M` = `windows-session/tests/surface_model.rs` saf model, `P` = `windows-session/tests/surface_window.rs` gerçek Win32 penceresi + betikli durum kaynağı (yalnız Windows CI), `W` = `ci/p1e6a-restriction-surface.ps1` gerçek LocalService agent'ı + gerçek helper):
+
+    | # | Senaryo | Test | Sonuç |
+    |---|---|---|---|
+    | 1 | Başlangıçta pencere yok | M, P, W | PASS |
+    | 2 | DEV `RESTRICTED` → pencere açılır | M, P, W (399 ms) | PASS |
+    | 3 | DEV `FREE` → pencere kapanır | M, P, W (DEV `release`, 560 ms) | PASS |
+    | 4 | `DISABLED` → pencere yok | M, P, W | PASS |
+    | 5 | `UNAVAILABLE` → fail-open | M, P | PASS |
+    | 6 | `UNSUPPORTED` → pencere yok | M, P | PASS |
+    | 7 | Agent durduruldu → ≤ 10 sn | M, P, W (834 ms) | PASS |
+    | 8 | Agent yeniden başladı → eski durum kullanılmaz | M, P (dönem değişimi), W | PASS |
+    | 9 | Anlık görüntü bayat → kapanır | M, P | PASS |
+    | 10 | Bozuk IPC yanıtı → kapanır | M (7 tutarsızlık türü), P | PASS |
+    | 11 | DEV dosyası kaldırıldı → kapanır | W (33 ms) | PASS |
+    | 12 | Süre doldu → kapanır | M, W (797 ms) | PASS |
+    | 13 | Helper olağan kapatıldı → pencere kalmaz | P (durdurma), W (konsol kapatma, 486 ms) | PASS |
+    | 14 | Helper zorla sonlandırıldı → pencere kalmaz | W (< 20 ms) | PASS |
+    | 15 | Aynı durumda yeniden pencere oluşturulmaz | M (59 yineleme), P, W (10 sn, `windows_created=1`) | PASS |
+    | 16 | UI ileti döngüsü takıldı → ölçüm | P (karar 7,3 sn), W (pencere 7 104 ms'de kalktı; süreç çıkış kodu 86) | PASS |
+    | 17 | Sorgu iş parçacığı takıldı → ölçüm | M, P (3,9 sn), W (4 059 ms; watchdog gerekmedi) | PASS |
+    | 18 | P1.D arka plan ölçümü etkilenmez | W (bayraklı helper etkin raporlayıcı; bayraksız helper hiç ekran kaydı üretmedi), P1.D regresyonu | PASS |
+    | — | Pencere zararsız (boyut, en üstte değil, odak almadı, kapatma düğmesi) | P, W | PASS |
+    | — | Kullanıcı kapatır; aynı kısıtlama için yeniden açılmaz; agent durumu değişmez | M, P | PASS |
+    | — | Bağlantı hatasında yoğun yeniden deneme yok | M (`agent_source_…`, yalnız Unix), W (1,00 sorgu/sn) | PASS |
+
+    - 5, 6, 9 ve 10 gerçek agent'la **üretilemez**; gerçek pencere ve betikli durum kaynağıyla (P) Windows CI'da sınandı.
+  - **Windows CI `windows-p1e6a`** (doğrulama dalı `wp-e6a`): [48042104185](https://github.com/mehmetakarim/Kindora/actions/runs/48042104185) (`afb3634`) PASS. Ölçümler: [ADR-0016 §18.6](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - Önceki üç tur başarısız oldu; **hiçbiri ürün kodu değişikliği gerektirmedi:** [48040222130](https://github.com/mehmetakarim/Kindora/actions/runs/48040222130) ve [48041554875](https://github.com/mehmetakarim/Kindora/actions/runs/48041554875) test yarışları (test, pencerenin göründüğü an ile iç durumun güncellenmesi arasındaki aralığı ve watchdog kararından sonraki kapanışı beklemiyordu); [48040674980](https://github.com/mehmetakarim/Kindora/actions/runs/48040674980) betik ölçüm kusuru (sorgu sıklığı 0,5 sn yaşayan helper'dan hesaplanıyordu).
+  - **Regresyon (Windows CI), doğrulama dalı `wp-e6a`:** ürün kodu `017d7c2`'de; sonraki commit'ler yalnız testleri ve CI betiğini değiştirdi.
+    - `017d7c2` PASS: [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48040237045), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48040245136), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48040251413), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48040270870), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48040277509), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48040284450), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48040289884).
+    - `017d7c2` **FAIL** — yeni pencere testlerindeki aynı test yarışı yüzünden (bu iş akışları `cargo test -p windows-session` / workspace testlerini de çalıştırır): [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48040258478), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48040264687), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48040296447). Test düzeltmesinden sonra `afb3634` üzerinde: [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48042128754), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48042135232), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48042141597) PASS.
+  - **`main` üzerindeki on bir iş akışı:** **beklemede** — birleştirme sonrasında izlenir; tamamlanmadan PASS sayılmaz.
+  - **NOT RUN:**
+    - Lenovo; gerçek konsol oturumu; çoklu monitör; %125/%150 ölçek; Windows Home; ayrı standart hesap.
+    - Sürecin tamamının donması (bütün iş parçacıkları askıda) — watchdog bu durumu kapsamaz ([ADR-0016 §18.5](decisions/0016-yerel-kindora-kisitlamasi-poc.md)).
+    - Oturum kilidi, uyku/uyanma, kullanıcı değiştirme ve UAC güvenli masaüstü sırasında pencere.
+    - Ölçümlerin dağılımı (değerler tek çalıştırmadandır).
+    - Tam ekran, üstte kalma, odak ve kullanıcı kurtarma testleri — E.6B (taslak: ADR-0016 §18.9).
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-009 — P1.D: Bağımsız Session Helper ve güvenilir arka plan kullanım süresi

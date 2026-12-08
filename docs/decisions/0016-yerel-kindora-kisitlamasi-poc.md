@@ -710,3 +710,142 @@ Uyumluluk için IPC güvenlik politikası gevşetilmedi.
 ### 17.8 Doğrulama
 
 Sonuçlar ve çalıştırma bağlantıları: [TASK-010](../tasks.md). Gerçek Lenovo cihazında çalıştırılmadı (NOT RUN).
+
+## 18. P1.E.6A — Kısıtlama ekranının yaşam döngüsü ve fail-open güvenliği (2026-12-08)
+
+Kullanıcı onayı: "P1.E.6A geliştirmesine onay veriyorum. E.6B tam ekran davranışı ayrı onay gerektirir." Bu aşama ekranın **yaşam döngüsünü** kanıtlar; kullanımı kısıtlayan bir ekran **üretmez**.
+
+> **E.6A'nın tamamlanması, tam ekran kullanım kısıtlamasının güvenli olduğunun kanıtı değildir.** Burada doğrulanan pencere normal boyutlu bir tanılama penceresidir. Tam ekran, çoklu monitör, odak ve kullanıcı kurtarma davranışı E.6B'de ayrı onay ve ayrı kabul ile ele alınır (§18.9).
+
+### 18.1 Kapsam ve sınır
+
+- Pencere: normal boyut (520×300), başlık çubuğu ve kapatma düğmesi var. Tam ekran değil, en üstte değil (`WS_EX_TOPMOST` yok), odak almaz (`WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`).
+- Yok: klavye/fare kancası, girdi engelleme, program sonlandırma (helper'ın **kendisi** dışında), Windows oturum kilidi, Ctrl+Alt+Del / Görev Yöneticisi müdahalesi, kullanıcının işini kaybettirecek işlem.
+- Yalnız açık DEV/CI bayrağıyla: `kindora-helper activity --dev-restriction-surface`. Bayrak yokken helper P1.D davranışındadır (ekran kodu hiç çalışmaz; CI'da doğrulandı). `bridge` ve tek seferlik komutlar bayrağı reddeder.
+- Agent tarafında değişiklik yok; kurulum betikleri bayrağı vermez; Lenovo kurulumuna dokunulmadı.
+
+### 18.2 Mimari
+
+`crates/windows-session/src/surface/`:
+
+- **`mod.rs` (platformdan bağımsız, saat dışarıdan verilir):** `judge` (bir anlık görüntü kanıt mıdır), `Controller` (karar mantığı), `watchdog_action`, pencere metni, `AgentSource` (salt okunur `GET_RESTRICTION` kaynağı).
+- **`win32.rs`:** pencere ve üç iş parçacığı.
+
+| İş parçacığı | Görev | Bağımlı olmadığı şey |
+|---|---|---|
+| Sorgu | Saniyede bir agent'a sorar, sonucu `Controller::observe` ile işler | UI iş parçacığı |
+| UI | Win32 ileti döngüsü; 200 ms'lik zamanlayıcıyla `Controller::desired` kararını uygular; kanıtın yaşını **kendisi de** denetler | Sorgu iş parçacığı (takılsa da pencere kalkar) |
+| Watchdog | 250 ms'de bir: işletim sistemine göre pencere görünür mü, kanıt ne kadar eski | Hiçbir kilit (yalnız atomikler + `IsWindowVisible`) |
+
+- **IPC hiçbir zaman UI iş parçacığında yapılmaz.** Ekranın agent'a kendi salt okunur bağlantısı vardır; etkinlik raporlayıcısının bağlantısını kullanmaz ve rapor göndermez (tek raporlayıcı kuralı etkilenmez).
+- Pencere gerektiğinde **oluşturulur**, gizlenmesi gerektiğinde **yok edilir**; gizli pencere bırakılmaz.
+- Ekran agent'a hiçbir şey yazamaz (IPC'de yazma komutu yoktur). Pencerenin açılması, kapanması veya kullanıcının kapatması agent'ın durumunu değiştirmez.
+
+### 18.3 Durumlar
+
+| Durum | Pencere | Anlamı |
+|---|---|---|
+| `Hidden` | yok | Agent güvenilir biçimde "kısıtlama yok" dedi (`FREE`, `DISABLED`) veya kullanıcı bu kısıtlamanın penceresini kapattı |
+| `Visible` | var | Taze, doğrulanmış `RESTRICTED` kanıtı var |
+| `Closing` | hâlâ var | Artık gösterilmemeli; UI'ın kapatması bekleniyor (≤ 200 ms) |
+| `Unavailable` | yok | Güvenilir durum yok (fail-open); başlangıç durumu da budur |
+
+**Kanıt** = helper'ın tutarlılık denetiminden geçmiş (`validate`), dönem etiketi taşıyan, `computed_at_ms` değeri helper'ın saatine ±5 sn içinde olan `RESTRICTED` yanıtı. Kanıt en çok 4 sn geçerlidir; her sorguda yenilenir. Helper kalan süreyi ileri saymaz: pencere agent'ın son bildirdiği değeri gösterir.
+
+Kullanıcı pencereyi kapatırsa (`WM_CLOSE`): pencere kapanır, aynı kısıtlama (dönem + istek numarası) için yeniden açılmaz; yeni bir kısıtlama yeniden gösterilir. Agent'ın durumu değişmez.
+
+### 18.4 Fail-open kuralları
+
+| # | Kural | Nasıl sağlanır |
+|---|---|---|
+| 1 | Agent yoksa ekran kalkar | Bağlantı hatası → kanıt silinir |
+| 2 | Anlık görüntü bayatsa ekran kalkar | Agent `stale_snapshot` → `UNAVAILABLE`; ayrıca helper `computed_at_ms` farkını (±5 sn) ve kanıt yaşını (4 sn) denetler |
+| 3 | Anlık görüntü geçersizse ekran kalkar | Tutarsız yanıt helper'da `UNAVAILABLE`; `judge` yeniden doğrular |
+| 4 | `UNAVAILABLE` gelince önceki `RESTRICTED` ile ekran tutulmaz | Güvenilmeyen her gözlem kanıtı **hemen** siler |
+| 5 | `UNSUPPORTED` → ekran yok | Güvenilmeyen gözlem |
+| 6 | `FREE` / `DISABLED` ekranı kaldırır | Güvenilir "kısıtlama yok" |
+| 7 | Süre dolunca ekran kalkar | Agent `FREE` bildirir; helper kendi sayacıyla **uzatmaz** |
+| 8 | DEV `release` / dosya kaldırma | Agent `FREE` bildirir |
+| 9 | Agent yeniden başlayınca önceki ekran geçersiz | Dönem etiketi değişirse açık pencere önce kapanır; yeni dönemin kısıtlaması ancak sonraki doğrulanmış anlık görüntüyle gösterilir |
+| 10 | UI veya sorgu takılırsa ekran kalıcı açık kalmaz | §18.5 |
+
+### 18.5 Watchdog tasarımı ve sınırları
+
+Süre bütçesi (güvenilir durumun kaybından itibaren):
+
+| Aşama | Eşik | Kim |
+|---|---|---|
+| Kaybın fark edilmesi | ≤ 1 sn (sorgu aralığı); agent donmuşsa son kanıttan 4 sn | Sorgu / UI |
+| Pencerenin kapatılması | hemen (≤ 200 ms) veya kanıt 4 sn'yi aşınca | UI |
+| Kapatma iletisi | 5,5 sn'dir kanıt yok ve pencere hâlâ görünür | Watchdog (`PostMessage`, bloke olmaz) |
+| Süreç sonlandırma | 7 sn'dir kanıt yok ve pencere hâlâ görünür | Watchdog (`TerminateProcess`, çıkış kodu 86) |
+| Kabul sınırı | **10 sn** | — |
+
+- **Neden süreç sonlandırma:** UI iş parçacığı ileti işlemiyorsa pencereyi başka iş parçacığından kapatmanın güvenilir yolu yoktur — `ShowWindow`, `DestroyWindow`, `SetWindowPos` pencerenin sahibi iş parçacığının yanıtını ister. Süreç sonlanınca pencereyi işletim sistemi kaldırır. Bu, UI iş parçacığına bağlı olmayan tek kesin yoldur.
+- **Watchdog kilit almaz:** UI veya sorgu iş parçacığı bir kilidi tutarak takılsa bile çalışır. Pencerenin görünürlüğünü helper'ın kendi kaydından değil işletim sisteminden okur.
+- **Bedeli:** sonlandırma etkinlik raporlamasını da durdurur (ölçüm `UNKNOWN` olur; aktif sayılmaz — güvenli yön). Yeniden başlatma oturum açılışı görevinin denetim aralığına kalır. Bu, E.6B'de ekranın **ayrı bir süreçte** çalıştırılması için gerekçedir (§18.10).
+- **Sağlanmayan garantiler (kanıtlanamadığı için ileri sürülmüyor):**
+  - Sürecin tamamı donarsa (bütün iş parçacıkları askıda: hata ayıklayıcı, `NtSuspendProcess`, çekirdek düzeyinde takılma) watchdog da çalışmaz. Pencere kalır; Windows ~5 sn sonra onu "Yanıt vermiyor" olarak işaretler ve kullanıcı kapatabilir, taşıyabilir veya Görev Yöneticisi'nden sonlandırabilir. E.6A'da pencere küçük ve en üstte olmadığından bu durum kullanımı engellemez. **Tam ekran bir pencerede aynı durum ciddi olurdu.**
+  - Süreç içi bir watchdog, sürecin kendisinden daha güvenilir olamaz. Süreç dışı gözetim (ikinci süreç; agent oturum 0'dan kullanıcı oturumundaki pencereye dokunamaz) E.6B'de değerlendirilmelidir.
+  - `TerminateProcess` çağrısının kendisi başarısız olursa (beklenmez) pencere kalır; bu durum sınanmadı.
+  - Değerlendirilip kullanılmayanlar: DWM "cloak" (iş parçacığından bağımsız olduğu doğrulanmadı), katmanlı pencere saydamlığı (sahibi iş parçacığına bağlı).
+
+### 18.6 Sorgu davranışı ve ölçümler
+
+- Aralık 1 sn, sabit; sorgu süresi aralıktan düşülür. Bağlantı hatasında yeniden bağlanma 1 → 5 sn artan beklemeyle; beklerken bağlanma denenmez. Yetkisiz yanıtta 30 sn.
+- Eski agent (`UNSUPPORTED`): sorgu bir daha gönderilmez; bağlantının yaşadığı 10 döngüde bir `PING` ile denetlenir.
+- Kayıt yalnız değerlendirme değiştiğinde ve 30 sn'de bir sayaç satırıyla yazılır.
+
+Windows CI ölçümleri (gerçek LocalService agent'ı, `windows-2022`; [çalıştırma 48042104185](https://github.com/mehmetakarim/Kindora/actions/runs/48042104185)). Tek çalıştırmanın değerleridir; dağılım ölçülmedi.
+
+| Ölçüm | Değer |
+|---|---|
+| `GET_RESTRICTION` gidiş-dönüş | ort. 0,31 ms, en çok 0,66 ms (60 yanıt) |
+| Sorgu sıklığı | 61 sorgu / 60,7 sn = 1,00/sn (agent yeniden başlatmaları ve takılma dahil) |
+| Açılma: agent `RESTRICTION_APPLIED` → pencere | 399 ms (önceki turlarda 135–990 ms; sorgu fazına bağlı, ≤ ~1,2 sn beklenir) |
+| Kapanma: DEV `release` → pencere yok | 560 ms |
+| Kapanma: süre doldu → pencere yok | 797 ms |
+| Kapanma: DEV dosyası kaldırıldı → pencere yok | 33 ms |
+| Agent durdu → pencere yok | 834 ms (sınır 10 000 ms) |
+| Sorgu iş parçacığı takıldı → pencere yok | 4 059 ms (UI, kanıt yaşıyla; watchdog devreye girmedi) |
+| UI iş parçacığı takılı + agent durdu → pencere yok | 7 104 ms (watchdog süreç sonlandırdı, çıkış kodu 86) |
+| Helper zorla sonlandırıldı → pencere yok | < 20 ms (ölçüm adımı) |
+| Helper olağan kapandı → pencere yok | 486 ms |
+| Anlık görüntü yaşı (pencere açılırken) | 132–984 ms |
+| Helper CPU, pencere açıkken 10 sn | ölçüm çözünürlüğünün altında (< ~16 ms işlemci süresi) |
+
+### 18.7 Açık riskler
+
+- **Süreç donması** (§18.5): pencere kalabilir. E.6A'da zararsız; E.6B'nin ana riski.
+- **Watchdog sonlandırması ölçümü de durdurur** (aynı süreç).
+- **Kullanıcı pencereyi kapatabilir;** bu bilerek böyledir ve bir güvenlik özelliği değildir. Pencere hiçbir zaman kullanım kısıtlaması sağlamaz (AGENTS.md §5.2).
+- **Yönetici hesap** (ADR-0012) helper'ı, bayrağı ve agent'ı değiştirebilir.
+- **Tek monitör, %100 ölçek, RDP benzeri CI oturumu:** çoklu monitör, %125/%150 ölçek, gerçek konsol oturumu, oturum kilidi/uyku sırasında pencere — NOT RUN.
+- **Metin geçicidir:** nihai Filiz tasarımı uygulanmadı; sistem yazı tipi ve renkleri kullanılır.
+
+### 18.8 Doğrulama
+
+Sonuçlar ve bağlantılar: [TASK-010](../tasks.md). Lenovo'da çalıştırılmadı (NOT RUN).
+
+### 18.9 E.6B için taslak kabul testleri (yalnız taslak; E.6B onaylanmadı)
+
+E.6B, bu pencerenin tam ekran ve en üstte bir sürümünü ele alır. Aşağıdakiler **yazılmış test değil, kabul için gereken test listesidir.**
+
+- **Tam ekran:** her monitörde ayrı pencere; görev çubuğu ve diğer pencerelerin üzerinde; %100/%125/%150 ölçekte taşma ve boşluk yok; çözünürlük ve ölçek değişince yeniden boyutlanma.
+- **Çoklu monitör:** kısıtlama sırasında monitör takma/çıkarma; birincil monitör değişimi; farklı ölçekli monitörler; yansıtma/genişletme geçişi.
+- **Odak ve üstte kalma:** başka en üstte pencere (Görev Yöneticisi "her zaman üstte", başka tam ekran uygulama, oyun); Alt+Tab, Win+D, Win+Tab, sanal masaüstü değiştirme; odak kaybından sonra davranış. Hiçbiri için "engellenir" iddiası yazılmaz; yalnız ölçülür.
+- **Kullanıcı kurtarma (zorunlu, her biri kanıtla):** Ctrl+Alt+Del ve Görev Yöneticisi her zaman erişilebilir; oturum kapatma / kullanıcı değiştirme çalışır; agent durunca ≤ 10 sn'de ekran kalkar; helper donunca ekran kalkar (süreç dışı gözetimle); DEV `release` ve dosya kaldırma; mutlak 30 dk sınırı; yöneticinin belgelenmiş kurtarma adımları.
+- **Donma senaryoları:** UI iş parçacığı takılı; sürecin tamamı askıda (`NtSuspendProcess`); helper çökmesi; agent çökmesi; her ikisi birden. Her birinde ekranın kalkma süresi.
+- **Oturum olayları:** oturum kilidi, uyku/uyanma, hızlı kullanıcı değiştirme, RDP bağlan/kop, UAC güvenli masaüstü sırasında ve sonrasında.
+- **Veri kaybı:** kaydedilmemiş belge açıkken kısıtlama başlar ve biter; hiçbir uygulama kapatılmaz, hiçbir girdi yutulmaz.
+- **Erişilebilirlik ve çocuk deneyimi:** cezalandırıcı olmayan metin, azaltılmış hareket, danger rengi yok (AGENTS.md §5.5).
+- **Lenovo kabulü:** yukarıdakilerin gerçek cihazda, gerçek konsol oturumunda tekrarı.
+
+### 18.10 E.6B için önerilen güvenli uygulama planı
+
+1. **Ekranı ayrı sürece taşı** (`kindora-helper surface`, `activity` tarafından başlatılır ve gözetlenir): watchdog sonlandırması ölçümü durdurmaz; `activity` süreç dışı gözetmen olur (yanıt vermeyen ekran sürecini sonlandırır). Tek süreçli watchdog içeride kalır (iki katman).
+2. **Tam ekrana kademeli geç:** önce tek monitörde, en üstte **olmayan** tam boyutlu pencere; sonra çoklu monitör; en son `WS_EX_TOPMOST`. Her adım ayrı CI ölçümü ve ayrı onay.
+3. **Kurtarma yollarını önce kanıtla:** Ctrl+Alt+Del, Görev Yöneticisi, oturum kapatma ve yönetici `release` adımları tam ekran açılmadan önce test edilir; herhangi biri engelleniyorsa tasarım değiştirilir.
+4. **Fail-open sürelerini yeniden ölç:** tam ekran pencerede 10 sn sınırı çok uzun olabilir; süreç dışı gözetimle hedef sınır yeniden belirlenir.
+5. **Agent tarafında değişiklik gerekirse ayrı karar:** ör. helper'ın ekranı gösterdiğini agent'a bildirmesi (yazma yönü) bu ADR'nin "IPC'de yalnız okuma" kararını değiştirir.
+6. **Lenovo'ya ancak** CI kabulünden ve kullanıcı onayından sonra, geri alma adımları belgelenmiş olarak.

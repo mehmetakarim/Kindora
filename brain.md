@@ -5,7 +5,7 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-08 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.5B (salt okunur `GET_RESTRICTION` IPC'si, köprü tanılaması) ve OBS-013 test sağlamlaştırması
+- **Güncelleyen:** Claude Code — P1.E.6A (kısıtlama ekranı yaşam döngüsü, fail-open, watchdog)
 
 ## Git durumu (son kontrol)
 
@@ -20,27 +20,25 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): E.5B kodlandı ve test edildi (macOS + Windows CI, gerçek LocalService); E.6 için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC).
+**TASK-010 (P1.E): E.6A kodlandı ve test edildi (macOS model + Windows CI gerçek pencere ve gerçek LocalService); E.6B (tam ekran) için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü).
 
 - **E.0 / E.1 / E.2:** tamam.
 - **Zaman kararı:** varsayılan `resume_across_epoch = false`. Dönem = agent süreç ömrü; dönem değişince `FREE` / `epoch_changed`. PID tek başına kimlik değildir.
 - **E.3:** `crates/restriction-store` — şema v2 (yalnız `restriction_state` tablosu), tek transaction'lı geçiş, güvenli hata davranışı. Yayımlanmış P1.D ikilisi v2 dosyayı değiştirmeden bellek içi çalışır.
 - **E.4:** `crates/restriction-control` — `kindora-dev-restriction.json` katı ayrıştırıcısı ve Windows dosya güveni (sahip + DACL izin listesi; dosya **ve** klasör; açık tanıtıcı üzerinde). LocalService okur, yazamaz. Yönetici hesap aşar (ADR-0012).
-- **E.5A:** `crates/windows-agent/src/restriction.rs` — **varsayılan kapalı**, yalnız `--dev-restriction` (DEV/CI) ile.
-  - `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok.
-  - CI kabulü: `936a16d` için dokuz Windows iş akışı `main`'de PASS. Lenovo kabulü değildir.
-  - Tekrar oynatma: kalıcı yüksek su işareti (`request_id` **artan** olmalı); işaret + durum `restriction_state` tek satırında atomik; satır silinmez. SQL şeması değişmedi, satır kayıt biçimi sürüm 2.
-  - Dönem: süreç başına OS rastgele sayısı; yeniden başlayan agent kısıtlamayı sürdürmez, başlangıçta uygulamaz.
-  - DEV dosyası yalnız agent klasöründen (E.4 güveni), 5 sn yoklama; geçersiz/güvensiz/silinmiş dosya etkin kısıtlamayı kaldırır (ADR-0016 §4).
-  - v1 → v2 yalnız `--dev-restriction-migrate` + doğrulanmış `VACUUM INTO` yedeği. Kullanım deposu v2'yi kalıcı açar.
-  - Gerçek cihazda etkin değil; gerçek veritabanı yükseltilmedi; P1.D kurulum betiği bayrak vermez.
-- **E.5B:** salt okunur `GET_RESTRICTION` — tek yeni komut; uygulama/kaldırma komutu **yok**.
-  - Durumlar: `DISABLED` (özellik kapalı) · `FREE` · `RESTRICTED` · `UNAVAILABLE` (geçici) · `UNSUPPORTED` (eski agent; yalnız helper üretir).
-  - Agent her adımda tek tutarlı anlık görüntü yayımlar; 5 sn'den eskisi `UNAVAILABLE` olur. "Hazır değil" hata kodu değildir (hata bütçesi tüketmez).
-  - Helper yanıtı aynen aktarır, süre üretmez, saklamaz. Bozuk/tutarsız yanıt hiçbir zaman `FREE`/`RESTRICTED` gösterilmez.
-  - Köprü anlık görüntüsünde isteğe bağlı `restriction` alanı; `kindora-helper restriction` tek seferlik sorgu.
-  - Helper yetkilendirmesi, pipe güvenliği, LocalService hesabı **değişmedi**. Masaüstü arayüzü değiştirilmedi.
-- **Başlamadı:** E.6 (Win32 kısıtlama ekranı), E.7 (masaüstü gösterimi), E.8+.
+- **E.5A:** `crates/windows-agent/src/restriction.rs` — **varsayılan kapalı**, yalnız `--dev-restriction` (DEV/CI). `Restricted` agent'ın **iç durumudur**.
+  - Tekrar oynatma: kalıcı yüksek su işareti (`request_id` **artan** olmalı). Dönem: süreç başına OS rastgele sayısı; yeniden başlayan agent kısıtlamayı sürdürmez.
+  - DEV dosyası yalnız agent klasöründen (E.4 güveni), 5 sn yoklama; geçersiz/güvensiz/silinmiş dosya etkin kısıtlamayı kaldırır. v1 → v2 yalnız `--dev-restriction-migrate` + doğrulanmış yedekle.
+  - Gerçek cihazda etkin değil; gerçek veritabanı yükseltilmedi. CI kabulü Lenovo kabulü değildir.
+- **E.5B:** salt okunur `GET_RESTRICTION` — uygulama/kaldırma komutu **yok**; helper yetkilendirmesi ve pipe güvenliği değişmedi.
+  - Durumlar: `DISABLED` · `FREE` · `RESTRICTED` · `UNAVAILABLE` (geçici; hata bütçesi tüketmez) · `UNSUPPORTED` (eski agent; yalnız helper üretir).
+  - Agent her adımda tek tutarlı anlık görüntü yayımlar (5 sn'den eskisi `UNAVAILABLE`). Köprü anlık görüntüsünde isteğe bağlı `restriction`; masaüstü arayüzü değiştirilmedi.
+- **E.6A:** `crates/windows-session/src/surface/` — `RestrictionSurface`, **varsayılan kapalı**, yalnız `kindora-helper activity --dev-restriction-surface`.
+  - Pencere normal boyutlu bir **tanılama** penceresidir: tam ekran / en üstte / odak / kanca / girdi engelleme yok; kullanıcı kapatabilir. **Kullanım kısıtlaması sağlamaz.**
+  - Görünürlük yalnız taze (≤ 4 sn), doğrulanmış `RESTRICTED` kanıtına dayanır; diğer her durum pencereyi kaldırır (fail-open). Pencerenin kapanması agent'ı değiştirmez.
+  - Üç iş parçacığı: sorgu (1 sn, IPC), UI, kilitsiz watchdog (5,5 sn ileti, 7 sn süreç sonlandırma; sınır 10 sn).
+  - E.6A kabulü tam ekran kısıtlamanın güvenli olduğunu **kanıtlamaz**.
+- **Başlamadı:** E.6B (tam ekran; ayrı onay), E.7 (masaüstü gösterimi), E.8+.
 
 **Kapanan aşamalar (geliştirme/test kabulü; üretim yayını değildir):**
 
@@ -76,8 +74,8 @@
 
 ## Son doğrulamalar (2026-12-08)
 
-- **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS (207 test).
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.5B: `windows-p1e5b` gerçek LocalService servisi, güvenilir helper, köprü ve yayımlanmış P1.D agent'ıyla; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, bug012).
+- **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS (217 test).
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6A: `windows-p1e6a` gerçek Win32 penceresi, gerçek LocalService agent'ı ve arka plan helper'ıyla; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, bug012).
 - **OBS-013:** `windows-bug012` betiği sağlamlaştırıldı (yeniden bağlanan eski helper = geçersiz ölçüm; sınır aşılırsa INCONCLUSIVE). Ayrıntı: [docs/solutions.md](docs/solutions.md).
 
 ## Çalıştırılmamış testler
@@ -86,6 +84,7 @@
 - Hiçbir aşamada doğrulanmayanlar: Windows Home, %125/%150 ölçek, standart kullanıcı hesabı.
 - E.4: Lenovo'daki `C:\Program Files\KindoraDev` sahipliği/DACL'i; ayrı standart hesapla deneme (CI'da kısıtlı belirteçle taklit edildi) — NOT RUN.
 - E.5A: Lenovo kurulumu ve gerçek veritabanında geçiş; gerçek uyku/yeniden başlatma sırasında kısıtlama; güç kesintisinde yedek/geçiş — NOT RUN.
+- E.6A: Lenovo; çoklu monitör; %125/%150; sürecin tamamının donması; oturum kilidi/uyku sırasında pencere — NOT RUN.
 - E.5B: Lenovo'da `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü; masaüstü gösterimi (yok) — NOT RUN.
 
 ## Açık kararlar ve riskler
@@ -100,12 +99,13 @@
 - **BUG-012 (düzeltildi, TASK-011):** helper `UNAVAILABLE` yanıtını artık geçici sayıyor. Agent hâlâ bu yanıtları bağlantı hata bütçesine sayar (motor ~16 sn hazır olmazsa yeniden bağlanma).
 - **E.4/E.5A açık riskler:** üst klasör DACL'i değerlendirilmez; kurulum betiği sahipliği açıkça ayarlamalı (aksi hâlde istek reddedilir — güvenli yön). İşaret kalıcı yükselir: çok büyük `request_id` veya okunamayan kayıt sonraki istekleri reddettirir (kısıtlama yok); kurtarma yönetici eylemi (satırı silmek), betiği yok. Yayımlanmış P1.D ikilisi v2 dosyada kalıcı çalışmaz; veriyle geri dönüş yedeği yerine koymakla olur.
 - **E.5B açık riskler:** köprü anlık görüntüsü en çok ~3 sn eskidir (süre gösterecek arayüz hesaba katmalı); `request_id` ve dönem etiketi yalnız tanılama içindir; okuyucusu takılı kalan masaüstünde köprü bloke olabilir ([NOTE-013](docs/solutions.md), sınanmadı).
+- **E.6A açık riskler:** süreç tamamen donarsa pencere kalabilir (watchdog süreç içidir); watchdog sonlandırması ölçümü de durdurur (aynı süreç). Küçük pencerede zararsız; tam ekranda (E.6B) ana risk — ekran ayrı sürece taşınmalı.
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. Kullanıcı onayıyla **E.6 — Win32 kısıtlama ekranı** (helper `RestrictionSurface`, agent yokken fail-open). Karar gerektirenler: ekranın `UNAVAILABLE` / bayat anlık görüntüde ne göstereceği, yoklama aralığı, "dosya kaldırıldı → kalkar" kuralının ekranla birlikte yeniden değerlendirilmesi.
-2. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013` duruyor; silinmesi kullanıcı kararı.
+1. Kullanıcı onayıyla **E.6B — tam ekran davranışı**, [ADR-0016 §18.10](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) planıyla: önce ekranı ayrı sürece taşı ve kurtarma yollarını kanıtla; tam ekran ve `TOPMOST` en son. Taslak kabul testleri §18.9.
+2. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a` duruyor; silinmesi kullanıcı kararı.
 
 ## İlgili belgeler
 
