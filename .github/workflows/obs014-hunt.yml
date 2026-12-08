@@ -1,0 +1,77 @@
+# GECICI (yalniz wp-obs014* dallari; main'e alinmaz): OBS-014 arastirmasi.
+# 1) Tasima yarisinin yeniden uretimi (beklenen: duzeltilmemis kodda BASARISIZ).
+# 2) BUG-012 yaris testinin cok sayida tekrari; basarisizlikta tanilama dokumu.
+
+name: obs014-hunt
+
+on:
+  push:
+    branches: ["wp-obs014*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  transport-race:
+    name: Tasima yarisi (yeniden uretim)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Kontrol (zaman asimi yokken kayip yok)
+        run: cargo test -p ipc-protocol --test windows_pipe_timeout_race --locked -- --nocapture
+      - name: Ham boru yarisi
+        run: |
+          set +e
+          cargo test -p ipc-protocol --test windows_pipe_timeout_race --locked -- --ignored --nocapture
+          echo "RESULT raw_pipe_race exit=$?"
+      - name: Gercek baglanti kodunda yaris
+        run: |
+          set +e
+          cargo test -p windows-agent --test windows_pipe_timeout_race --locked -- --ignored --nocapture
+          echo "RESULT connection_race exit=$?"
+
+  hunt:
+    name: Yaris testi tekrarlari (${{ matrix.shard }})
+    runs-on: windows-2022
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+      - run: cargo build --workspace --locked && cargo test -p windows-agent --test screen_time_e2e --locked --no-run
+      - name: Kontrollu durumlar (agent kapatmasi, helper zaman asimi)
+        run: cargo test -p windows-agent --test screen_time_e2e --locked diagnostics -- --nocapture
+      - name: Tekrarlar
+        run: |
+          fails=0
+          for i in $(seq 1 70); do
+            if ! cargo test -p windows-agent --test screen_time_e2e --locked bridge_shows > out.txt 2>&1; then
+              fails=$((fails+1))
+              echo "== tekrar $i BASARISIZ =="
+              cat out.txt
+            fi
+          done
+          echo "RESULT shard=${{ matrix.shard }} repetitions=70 failures=$fails"
