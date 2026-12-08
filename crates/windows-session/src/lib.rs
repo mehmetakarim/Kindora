@@ -33,6 +33,7 @@ pub mod console_ctrl;
 pub mod instance;
 #[cfg(windows)]
 pub mod session_end;
+pub mod surface;
 
 use ipc_protocol::bridge::{
     encode_bridge_line, AgentSnapshot, BridgeEvent, BridgeRequest, LinkState, BRIDGE_VERSION,
