@@ -359,7 +359,7 @@ impl Agent {
                 fn NtSuspendProcess(process: *mut core::ffi::c_void) -> i32;
                 fn NtResumeProcess(process: *mut core::ffi::c_void) -> i32;
             }
-            let handle = self.child.as_raw_handle() as *mut core::ffi::c_void;
+            let handle = self.child.as_raw_handle();
             // SAFETY: kendi alt sürecimizin geçerli tanıtıcısı.
             assert_eq!(unsafe { NtSuspendProcess(handle) }, 0, "NtSuspendProcess");
             thread::sleep(d);
