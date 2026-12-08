@@ -1,0 +1,64 @@
+# Kindora P1E.5A — agent entegrasyonu: tekrar oynatma koruması, çalışma dönemi,
+# doğrulanmış yedek + SQLite v2 geçişi ve güvenli DEV denetim dosyası; gerçek
+# NT AUTHORITY\LocalService servisiyle. Tam regresyon windows-p1a/b/c/d,
+# p1e1/p1e3/p1e4 ve bug012 iş akışlarındadır.
+# Kısıtlama yalnız agent'ın İÇ durumudur: ekran, kilit veya engelleme yoktur.
+
+name: windows-p1e5a
+
+on:
+  push:
+    branches: [main, "wp-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-p1e5a-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  agent-restriction:
+    name: Windows — agent kısıtlama durumu (LocalService, replay, yedek, v2)
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Clippy (Windows hedefi)
+        run: cargo clippy -p restriction -p restriction-store -p restriction-control -p screen-time -p windows-agent --all-targets --locked -- -D warnings
+
+      - name: Kalıcılık, tekrar oynatma ve agent çalışma zamanı testleri
+        env:
+          KINDORA_REQUIRE_ELEVATED: "1"
+        run: cargo test -p restriction -p restriction-store -p restriction-control -p screen-time --locked -- --nocapture
+
+      - name: Agent birim ve çalışma zamanı testleri
+        run: cargo test -p windows-agent --lib --test restriction_runtime --locked -- --nocapture
+
+      - name: Derle (agent + CI yardımcıları)
+        run: |
+          cargo build -p windows-agent --locked
+          cargo build -p restriction-store --examples --locked
+
+      - name: Gerçek LocalService servisiyle uçtan uca
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e5a-agent-restriction.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

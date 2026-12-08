@@ -23,6 +23,13 @@ use std::path::{Path, PathBuf};
 
 pub const DB_FILE_NAME: &str = "kindora.db";
 pub const SCHEMA_VERSION: u32 = 1;
+/// Bu deponun **kalıcı olarak kullanabildiği** en yüksek şema sürümü.
+///
+/// Şema v2 (P1.E.3, `restriction-store`) v1 tablolarını değiştirmeden yalnız
+/// `restriction_state` tablosunu ekler. Bu depo v2'yi oluşturmaz ve o tabloya
+/// dokunmaz; yalnız kendi v1 tablolarını okur ve yazar. Daha yeni sürümler
+/// (v3+) bilinmez: dosyaya yazılmaz, bellek içi çalışılır.
+pub const COMPATIBLE_SCHEMA_VERSION: u32 = 2;
 const MAX_CORRUPT_COPIES: usize = 3;
 /// Saklama: ayrıntılı parçalar 14 gün, günlük özetler 90 gün, olaylar son 5000.
 pub const SEGMENT_RETENTION_DAYS: i64 = 14;
@@ -175,12 +182,16 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn migrate(conn: &mut Connection) -> Result<u32, OpenError> {
+fn migrate(conn: &mut Connection, max_schema: u32) -> Result<u32, OpenError> {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(classify)?;
-    if version > SCHEMA_VERSION {
+    if version > max_schema {
         return Err(OpenError::NewerSchema(version));
+    }
+    if version > SCHEMA_VERSION {
+        // Uyumlu daha yeni şema (v2): bu deponun yapacağı geçiş yok.
+        return Ok(version);
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
         let next = i as u32 + 1;
@@ -193,7 +204,7 @@ fn migrate(conn: &mut Connection) -> Result<u32, OpenError> {
     Ok(SCHEMA_VERSION)
 }
 
-fn try_open(path: &Path) -> Result<Connection, OpenError> {
+fn try_open(path: &Path, max_schema: u32) -> Result<(Connection, u32), OpenError> {
     let mut conn = Connection::open(path).map_err(classify)?;
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
@@ -202,8 +213,8 @@ fn try_open(path: &Path) -> Result<Connection, OpenError> {
         return Err(OpenError::Corrupt(format!("quick_check: {check}")));
     }
     configure(&conn).map_err(classify)?;
-    migrate(&mut conn)?;
-    Ok(conn)
+    let version = migrate(&mut conn, max_schema)?;
+    Ok((conn, version))
 }
 
 #[cfg(unix)]
@@ -250,7 +261,7 @@ fn quarantine(path: &Path, wall_ms: u64) -> std::io::Result<PathBuf> {
 impl Store {
     fn memory(run_id: &str, info: StorageInfo, notes: Vec<(&'static str, String)>) -> Store {
         let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
-        let _ = migrate(&mut conn);
+        let _ = migrate(&mut conn, SCHEMA_VERSION);
         Store {
             conn,
             info,
@@ -264,6 +275,17 @@ impl Store {
     /// Kalıcı depo açar; açılamazsa bellek içi depoya düşer (asla panik/çıkış yok).
     /// `dir = None`: bilinçli olarak bellek içi (testler).
     pub fn open(dir: Option<&Path>, run_id: &str, wall_ms: u64) -> Store {
+        Self::open_supporting(dir, run_id, wall_ms, COMPATIBLE_SCHEMA_VERSION)
+    }
+
+    /// [`Self::open`]; kalıcı kullanılabilecek en yüksek şema sürümü verilir.
+    /// `max_schema = 1` P1.C/P1.D kodunun davranışıdır (testler).
+    pub fn open_supporting(
+        dir: Option<&Path>,
+        run_id: &str,
+        wall_ms: u64,
+        max_schema: u32,
+    ) -> Store {
         let Some(dir) = dir else {
             return Store::memory(
                 run_id,
@@ -290,7 +312,7 @@ impl Store {
         let path = dir.join(DB_FILE_NAME);
         let mut notes = vec![];
         let mut recovered = false;
-        let result = match try_open(&path) {
+        let result = match try_open(&path, max_schema) {
             Err(OpenError::Corrupt(reason)) => match quarantine(&path, wall_ms) {
                 Ok(moved) => {
                     recovered = true;
@@ -298,20 +320,20 @@ impl Store {
                         "DB_RECOVERED",
                         format!("reason={reason:?} moved_to={}", moved.display()),
                     ));
-                    try_open(&path)
+                    try_open(&path, max_schema)
                 }
                 Err(e) => Err(OpenError::Other(format!("quarantine failed: {e}"))),
             },
             other => other,
         };
         match result {
-            Ok(conn) => {
+            Ok((conn, schema_version)) => {
                 restrict(&path, 0o600);
                 let mut store = Store {
                     conn,
                     info: StorageInfo {
                         persistent: true,
-                        schema_version: SCHEMA_VERSION,
+                        schema_version,
                         recovered,
                     },
                     run_id: run_id.to_owned(),
@@ -325,7 +347,7 @@ impl Store {
             Err(OpenError::NewerSchema(v)) => {
                 notes.push((
                     "DB_NEWER_SCHEMA",
-                    format!("found={v} supported={SCHEMA_VERSION}"),
+                    format!("found={v} supported={max_schema}"),
                 ));
                 Store::memory(
                     run_id,

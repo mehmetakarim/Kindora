@@ -108,6 +108,16 @@ fn with_active_record(name: &str) -> PathBuf {
     path
 }
 
+const FREE_JSON: &str = r#"{"version":1,"restriction":null}"#;
+
+/// Depodaki satır: serbest durum + verilen yüksek su işareti.
+fn free_ledger(last_request_id: u64) -> Result<LedgerRead, StoreError> {
+    Ok(LedgerRead::Record(LedgerRecord {
+        last_request_id,
+        state_json: FREE_JSON.into(),
+    }))
+}
+
 fn raw_record(path: &Path) -> Option<StoredRecord> {
     RestrictionStore::from_connection(read_only(path))
         .load()
@@ -321,8 +331,12 @@ fn t06_second_migration_changes_nothing() {
 #[test]
 fn t07_t08_t09_corrupt_missing_or_unknown_records_fail_open() {
     let valid = {
+        // Çekirdek kaydı (zarfın içindeki metin); P1.E.3 satır biçimi olarak yazılır.
         let path = with_active_record("valid-json");
-        raw_record(&path).unwrap().state_json
+        match RestrictionStore::from_connection(read_only(&path)).load_ledger() {
+            Ok(LedgerRead::Record(r)) => r.state_json,
+            other => panic!("{other:?}"),
+        }
     };
     let missing_field = {
         let mut v: serde_json::Value = serde_json::from_str(&valid).unwrap();
@@ -391,13 +405,47 @@ fn t07_t08_t09_corrupt_missing_or_unknown_records_fail_open() {
         assert_eq!(released(&t), reason, "{what}");
         assert!(reason.is_fail_open());
         assert!(!pm.storage_dirty(), "{what}");
-        // Kayıt temizlendi: yeniden yükleme yeni kısıtlama üretmez.
-        assert_eq!(pm.store().load(), Ok(None), "{what}");
+        let readable = reason == ReleaseReason::InconsistentState;
+        assert_eq!(pm.ledger_readable(), readable, "{what}");
+        if readable {
+            // Çözümlenebilen ama tutarsız kayıt: serbest durum yazılır, işaret korunur.
+            assert_eq!(pm.last_request_id(), 1, "{what}");
+            assert_eq!(pm.store().load_ledger(), free_ledger(1), "{what}");
+        } else {
+            // Çözümlenemeyen kayıt: işaret bilinmez, kaydın üzerine yazılmaz ve
+            // hiçbir istek kabul edilmez (P1.E.5A).
+            let raw = pm.store().load().unwrap().unwrap();
+            assert_eq!(
+                (raw.state_version, raw.state_json.as_str()),
+                (row_version, json)
+            );
+        }
+        let mut pm = pm;
+        let submitted = pm.submit(
+            &ControlSubmission {
+                request_id: 99,
+                action: ControlAction::Apply { duration_secs: 60 },
+            },
+            &at(61, 62_000, 1),
+        );
+        if readable {
+            assert!(matches!(submitted, SubmitOutcome::Processed(_)), "{what}");
+            pm.release(ExternalRelease::Admin, &at(61, 62_000, 1));
+        } else {
+            assert_eq!(submitted, SubmitOutcome::LedgerUnavailable, "{what}");
+        }
+        assert!(readable || !pm.machine().is_restricted(), "{what}");
         pm.into_store().close().unwrap();
+        // Yeniden yükleme hiçbir durumda kısıtlama üretmez.
         let store = RestrictionStore::open(&path).unwrap();
         let (pm, t) =
             PersistedMachine::restore(store, RestrictionPolicy::DEFAULT, &at(62, 63_000, 1));
-        assert_eq!(t.outcome, TransitionOutcome::Unchanged, "{what}");
+        assert!(!pm.machine().is_restricted(), "{what}");
+        if readable {
+            assert_eq!(t.outcome, TransitionOutcome::Unchanged, "{what}");
+        } else {
+            assert_eq!(released(&t), reason, "{what}");
+        }
         assert!(!pm.machine().is_restricted());
     }
     // Karşı örnek: geçerli kayıt aynı dönemde sürer (testin kendisi körleşmesin).
@@ -598,7 +646,7 @@ fn t13_sqlite_write_failures_are_safe() {
     blocker.execute_batch("ROLLBACK;").unwrap();
     pm.tick(&at(80, 81_000, 1));
     assert!(!pm.storage_dirty());
-    assert_eq!(pm.store().load(), Ok(None));
+    assert_eq!(pm.store().load_ledger(), free_ledger(1));
 
     // (c) Düzenli kayıt (checkpoint) yazılamazsa kısıtlama kaldırılır.
     let path = with_active_record("write-fail-checkpoint");
@@ -616,7 +664,14 @@ fn t13_sqlite_write_failures_are_safe() {
 fn t14_new_epoch_releases_and_the_same_record_never_restricts_again() {
     let path = with_active_record("epoch");
     let record = raw_record(&path).unwrap();
-    assert!(record.state_json.contains("\"epoch\":1"));
+    assert_eq!(record.state_version, LEDGER_RECORD_VERSION);
+    match RestrictionStore::from_connection(read_only(&path)).load_ledger() {
+        Ok(LedgerRead::Record(r)) => {
+            assert_eq!(r.last_request_id, 1);
+            assert!(r.state_json.contains("\"epoch\":1"));
+        }
+        other => panic!("{other:?}"),
+    }
 
     // Aynı dönem: sürer (yalnız test kimliğiyle; gerçek agent her süreçte yeni dönem kullanır).
     let (pm, t) = PersistedMachine::restore(
@@ -657,7 +712,8 @@ fn t14_new_epoch_releases_and_the_same_record_never_restricts_again() {
         }]
     ));
     assert!(!pm.storage_dirty());
-    assert_eq!(pm.store().load(), Ok(None));
+    // Satır silinmez: serbest durum yazılır, işlenen kimlik (1) korunur.
+    assert_eq!(pm.store().load_ledger(), free_ledger(1));
     pm.into_store().close().unwrap();
 
     // Sonraki yüklemeler: kayıt yok, olay yok, kısıtlama yok.
@@ -681,7 +737,9 @@ fn t15_t16_old_p1d_store_does_not_touch_a_v2_database() {
     let record_before = raw_record(&path);
 
     // Eski sürüm (şema v1 kodu) dosyayı açar: daha yeni şemayı görür, bellek içi çalışır.
-    let mut old = Store::open(Some(dir), "old-p1d", WALL + 100_000);
+    // (P1.E.5A'dan beri güncel depo v2'yi kalıcı açar; burada P1.C/P1.D kodunun
+    // davranışı `max_schema = 1` ile sınanır. Yayımlanmış ikili CI'da ayrıca denenir.)
+    let mut old = Store::open_supporting(Some(dir), "old-p1d", WALL + 100_000, 1);
     assert!(
         !old.info().persistent,
         "eski sürüm v2 dosyayı kalıcı açmamalı"
@@ -818,8 +876,10 @@ fn t17_t18_usage_history_survives_migration_and_restriction_removal() {
     );
     pm.release(ExternalRelease::Admin, &at(31, 32_000, 1));
     let mut store = pm.into_store();
-    // 18: kısıtlama kaydı silinse de geçmiş kullanım süresi silinmez.
-    assert_eq!(store.load(), Ok(None));
+    // 18: kısıtlama bitince satır serbest durumla kalır (işaret korunur); açıkça
+    // silinse de geçmiş kullanım süresi silinmez.
+    assert_eq!(store.load_ledger(), free_ledger(1));
+    assert_eq!(store.clear(), Ok(true));
     assert_eq!(store.clear(), Ok(false));
     assert_eq!(usage(store.connection()), before);
     assert_eq!(

@@ -5,10 +5,15 @@
 //! hatırlatma durumu (P1.C, [`screen_time`]). **Kullanım kilidi, engelleme,
 //! program kapatma, bulut senkronu yok.** Servis otomatik kurulmaz/başlatılmaz.
 //!
+//! P1.E.5A ([`restriction`]): açık DEV bayrağıyla agent, kısıtlama **durumunu**
+//! (yalnız iç durum; ekran ve engelleme yok) güvenli DEV denetim dosyasından
+//! yönetir. Varsayılan kapalıdır.
+//!
 //! Servis hesabı ADR-0006 kapsamında açıktır; kod LocalSystem varsaymaz.
 
 pub mod log;
 pub mod platform;
+pub mod restriction;
 pub mod screen_time;
 #[cfg(windows)]
 pub mod service;

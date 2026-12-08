@@ -34,6 +34,42 @@ fn digest(path: &Path) -> Result<String, String> {
     ))
 }
 
+/// P1.E.5A CI: şema, bütünlük, içerik karması, işaret kaydı ve agent olay sayıları.
+fn inspect(path: &Path) -> Result<String, String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let ok = integrity_ok(&conn).map_err(|e| e.to_string())?;
+    let content = content_hash(&conn, &[]).map_err(|e| e.to_string())?;
+    let count = |kind: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM lifecycle_events WHERE kind = ?1",
+            [kind],
+            |r| r.get(0),
+        )
+        .unwrap_or(-1)
+    };
+    let (starts, stops) = (count("AGENT_START"), count("AGENT_STOP"));
+    let ledger = match RestrictionStore::from_connection(conn).load_ledger() {
+        Ok(restriction_store::LedgerRead::Missing) => "last_request_id=0 restricted=false".into(),
+        Ok(restriction_store::LedgerRead::Record(r)) => format!(
+            "last_request_id={} restricted={}",
+            r.last_request_id,
+            !r.state_json.contains("\"restriction\":null")
+        ),
+        Ok(restriction_store::LedgerRead::Unreadable { .. }) => {
+            "last_request_id=unreadable restricted=unknown".into()
+        }
+        Err(e) => format!("last_request_id=- restricted=- ledger_error={e:?}"),
+    };
+    Ok(format!(
+        "user_version={version} integrity={} content_hash={content} {ledger} agent_starts={starts} agent_stops={stops}",
+        if ok { "ok" } else { "FAILED" }
+    ))
+}
+
 fn make(dir: &Path) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join("kindora.db");
@@ -78,7 +114,8 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         [cmd, path] if cmd == "make" => make(Path::new(path)),
         [cmd, path] if cmd == "digest" => digest(Path::new(path)),
-        _ => Err("usage: p1e3_fixture make <dir> | digest <db>".into()),
+        [cmd, db] if cmd == "inspect" => inspect(Path::new(db)),
+        _ => Err("usage: p1e3_fixture make <dir> | digest <db> | inspect <db>".into()),
     };
     match result {
         Ok(line) => {

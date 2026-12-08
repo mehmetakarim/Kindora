@@ -10,9 +10,10 @@ license.workspace = true
 [dependencies]
 restriction = { path = "../restriction" }
 rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 # Gerçek v1 şeması ve "eski sürüm" kod yolu (P1.C/P1.D deposu) testlerde kullanılır.
 screen-time.workspace = true
 ipc-protocol.workspace = true
-serde_json.workspace = true

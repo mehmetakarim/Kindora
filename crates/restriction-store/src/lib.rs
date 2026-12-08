@@ -30,15 +30,32 @@
 //!   (`storage_recovered`): kalıcı olmayan kısıtlama sürdürülmez.
 //! - Serbest bırakma yazılamazsa bellekteki durum `Free` kalır (yetkili olan
 //!   odur), kayıt "kirli" işaretlenir ve sonraki her işlemde yeniden denenir.
+//!
+//! # Tekrar oynatma koruması (P1.E.5A, ADR-0016 §16)
+//!
+//! Aynı satır, etkin kısıtlamadan **bağımsız** bir yüksek su işareti taşır:
+//! işlenen en büyük `request_id` ([`LedgerRecord::last_request_id`]). Kayıt
+//! sürümü [`LEDGER_RECORD_VERSION`]'dır; SQL şeması (v2, tek tablo) değişmez.
+//!
+//! - `request_id <= last_request_id` olan istek uygulanmaz ([`SubmitOutcome::Replayed`]).
+//! - İşaret ve durum **tek satırda, tek transaction'da** yazılır: ikisi
+//!   birbirinden ayrı düşemez.
+//! - Kısıtlama bittiğinde satır **silinmez**; durum `Free` olarak yazılır ve
+//!   işaret korunur.
+//! - İşaret bellekte, yazma denemesinden **önce** yükseltilir: yazma hatasında
+//!   aynı istek bu süreçte yeniden uygulanamaz.
+//! - Kayıt okunamıyorsa işaret bilinmez; hiçbir istek kabul edilmez
+//!   ([`SubmitOutcome::LedgerUnavailable`]) ve kayıt üzerine yazılmaz.
 
 pub mod integrity;
 
 use restriction::persist::MAX_STATE_BYTES;
 use restriction::{
     ApplyRequest, ExternalRelease, PersistedState, RestrictionMachine, RestrictionPolicy,
-    RestrictionTransition, TimeSample, STATE_VERSION,
+    RestrictionReason, RestrictionTransition, TimeSample, STATE_VERSION,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Agent deposunun (P1.C/P1.D) şema sürümü.
@@ -46,6 +63,9 @@ pub const SCHEMA_V1: u32 = 1;
 /// Kısıtlama tablosunu içeren şema sürümü.
 pub const SCHEMA_V2: u32 = 2;
 pub const RESTRICTION_TABLE: &str = "restriction_state";
+/// `restriction_state.state_version`: yüksek su işareti + çekirdek kaydı zarfı.
+/// Çekirdek kayıt sürümü ([`STATE_VERSION`]) zarfın içinde ayrıca durur.
+pub const LEDGER_RECORD_VERSION: u32 = 2;
 /// v1'de bulunması gereken tablolar; biri eksikse geçiş yapılmaz.
 pub const V1_TABLES: [&str; 5] = [
     "break_state",
@@ -77,6 +97,8 @@ pub enum StoreError {
     UnexpectedSchema(String),
     /// Kayıt metni sınırı aşıyor.
     RecordTooLarge,
+    /// Geçiş öncesi yedek alınamadı veya doğrulanamadı; geçiş yapılmaz.
+    Backup(String),
     /// Yalnız testler: geçiş sırasında bilerek üretilen hata.
     InjectedFault(MigrationStep),
     Sqlite(String),
@@ -90,6 +112,7 @@ impl std::fmt::Display for StoreError {
             StoreError::NewerSchema(v) => write!(f, "newer schema v{v}: refusing to write"),
             StoreError::UnexpectedSchema(e) => write!(f, "unexpected schema: {e}"),
             StoreError::RecordTooLarge => write!(f, "restriction record too large"),
+            StoreError::Backup(e) => write!(f, "backup: {e}"),
             StoreError::InjectedFault(s) => write!(f, "injected fault at {s:?}"),
             StoreError::Sqlite(e) => write!(f, "sqlite: {e}"),
         }
@@ -124,6 +147,78 @@ pub struct StoredRecord {
     pub state_version: u32,
     pub state_json: String,
     pub updated_wall_ms: u64,
+}
+
+/// Satırın P1.E.5A biçimi: işlenen en büyük istek kimliği + çekirdek kaydı.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerRecord {
+    /// İşlenen en büyük `request_id` (0: hiç istek işlenmedi).
+    pub last_request_id: u64,
+    /// Çekirdeğin katı JSON kaydı; burada yorumlanmaz.
+    pub state_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LedgerRead {
+    /// Satır yok: hiç istek işlenmedi.
+    Missing,
+    Record(LedgerRecord),
+    /// Satır var ama çözümlenemiyor: işaret bilinmiyor. `core_text`, olayda
+    /// doğru nedenin (bozuk kayıt / bilinmeyen sürüm) görünmesi için çekirdeğe
+    /// verilecek metindir; kısıtlama üretemez.
+    Unreadable {
+        core_text: String,
+    },
+}
+
+/// Depodaki zarf. Çekirdek kaydı metin olarak gömülür; böylece çekirdeğin katı
+/// çözümlemesi (bilinmeyen alan, sürüm) aynen korunur.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    version: u32,
+    last_request_id: u64,
+    state: String,
+}
+
+fn decode_ledger(record: &StoredRecord) -> LedgerRead {
+    let invalid = || LedgerRead::Unreadable {
+        core_text: "{".into(),
+    };
+    match record.state_version {
+        LEDGER_RECORD_VERSION => match serde_json::from_str::<Envelope>(&record.state_json) {
+            Ok(e) if e.version == LEDGER_RECORD_VERSION => LedgerRead::Record(LedgerRecord {
+                last_request_id: e.last_request_id,
+                state_json: e.state,
+            }),
+            _ => invalid(),
+        },
+        // P1.E.3 biçimi (yalnız çekirdek kaydı): işaret, kayıttaki kısıtlamanın
+        // kimliğidir. Sahada böyle bir kayıt yoktur; testler ve eski CI
+        // örnekleri için okunur.
+        STATE_VERSION => match restriction::persist::parse(&record.state_json) {
+            Ok(state) => LedgerRead::Record(LedgerRecord {
+                last_request_id: state.restriction.as_ref().map_or(0, |r| r.request_id),
+                state_json: record.state_json.clone(),
+            }),
+            // Çekirdek aynı metni yeniden sınıflandırır (bozuk / bilinmeyen sürüm).
+            Err(_) => LedgerRead::Unreadable {
+                core_text: record.state_json.clone(),
+            },
+        },
+        // Satır sürümü tanınmıyor: içerik yorumlanmaz.
+        other => LedgerRead::Unreadable {
+            core_text: format!("{{\"version\":{other},\"restriction\":null}}"),
+        },
+    }
+}
+
+/// Geçiş öncesi yedeğin özeti.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupInfo {
+    pub path: std::path::PathBuf,
+    /// Yedeğin (ve kaynağın) içerik karması.
+    pub content_hash: String,
 }
 
 pub struct RestrictionStore {
@@ -283,6 +378,108 @@ impl RestrictionStore {
         Ok(())
     }
 
+    /// Satırı P1.E.5A biçiminde okur.
+    pub fn load_ledger(&self) -> Result<LedgerRead, StoreError> {
+        Ok(match self.load()? {
+            None => LedgerRead::Missing,
+            Some(record) => decode_ledger(&record),
+        })
+    }
+
+    /// İşareti ve durumu **tek satırda** atomik olarak yazar.
+    pub fn save_ledger(
+        &mut self,
+        last_request_id: u64,
+        state: &PersistedState,
+        wall_ms: u64,
+    ) -> Result<(), StoreError> {
+        let json = serde_json::to_string(&Envelope {
+            version: LEDGER_RECORD_VERSION,
+            last_request_id,
+            state: state.to_json(),
+        })
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if json.is_empty() || json.len() > MAX_STATE_BYTES {
+            return Err(StoreError::RecordTooLarge);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::require_v2(&tx)?;
+        tx.execute(
+            "INSERT INTO restriction_state (id, state_version, state_json, updated_wall_ms)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                state_version = excluded.state_version,
+                state_json = excluded.state_json,
+                updated_wall_ms = excluded.updated_wall_ms",
+            params![
+                LEDGER_RECORD_VERSION,
+                json,
+                i64::try_from(wall_ms).unwrap_or(i64::MAX)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// v1 veritabanının tutarlı yedeğini `target` dosyasına alır ve doğrular.
+    ///
+    /// `VACUUM INTO` kullanılır: çalışan bağlantının okuma anlık görüntüsünden
+    /// (WAL içeriği dahil) yeni ve bağımsız bir veritabanı dosyası üretir. Düz
+    /// dosya kopyası kullanılmaz. Yedek; bütünlük denetimi, şema sürümü ve
+    /// kaynakla **içerik karması eşitliği** ile doğrulanır. Doğrulanamayan
+    /// yedek silinir ve hata döner.
+    pub fn backup_v1(&self, target: &Path) -> Result<BackupInfo, StoreError> {
+        match user_version(&self.conn)? {
+            SCHEMA_V1 => {}
+            other => {
+                return Err(StoreError::Backup(format!(
+                    "source schema v{other}, expected v{SCHEMA_V1}"
+                )))
+            }
+        }
+        if target.exists() {
+            return Err(StoreError::Backup("target already exists".into()));
+        }
+        let text = target
+            .to_str()
+            .ok_or_else(|| StoreError::Backup("target path is not UTF-8".into()))?;
+        let verify = || -> Result<String, StoreError> {
+            let source_hash = integrity::content_hash(&self.conn, &[])?;
+            self.conn
+                .execute("VACUUM INTO ?1", [text])
+                .map_err(|e| StoreError::Backup(format!("vacuum into: {e}")))?;
+            let copy =
+                Connection::open_with_flags(target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(|e| StoreError::Backup(format!("open copy: {e}")))?;
+            if !integrity::integrity_ok(&copy)? {
+                return Err(StoreError::Backup("copy failed integrity_check".into()));
+            }
+            if user_version(&copy)? != SCHEMA_V1 {
+                return Err(StoreError::Backup("copy has a different schema".into()));
+            }
+            let copy_hash = integrity::content_hash(&copy, &[])?;
+            if copy_hash != source_hash {
+                return Err(StoreError::Backup("copy content differs".into()));
+            }
+            Ok(copy_hash)
+        };
+        match verify() {
+            Ok(content_hash) => Ok(BackupInfo {
+                path: target.to_path_buf(),
+                content_hash,
+            }),
+            Err(e) => {
+                let _ = std::fs::remove_file(target);
+                Err(match e {
+                    StoreError::Backup(_) => e,
+                    other => StoreError::Backup(other.to_string()),
+                })
+            }
+        }
+    }
+
     /// Kısıtlama kaydını siler. Tekrarlanabilir; kullanım süresi tablolarına
     /// dokunmaz. Dönüş: bir kayıt silindi mi.
     pub fn clear(&mut self) -> Result<bool, StoreError> {
@@ -301,9 +498,36 @@ impl RestrictionStore {
 pub struct PersistedMachine {
     machine: RestrictionMachine,
     store: RestrictionStore,
-    /// Depoda silinememiş (veya okunamamış) eski bir kayıt kalmış olabilir.
+    /// Depoda yazılamamış (veya okunamamış) eski bir kayıt kalmış olabilir.
     storage_dirty: bool,
     last_error: Option<StoreError>,
+    /// İşlenen en büyük istek kimliği (tekrar oynatma koruması).
+    last_request_id: u64,
+    /// Kayıt okunabildi; `false` ise işaret bilinmez ve istek kabul edilmez.
+    ledger_readable: bool,
+}
+
+/// Denetim dosyasından gelen, güven denetiminden geçmiş istek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlSubmission {
+    pub request_id: u64,
+    pub action: ControlAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlAction {
+    Apply { duration_secs: u32 },
+    Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitOutcome {
+    /// Bu kimlik (veya daha büyüğü) daha önce işlendi: hiçbir şey yapılmadı.
+    Replayed { last_request_id: u64 },
+    /// İşaret okunamadı: istek kabul edilmez.
+    LedgerUnavailable,
+    /// İstek **bir kez** işlendi (kabul veya ret); kimlik tüketildi.
+    Processed(RestrictionTransition),
 }
 
 impl PersistedMachine {
@@ -314,19 +538,12 @@ impl PersistedMachine {
         policy: RestrictionPolicy,
         now: &TimeSample,
     ) -> (Self, RestrictionTransition) {
-        let (text, load_error) = match store.load() {
-            Ok(Some(r)) if r.state_version == STATE_VERSION => (Some(r.state_json), None),
-            // Satır sürümü tanınmıyor: içeriği yorumlamadan çekirdeğe "bilinmeyen
-            // sürüm" olarak bildirilir.
-            Ok(Some(r)) => (
-                Some(format!(
-                    "{{\"version\":{},\"restriction\":null}}",
-                    r.state_version
-                )),
-                None,
-            ),
-            Ok(None) => (None, None),
-            Err(e) => (None, Some(e)),
+        let (text, last_request_id, ledger_readable, load_error) = match store.load_ledger() {
+            Ok(LedgerRead::Missing) => (None, 0, true, None),
+            Ok(LedgerRead::Record(r)) => (Some(r.state_json), r.last_request_id, true, None),
+            // İşaret bilinmiyor: kayıt yorumlanmaz, üzerine yazılmaz.
+            Ok(LedgerRead::Unreadable { core_text }) => (Some(core_text), 0, false, None),
+            Err(e) => (None, 0, false, Some(e)),
         };
         let (machine, transition) = RestrictionMachine::restore(policy, text.as_deref(), now);
         let mut pm = PersistedMachine {
@@ -334,6 +551,8 @@ impl PersistedMachine {
             store,
             storage_dirty: load_error.is_some(),
             last_error: load_error,
+            last_request_id,
+            ledger_readable,
         };
         let forced = pm.sync(transition.persist, now);
         (pm, Self::merged(transition, forced))
@@ -351,6 +570,16 @@ impl PersistedMachine {
         self.store
     }
 
+    /// İşlenen en büyük istek kimliği.
+    pub fn last_request_id(&self) -> u64 {
+        self.last_request_id
+    }
+
+    /// Kayıt okunabildi mi (okunamadıysa hiçbir istek kabul edilmez).
+    pub fn ledger_readable(&self) -> bool {
+        self.ledger_readable
+    }
+
     /// Depoda temizlenmeyi bekleyen bir kayıt olabilir.
     pub fn storage_dirty(&self) -> bool {
         self.storage_dirty
@@ -363,36 +592,45 @@ impl PersistedMachine {
     /// Bellekteki durumu depoya yansıtır. Kısıtlıyken yazılamazsa kısıtlamayı
     /// kaldırır ve o geçişi döndürür.
     fn sync(&mut self, persist: bool, now: &TimeSample) -> Option<RestrictionTransition> {
-        if self.machine.is_restricted() {
-            if !persist {
-                return None;
+        if !self.ledger_readable {
+            // Okunamayan kaydın üzerine yazılmaz; kalıcı olmayan kısıtlama da
+            // sürdürülmez.
+            return self
+                .machine
+                .is_restricted()
+                .then(|| self.machine.release(ExternalRelease::StorageRecovered));
+        }
+        if !(persist || self.storage_dirty) {
+            return None;
+        }
+        let wall = now.wall_ms.unwrap_or(0);
+        let saved = self
+            .store
+            .save_ledger(self.last_request_id, &self.machine.persisted(), wall);
+        match saved {
+            Ok(()) => {
+                self.storage_dirty = false;
+                None
             }
-            let wall = now.wall_ms.unwrap_or(0);
-            match self.store.save(&self.machine.persisted(), wall) {
-                Ok(()) => {
+            Err(e) => {
+                self.last_error = Some(e);
+                self.storage_dirty = true;
+                if !self.machine.is_restricted() {
+                    // Bellekteki `Free` yetkilidir; kayıt sonra yeniden denenir.
+                    return None;
+                }
+                // Kalıcı olmayan kısıtlama sürdürülmez. Satır silinmez: işaret
+                // korunmalıdır; serbest durum bir kez daha yazılmaya çalışılır.
+                let forced = self.machine.release(ExternalRelease::StorageRecovered);
+                if self
+                    .store
+                    .save_ledger(self.last_request_id, &self.machine.persisted(), wall)
+                    .is_ok()
+                {
                     self.storage_dirty = false;
-                    None
                 }
-                Err(e) => {
-                    // Kalıcı olmayan kısıtlama sürdürülmez.
-                    self.last_error = Some(e);
-                    let forced = self.machine.release(ExternalRelease::StorageRecovered);
-                    self.storage_dirty = self.store.clear().is_err();
-                    Some(forced)
-                }
+                Some(forced)
             }
-        } else {
-            if persist || self.storage_dirty {
-                match self.store.clear() {
-                    Ok(_) => self.storage_dirty = false,
-                    Err(e) => {
-                        // Bellekteki `Free` yetkilidir; kayıt sonra yeniden denenir.
-                        self.storage_dirty = true;
-                        self.last_error = Some(e);
-                    }
-                }
-            }
-            None
         }
     }
 
@@ -413,7 +651,42 @@ impl PersistedMachine {
         }
     }
 
+    /// Güven denetiminden geçmiş denetim isteğini **en çok bir kez** işler.
+    ///
+    /// Kimlik, sonuç ne olursa olsun (kabul, ret, yazma hatası) tüketilir:
+    /// aynı dosya yerinde kalsa da, silinip yeniden oluşturulsa da bir daha
+    /// uygulanmaz.
+    pub fn submit(&mut self, submission: &ControlSubmission, now: &TimeSample) -> SubmitOutcome {
+        if !self.ledger_readable {
+            return SubmitOutcome::LedgerUnavailable;
+        }
+        if submission.request_id <= self.last_request_id {
+            return SubmitOutcome::Replayed {
+                last_request_id: self.last_request_id,
+            };
+        }
+        // Önce bellekte: yazma başarısız olsa da bu süreç isteği yinelemez.
+        self.last_request_id = submission.request_id;
+        let t = match submission.action {
+            ControlAction::Apply { duration_secs } => self.machine.apply(
+                &ApplyRequest {
+                    reason: RestrictionReason::DevFile,
+                    request_id: submission.request_id,
+                    duration_secs: Some(i64::from(duration_secs)),
+                },
+                now,
+            ),
+            ControlAction::Release => self.machine.release(ExternalRelease::Admin),
+        };
+        // İşaret değişti: durum değişmese de satır yazılır.
+        let forced = self.sync(true, now);
+        SubmitOutcome::Processed(Self::merged(t, forced))
+    }
+
+    /// Alt düzey uygulama; **tekrar oynatma denetimi yapmaz** (kimliği yalnız
+    /// işarete işler). Agent [`Self::submit`] kullanır.
     pub fn apply(&mut self, req: &ApplyRequest, now: &TimeSample) -> RestrictionTransition {
+        self.last_request_id = self.last_request_id.max(req.request_id);
         let t = self.machine.apply(req, now);
         let forced = self.sync(t.persist, now);
         Self::merged(t, forced)

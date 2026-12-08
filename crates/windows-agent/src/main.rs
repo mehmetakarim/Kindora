@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use windows_agent::restriction::RestrictionFlags;
 use windows_agent::screen_time::{dev_policy_beside_exe, ScreenTimeConfig};
 use windows_agent::{log, run_agent, AgentConfig};
 
@@ -13,6 +14,7 @@ Kullanım:
   kindora-agent console [--idle-timeout-ms N] [--socket PATH]
                         [--data-dir DIR | --no-store] [--dev-policy FILE]
                         [--dev-engine-start-gate FILE]
+                        [--dev-restriction [--dev-restriction-migrate]]
       Ön planda çalışır. Ctrl+C ile güvenli kapanır.
       --socket yalnız Unix geliştirme taşımasında geçerlidir.
       --data-dir: SQLite klasörü (varsayılan: Windows %LOCALAPPDATA%\\Kindora\\dev-console,
@@ -21,7 +23,14 @@ Kullanım:
         kindora-dev-policy.json). Üretim yetkilendirmesi değildir.
       --dev-engine-start-gate: yalnız test; kullanım süresi motoru bu dosya
         oluşana kadar (en çok 60 sn) başlamaz. Servis modunda yoktur.
-  kindora-agent service
+      --dev-restriction: DEV/CI. Kısıtlama DURUMUNU etkinleştirir (yalnız iç
+        durum; ekran, kilit veya engelleme yok). İstekler yalnız agent
+        klasöründeki güvenli kindora-dev-restriction.json dosyasından okunur.
+        Veritabanı şema v2 değilse özellik kapalı kalır.
+      --dev-restriction-migrate: DEV/CI. --dev-restriction ile birlikte; şema
+        v1 veritabanını doğrulanmış yedek aldıktan sonra v2'ye geçirir.
+        Yayımlanmış P1.D ikilisi v2 dosyada kalıcı çalışmaz.
+  kindora-agent service [--dev-restriction [--dev-restriction-migrate]]
       Yalnız Windows Service Control Manager tarafından çağrılır.
       Kurulum otomatik değildir; bkz. docs/agent/p1a-windows-agent.md
 ";
@@ -32,6 +41,7 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
     let mut no_store = false;
     let mut dev_policy = dev_policy_beside_exe();
     let mut start_gate: Option<std::path::PathBuf> = None;
+    let mut restriction = RestrictionFlags::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{a} için değer eksik"));
@@ -46,6 +56,8 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
             "--no-store" => no_store = true,
             "--dev-policy" => dev_policy = Some(value()?.into()),
             "--dev-engine-start-gate" => start_gate = Some(value()?.into()),
+            "--dev-restriction" => restriction.enabled = true,
+            "--dev-restriction-migrate" => restriction.migrate = true,
             other => return Err(format!("bilinmeyen argüman: {other}")),
         }
     }
@@ -66,6 +78,7 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
     };
     let mut screen_time = ScreenTimeConfig::new(dir, dev_policy);
     screen_time.start_gate = start_gate;
+    screen_time.restriction = restriction.config()?;
     cfg.screen_time = Some(screen_time);
     Ok(cfg)
 }

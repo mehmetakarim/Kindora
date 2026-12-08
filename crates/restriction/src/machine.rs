@@ -198,6 +198,7 @@ impl RestrictionMachine {
     pub fn release(&mut self, why: ExternalRelease) -> RestrictionTransition {
         self.release_now(match why {
             ExternalRelease::Admin => ReleaseReason::AdminRelease,
+            ExternalRelease::InvalidControl => ReleaseReason::InvalidRequest,
             ExternalRelease::Uninstall => ReleaseReason::Uninstall,
             ExternalRelease::StorageRecovered => ReleaseReason::StorageRecovered,
             ExternalRelease::InternalError => ReleaseReason::InternalError,

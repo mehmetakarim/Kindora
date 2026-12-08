@@ -109,6 +109,15 @@ fn run_service() -> windows_service::Result<()> {
 
     let mut st = ScreenTimeConfig::new(platform::default_data_dir(false), dev_policy_beside_exe());
     st.signals = signals;
+    // DEV/CI bayrakları servis binPath'inden gelir (`… service --dev-restriction`).
+    // Hatalı argümanda özellik kapalı kalır; servis yine çalışır.
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match crate::restriction::RestrictionFlags::from_service_args(&args)
+        .and_then(crate::restriction::RestrictionFlags::config)
+    {
+        Ok(restriction) => st.restriction = restriction,
+        Err(e) => log::event("restriction_flags_rejected", &[("error", e)]),
+    }
     let cfg = AgentConfig {
         screen_time: Some(st),
         ..AgentConfig::default()

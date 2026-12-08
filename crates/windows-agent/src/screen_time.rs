@@ -47,6 +47,9 @@ pub struct ScreenTimeConfig {
     /// `GET_SCREEN_TIME` `UNAVAILABLE` döner; BUG-012 başlangıç yarışı zamana
     /// bağlı olmadan yeniden üretilir.
     pub start_gate: Option<PathBuf>,
+    /// Kısıtlama durumu (P1.E.5A). `None` (varsayılan): özellik kapalı; DEV
+    /// denetim dosyası okunmaz, veritabanı şeması değiştirilmez.
+    pub restriction: Option<crate::restriction::RestrictionConfig>,
     pub signals: Arc<dyn Signals>,
 }
 
@@ -60,6 +63,7 @@ impl ScreenTimeConfig {
             policy_check_every: Duration::from_secs(5),
             report_fresh_for: Duration::from_secs(15),
             start_gate: None,
+            restriction: None,
             signals: platform::default_signals(),
         }
     }
@@ -546,6 +550,18 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
         brk,
     );
 
+    // Kısıtlama durumu (yalnız açıkça etkinleştirildiyse). Başlangıçta hiçbir
+    // koşulda kısıtlama uygulanmaz; yalnız iç durumdur (ekran/engelleme yok).
+    let mut restriction = cfg.restriction.clone().map(|rc| {
+        let mono = Instant::now()
+            .saturating_duration_since(rt.started)
+            .as_millis() as u64;
+        let db = store.info().persistent.then(|| store.path()).flatten();
+        let (r, events) = crate::restriction::RestrictionRuntime::start(rc, db, wall, mono);
+        pending_events.extend(events);
+        r
+    });
+
     let mut pending_pieces: Vec<Piece> = vec![];
     let mut last_flush = Instant::now();
     let mut last_policy_check = Instant::now();
@@ -616,6 +632,9 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
         let out = engine.tick(&input, &mut |d| store.load_day(d));
         pending_pieces.extend(out.pieces);
         pending_events.extend(out.events);
+        if let Some(r) = restriction.as_mut() {
+            pending_events.extend(r.tick(now, wall, input.mono_ms, resumed));
+        }
 
         let must_flush = stopping
             || out.day_changed.is_some()

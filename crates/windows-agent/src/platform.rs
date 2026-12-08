@@ -57,6 +57,12 @@ pub fn prepare_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
     imp::prepare_data_dir(dir)
 }
 
+/// İşletim sisteminin kriptografik rastgele sayı üretecinden 64 bit.
+/// `None`: üretilemedi (çağıran güvenli yönde davranır).
+pub fn random_u64() -> Option<u64> {
+    imp::random_u64()
+}
+
 #[cfg(windows)]
 mod imp {
     use super::Signals;
@@ -82,6 +88,24 @@ mod imp {
     use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
     use windows_sys::Win32::System::Time::SystemTimeToFileTime;
     use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+
+    pub fn random_u64() -> Option<u64> {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let mut buf = [0u8; 8];
+        // SAFETY: arabellek ve uzunluğu geçerli; algoritma tanıtıcısı yerine
+        // sistemin tercih ettiği üreteç kullanılır.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        (status >= 0).then(|| u64::from_le_bytes(buf))
+    }
 
     /// Korumalı DACL: SYSTEM, Administrators ve nesnenin sahibi (agent hesabı).
     const DATA_DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
@@ -268,6 +292,15 @@ mod imp {
     use screen_time::calendar::LocalDate;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    pub fn random_u64() -> Option<u64> {
+        use std::io::Read;
+        let mut buf = [0u8; 8];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut buf))
+            .ok()
+            .map(|()| u64::from_le_bytes(buf))
+    }
 
     /// Geliştirme: kilit/uyku sinyali yok.
     #[derive(Debug, Default)]

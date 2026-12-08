@@ -208,6 +208,8 @@ impl ReleaseReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalRelease {
     Admin,
+    /// Denetim dosyası bozuk veya güvensiz (ADR-0016 §4): etkin kısıtlama kalkar.
+    InvalidControl,
     Uninstall,
     StorageRecovered,
     InternalError,

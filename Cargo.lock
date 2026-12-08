@@ -228,6 +228,7 @@ dependencies = [
  "restriction",
  "rusqlite",
  "screen-time",
+ "serde",
  "serde_json",
 ]
 
@@ -387,6 +388,9 @@ dependencies = [
  "ctrlc",
  "ipc-protocol",
  "libc",
+ "restriction",
+ "restriction-control",
+ "restriction-store",
  "rusqlite",
  "screen-time",
  "serde_json",
