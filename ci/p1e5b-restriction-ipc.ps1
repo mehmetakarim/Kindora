@@ -148,10 +148,28 @@ function Assert-NoSensitive([string]$json, [string]$what) {
     Assert-True ($json -notmatch 'S-1-|Program Files|ServiceProfiles|\.json|\.db|kindora-dev|duration_secs|dev_only|\\\\') "$what carries no path, SID, file name or DEV file content"
 }
 
-# ---- desktop bridge (kindora-helper bridge), read line by line -------------
+# ---- desktop bridge (kindora-helper bridge) ---------------------------------
+# The bridge's stdout and stderr are drained CONTINUOUSLY by .NET into queues.
+# A reader that pauses lets the pipe fill up; the bridge then blocks on write,
+# stops polling (the agent drops it after its idle timeout) and cannot notice
+# stdin closing. That is a property of the test harness, not of the product:
+# the desktop app reads without pausing.
+Add-Type -TypeDefinition @'
+using System.Collections.Concurrent;
+using System.Diagnostics;
+public sealed class KindoraLineSink {
+    public readonly ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
+    public readonly ConcurrentQueue<string> Errors = new ConcurrentQueue<string>();
+    public void Attach(Process p) {
+        p.OutputDataReceived += (s, e) => { if (e.Data != null) Lines.Enqueue(e.Data); };
+        p.ErrorDataReceived += (s, e) => { if (e.Data != null) Errors.Enqueue(e.Data); };
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
+    }
+}
+'@
 $script:bridge = $null
-$script:pending = $null
-$script:bridgeErr = $null
+$script:sink = $null
 function Start-Bridge([string]$exe) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
@@ -162,22 +180,24 @@ function Start-Bridge([string]$exe) {
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
     $script:bridge = [System.Diagnostics.Process]::Start($psi)
-    $script:bridgeErr = $script:bridge.StandardError.ReadToEndAsync()
-    $script:pending = $null
+    $script:sink = New-Object KindoraLineSink
+    $script:sink.Attach($script:bridge)
     $started.Add($script:bridge)
 }
-# Next stdout line or $null after $ms. One pending read is kept across calls.
+# Next stdout line, or $null after $ms.
 function Read-BridgeLine([int]$ms) {
-    if ($null -eq $script:pending) { $script:pending = $script:bridge.StandardOutput.ReadLineAsync() }
-    if (-not $script:pending.Wait($ms)) { return $null }
-    $l = $script:pending.Result
-    $script:pending = $null
-    if ($null -eq $l) { throw 'bridge stdout closed' }
-    return $l
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $line = $null
+    while ($true) {
+        if ($script:sink.Lines.TryDequeue([ref]$line)) { return $line }
+        if ($sw.ElapsedMilliseconds -ge $ms) { return $null }
+        Start-Sleep -Milliseconds 50
+    }
 }
 # Drops lines that were produced before the next action.
 function Clear-Bridge {
-    while ($null -ne (Read-BridgeLine 300)) { }
+    $line = $null
+    while ($script:sink.Lines.TryDequeue([ref]$line)) { }
 }
 function Read-BridgeUntil([string]$regex, [int]$ms, [string]$what) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -193,17 +213,18 @@ function Read-BridgeUntil([string]$regex, [int]$ms, [string]$what) {
     }
     throw "TIMEOUT ($ms ms): bridge $what /$regex/"
 }
+# Closes stdin and waits for the bridge to exit on its own. Returns $true when
+# it did (within 5 s); prints the link/restriction transitions it logged.
 function Stop-Bridge {
     $b = $script:bridge
-    if ($null -eq $b) { return }
+    if ($null -eq $b) { return $true }
     try { $b.StandardInput.Close() } catch { }
     $clean = $b.WaitForExit(5000)
     if (-not $clean) { Stop-Process -Id $b.Id -Force -ErrorAction SilentlyContinue; $null = $b.WaitForExit(5000) }
-    if ($null -ne $script:bridgeErr -and $script:bridgeErr.Wait(3000)) {
-        foreach ($l in @($script:bridgeErr.Result -split "`r?`n" | Where-Object { $_ -match 'event=bridge_' })) { Write-Host "    helper: $l" }
-    }
+    Start-Sleep -Milliseconds 200
+    $line = $null
+    while ($script:sink.Errors.TryDequeue([ref]$line)) { if ($line -match 'event=bridge_') { Write-Host "    helper: $line" } }
     $script:bridge = $null
-    $script:pending = $null
     return $clean
 }
 function Get-ScreenTime {
