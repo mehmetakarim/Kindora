@@ -161,6 +161,14 @@ impl Rig {
         self.handle.as_ref().unwrap()
     }
 
+    /// Pencerenin görünmesi ile iç durumun güncellenmesi aynı UI adımında ama
+    /// ayrı anlarda olur; durum kısa süre beklenir.
+    fn expect_state(&self, want: SurfaceState, what: &str) {
+        wait(what, Duration::from_secs(2), || {
+            self.handle().state() == want
+        });
+    }
+
     fn show(&self, id: u64) -> Duration {
         self.set(Script::Restricted {
             epoch: "aaaaaaaa",
@@ -197,7 +205,7 @@ fn window_follows_only_trusted_restricted_state_and_is_harmless() {
     let opened = rig.show(42);
     println!("açılma gecikmesi: {opened:?}");
     assert!(opened < Duration::from_secs(3));
-    assert_eq!(rig.handle().state(), SurfaceState::Visible);
+    rig.expect_state(SurfaceState::Visible, "beklenen durum");
     let hwnd = find_window().unwrap();
     // Zararsızlık: normal boyut, tam ekran/en üstte değil, odak almadı,
     // başlık çubuğu ve kapatma düğmesi var.
@@ -234,7 +242,7 @@ fn window_follows_only_trusted_restricted_state_and_is_harmless() {
         find_window().is_none()
     });
     println!("kapanma gecikmesi (FREE): {closed:?}");
-    assert_eq!(rig.handle().state(), SurfaceState::Hidden);
+    rig.expect_state(SurfaceState::Hidden, "beklenen durum");
 
     // 4, 5, 6, 9, 10 ve bağlantı kaybı: açık pencere kalkar, kapalıyken açılmaz.
     let mut created = 1;
@@ -272,7 +280,7 @@ fn window_follows_only_trusted_restricted_state_and_is_harmless() {
         let t = wait(name, Duration::from_secs(5), || find_window().is_none());
         println!("kapanma gecikmesi ({name}): {t:?}");
         assert!(t < Duration::from_secs(3), "{name}: {t:?}");
-        assert_eq!(rig.handle().state(), state, "{name}");
+        rig.expect_state(state, name);
     }
     assert_eq!(rig.handle().stats().windows_created, created);
     assert_eq!(rig.handle().stats().windows_closed, created);
@@ -311,7 +319,7 @@ fn user_can_close_the_window_and_it_stays_closed_for_that_restriction() {
     // Kaynak hâlâ RESTRICTED: pencere bu kısıtlama için yeniden açılmaz.
     std::thread::sleep(Duration::from_secs(3));
     assert!(find_window().is_none());
-    assert_eq!(rig.handle().state(), SurfaceState::Hidden);
+    rig.expect_state(SurfaceState::Hidden, "beklenen durum");
     let s = rig.handle().stats();
     assert_eq!((s.windows_created, s.dismissed_by_user), (1, 1));
     // Yeni bir kısıtlama yeniden gösterilir.
@@ -335,7 +343,7 @@ fn stalled_query_thread_cannot_keep_the_window_open() {
     // UI iş parçacığı kanıtın yaşına bakarak kendisi kapatır; watchdog'a gerek kalmaz.
     assert!(t < MAX_PROOF_AGE + Duration::from_secs(3), "{t:?}");
     assert_eq!(rig.handle().terminations(), 0);
-    assert_eq!(rig.handle().state(), SurfaceState::Unavailable);
+    rig.expect_state(SurfaceState::Unavailable, "beklenen durum");
     // Takılma biter: doğrulanmış yeni anlık görüntüyle yeniden gösterilir.
     std::fs::remove_file(&rig.stall).unwrap();
     wait("sorgu dönünce açılmadı", Duration::from_secs(8), visible);
