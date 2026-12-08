@@ -10,7 +10,9 @@ pub mod auth;
 pub mod connection;
 pub mod handler;
 
-use ipc_protocol::{ActivityReport, HealthCheckResult, RunMode, ScreenTimeStatus};
+use ipc_protocol::{
+    ActivityReport, HealthCheckResult, RestrictionStatus, RunMode, ScreenTimeStatus,
+};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,6 +46,14 @@ pub trait ScreenTimeService: Send + Sync + std::fmt::Debug {
     fn health(&self) -> Vec<HealthCheckResult>;
 }
 
+/// Kısıtlama durumuna agent çekirdeğinden **salt okunur** erişim (P1.E.5B,
+/// ADR-0016 §17). Tek işlem durumu okumaktır; uygulama, kaldırma veya süre
+/// değiştirme işlemi bu arayüzde **yoktur**.
+pub trait RestrictionQuery: Send + Sync + std::fmt::Debug {
+    /// `None`: durum henüz hiç yayımlanmadı (motor hazır değil).
+    fn restriction_status(&self) -> Option<RestrictionStatus>;
+}
+
 /// Agent süreci genelinde paylaşılan durum.
 #[derive(Debug)]
 pub struct AgentState {
@@ -52,6 +62,7 @@ pub struct AgentState {
     connected: AtomicU32,
     next_connection: AtomicU64,
     screen_time: Option<Arc<dyn ScreenTimeService>>,
+    restriction: Option<Arc<dyn RestrictionQuery>>,
 }
 
 impl AgentState {
@@ -62,7 +73,17 @@ impl AgentState {
             connected: AtomicU32::new(0),
             next_connection: AtomicU64::new(1),
             screen_time: None,
+            restriction: None,
         }
+    }
+
+    pub fn with_restriction(mut self, query: Arc<dyn RestrictionQuery>) -> Self {
+        self.restriction = Some(query);
+        self
+    }
+
+    pub fn restriction(&self) -> Option<&dyn RestrictionQuery> {
+        self.restriction.as_deref()
     }
 
     pub fn with_screen_time(mut self, service: Arc<dyn ScreenTimeService>) -> Self {

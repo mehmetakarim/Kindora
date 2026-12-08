@@ -15,10 +15,10 @@
 
 use crate::log;
 use crate::platform::{self, Signals};
-use agent_core::{ClientInfo, ScreenTimeService};
+use agent_core::{ClientInfo, RestrictionQuery, ScreenTimeService};
 use ipc_protocol::{
     now_ms, ActivityReport, HealthCheckResult, MeasurementInfo, MeasurementSource, ReporterInfo,
-    ReporterKind, ScreenTimeStatus, UsageState,
+    ReporterKind, RestrictionState, RestrictionStatus, ScreenTimeStatus, UsageState,
 };
 use screen_time::accounting::Ctx;
 use screen_time::engine::{Engine, LifecycleEvent, Piece, TickInput};
@@ -50,6 +50,8 @@ pub struct ScreenTimeConfig {
     /// Kısıtlama durumu (P1.E.5A). `None` (varsayılan): özellik kapalı; DEV
     /// denetim dosyası okunmaz, veritabanı şeması değiştirilmez.
     pub restriction: Option<crate::restriction::RestrictionConfig>,
+    /// Bkz. [`RESTRICTION_SNAPSHOT_FRESH_FOR`] (testler kısaltır).
+    pub restriction_fresh_for: Duration,
     pub signals: Arc<dyn Signals>,
 }
 
@@ -64,6 +66,7 @@ impl ScreenTimeConfig {
             report_fresh_for: Duration::from_secs(15),
             start_gate: None,
             restriction: None,
+            restriction_fresh_for: RESTRICTION_SNAPSHOT_FRESH_FOR,
             signals: platform::default_signals(),
         }
     }
@@ -146,6 +149,11 @@ fn describe(client: &ClientInfo, kind: Option<ReporterKind>) -> String {
     )
 }
 
+/// Yayımlanan kısıtlama anlık görüntüsü bu süreden eskiyse `GET_RESTRICTION`
+/// onu güncel gibi sunmaz; `UNAVAILABLE` (`stale_snapshot`) döner. Motor
+/// döngüsü saniyede bir yayımlar; takılırsa eski bir `RESTRICTED` gösterilmez.
+pub const RESTRICTION_SNAPSHOT_FRESH_FOR: Duration = Duration::from_secs(5);
+
 /// Bellekte bekleyen raporlayıcı olayları için üst sınır (taşma: en eskiler atılır).
 const MAX_QUEUED_EVENTS: usize = 64;
 
@@ -160,8 +168,22 @@ pub struct ScreenTimeRuntime {
     /// IPC iş parçacıklarından motor döngüsüne aktarılacak yaşam döngüsü olayları.
     queued_events: Mutex<Vec<LifecycleEvent>>,
     status: Mutex<Option<ScreenTimeStatus>>,
+    /// Motor döngüsünün her adımda yayımladığı kısıtlama durumu ve yayım anı.
+    restriction: Mutex<Option<(Instant, RestrictionStatus)>>,
+    restriction_fresh_for: Duration,
     last_tick: Mutex<Option<Instant>>,
     db_path: Mutex<Option<String>>,
+}
+
+impl RestrictionQuery for ScreenTimeRuntime {
+    /// Salt okunur: yayımlanmış son anlık görüntünün kopyası.
+    fn restriction_status(&self) -> Option<RestrictionStatus> {
+        let (at, status) = self.restriction.lock().ok()?.clone()?;
+        if at.elapsed() > self.restriction_fresh_for {
+            return Some(RestrictionStatus::unavailable("stale_snapshot"));
+        }
+        Some(status)
+    }
 }
 
 impl ScreenTimeService for ScreenTimeRuntime {
@@ -474,6 +496,8 @@ pub fn start(
         competing_reports: AtomicU64::new(0),
         queued_events: Mutex::new(Vec::new()),
         status: Mutex::new(None),
+        restriction: Mutex::new(None),
+        restriction_fresh_for: cfg.restriction_fresh_for,
         last_tick: Mutex::new(None),
         db_path: Mutex::new(None),
     });
@@ -676,6 +700,17 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
 
         if let Ok(mut s) = rt.status.lock() {
             *s = Some(engine.status(wall));
+        }
+        // Kısıtlama durumu aynı adımın zaman örneğiyle, `tick`'ten SONRA
+        // yayımlanır: süresi dolmuş bir kısıtlama `RESTRICTED` görünmez.
+        let restriction_status = match restriction.as_ref() {
+            Some(r) => r.ipc_status(wall, input.mono_ms),
+            None => {
+                RestrictionStatus::inactive(RestrictionState::Disabled, Some("not_enabled"), wall)
+            }
+        };
+        if let Ok(mut s) = rt.restriction.lock() {
+            *s = Some((now, restriction_status));
         }
         if let Ok(mut t) = rt.last_tick.lock() {
             *t = Some(now);

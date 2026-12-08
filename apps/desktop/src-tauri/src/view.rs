@@ -183,6 +183,7 @@ mod tests {
             received_at_ms: at,
             round_trip_ms: 3,
             screen_time: None,
+            restriction: None,
         })
     }
 

@@ -9,6 +9,10 @@
 //! agent durumunu stdio üzerinden JSON satırlarıyla aktarır; agent'a salt
 //! okunur `GET_STATUS` / `HEALTH_CHECK` / `GET_SCREEN_TIME` gönderir.
 //!
+//! P1.E.5B (ADR-0016 §17): köprü ayrıca salt okunur `GET_RESTRICTION` gönderir
+//! ([`Client::restriction_cycle`]). Helper kısıtlama uygulamaz, kaldırmaz, süre
+//! üretmez ve ekran oluşturmaz; yalnız agent'ın yanıtını aktarır.
+//!
 //! P1.C (ADR-0014): helper her döngüde kendi oturumundaki "son girdiden bu
 //! yana geçen süre"yi [`activity::idle_ms`] ile ölçüp `REPORT_ACTIVITY` olarak
 //! bildirir. Başka hiçbir kullanıcı verisi okunmaz.
@@ -36,7 +40,7 @@ use ipc_protocol::bridge::{
 use ipc_protocol::frame::{read_frame, write_frame, FrameError};
 use ipc_protocol::{
     decode_response, now_ms, ActivityReport, CommandType, ErrorCode, Payload, ReporterKind,
-    Request, Response, MAX_MESSAGE_BYTES,
+    Request, Response, RestrictionState, RestrictionStatus, MAX_MESSAGE_BYTES,
 };
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -296,6 +300,10 @@ pub struct Client {
     screen_time_supported: bool,
     report_gate: RetryGate,
     status_gate: RetryGate,
+    /// `GET_RESTRICTION` için ayrı bayrak: yalnız `UNKNOWN_COMMAND` kapatır ve
+    /// yalnız bu bağlantı için. Kullanım süresi desteğinden bağımsızdır.
+    restriction_supported: bool,
+    restriction_gate: RetryGate,
     retry_min: Duration,
     retry_max: Duration,
     reporter_kind: ReporterKind,
@@ -312,6 +320,8 @@ impl Client {
             screen_time_supported: true,
             report_gate: RetryGate::default(),
             status_gate: RetryGate::default(),
+            restriction_supported: true,
+            restriction_gate: RetryGate::default(),
             retry_min: cfg.screen_time_retry_min,
             retry_max: cfg.screen_time_retry_max,
             reporter_kind: cfg.reporter_kind,
@@ -329,6 +339,8 @@ impl Client {
             screen_time_supported: true,
             report_gate: RetryGate::default(),
             status_gate: RetryGate::default(),
+            restriction_supported: true,
+            restriction_gate: RetryGate::default(),
             retry_min: cfg.screen_time_retry_min,
             retry_max: cfg.screen_time_retry_max,
             reporter_kind: cfg.reporter_kind,
@@ -356,6 +368,50 @@ impl Client {
 
     pub fn screen_time_supported(&self) -> bool {
         self.screen_time_supported
+    }
+
+    pub fn restriction_supported(&self) -> bool {
+        self.restriction_supported
+    }
+
+    /// Agent'ın kısıtlama durumunu **okur** (P1.E.5B). Her zaman bir durum
+    /// döner; yalnız bağlantı/çerçeve düzeyindeki hatalar `Err` olur.
+    ///
+    /// - Agent'ın tutarlı yanıtı aynen aktarılır (`DISABLED`, `FREE`,
+    ///   `RESTRICTED`, agent hazır değilse `UNAVAILABLE`). Helper kalan süreyi
+    ///   kendisi üretmez veya ileri saymaz; önceki yanıtı da saklamaz.
+    /// - `UNKNOWN_COMMAND` (eski agent): `UNSUPPORTED`; bu bağlantıda bir daha
+    ///   sorulmaz. Yeni bağlantı yeniden sorar.
+    /// - `UNAVAILABLE` hata kodu, beklenmeyen hata, beklenmeyen/çözülemeyen
+    ///   yük veya tutarsız yanıt: `UNAVAILABLE` (`detail`: neden). Bağlantı
+    ///   korunur; yeniden sorgu artan beklemeyle sınırlanır. Bu durumlar
+    ///   hiçbir zaman `FREE` veya `UNSUPPORTED` olarak gösterilmez.
+    pub fn restriction_cycle(&mut self) -> Result<RestrictionStatus, ClientError> {
+        let local = |state, detail| RestrictionStatus::inactive(state, detail, now_ms());
+        if !self.restriction_supported {
+            return Ok(local(RestrictionState::Unsupported, None));
+        }
+        let now = Instant::now();
+        if !self.restriction_gate.open(now) {
+            return Ok(local(RestrictionState::Unavailable, Some("retry_pending")));
+        }
+        self.counter += 1;
+        let id = format!("{}-{}", self.id_prefix, self.counter);
+        let body = self.exchange(&Request::new(id.clone(), CommandType::GetRestriction))?;
+        let problem = match read_restriction(&id, &body)? {
+            RestrictionReply::Status(status) => {
+                self.restriction_gate.reset();
+                return Ok(status);
+            }
+            RestrictionReply::Unsupported => {
+                self.restriction_supported = false;
+                return Ok(local(RestrictionState::Unsupported, None));
+            }
+            RestrictionReply::Problem(code) => code,
+        };
+        self.restriction_gate
+            .defer(now, self.retry_min, self.retry_max);
+        Ok(local(RestrictionState::Unavailable, Some(problem)))
     }
 
     /// Bu oturumun etkinliğini bildirir ve yanıtı sınıflandırır.
@@ -431,7 +487,20 @@ impl Client {
 
     fn send(&mut self, req: Request) -> Result<Response, ClientError> {
         let id = req.message_id.clone();
-        let body = serde_json::to_vec(&req).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let resp_body = self.exchange(&req)?;
+        let resp = decode_response(&resp_body).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        if resp.error_code == Some(ErrorCode::Unauthorized) {
+            return Err(ClientError::Unauthorized);
+        }
+        if resp.message_id.as_deref() != Some(id.as_str()) {
+            return Err(ClientError::Protocol("response message_id mismatch".into()));
+        }
+        Ok(resp)
+    }
+
+    /// Bir istek çerçevesi yazar ve yanıt çerçevesinin gövdesini okur.
+    fn exchange(&mut self, req: &Request) -> Result<Vec<u8>, ClientError> {
+        let body = serde_json::to_vec(req).map_err(|e| ClientError::Protocol(e.to_string()))?;
         if let Err(write_err) = write_frame(&mut self.stream, &body) {
             // Agent yetkisiz istemciye UNAUTHORIZED yazıp bağlantıyı kapatmış
             // olabilir; yazma hatasından önce tamponda bekleyen yanıtı oku.
@@ -444,16 +513,50 @@ impl Client {
             }
             return Err(map_frame_error(write_err));
         }
-        let resp_body = read_frame(&mut self.stream, MAX_MESSAGE_BYTES).map_err(map_frame_error)?;
-        let resp = decode_response(&resp_body).map_err(|e| ClientError::Protocol(e.to_string()))?;
-        if resp.error_code == Some(ErrorCode::Unauthorized) {
-            return Err(ClientError::Unauthorized);
-        }
-        if resp.message_id.as_deref() != Some(id.as_str()) {
-            return Err(ClientError::Protocol("response message_id mismatch".into()));
-        }
-        Ok(resp)
+        read_frame(&mut self.stream, MAX_MESSAGE_BYTES).map_err(map_frame_error)
     }
+}
+
+/// `GET_RESTRICTION` yanıtının anlamı.
+enum RestrictionReply {
+    Status(RestrictionStatus),
+    /// `UNKNOWN_COMMAND`: eski agent.
+    Unsupported,
+    /// Yanıt bu isteğe ait ama kullanılamıyor (neden kodu).
+    Problem(&'static str),
+}
+
+/// Yanıt gövdesini iki aşamada okur: önce zarf (bu isteğe mi ait?), sonra yük.
+/// Zarf bu isteğe ait değilse akışın eşlemesi güvenilmezdir: protokol hatası
+/// (bağlantı yenilenir). Zarf doğru ama yük bozuk/bilinmeyen/tutarsızsa
+/// bağlantı korunur ve neden kodu döner.
+fn read_restriction(id: &str, body: &[u8]) -> Result<RestrictionReply, ClientError> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| ClientError::Protocol(format!("GET_RESTRICTION: {e}")))?;
+    let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
+    let error = field("error_code");
+    if error == Some("UNAUTHORIZED") {
+        return Err(ClientError::Unauthorized);
+    }
+    if field("message_id") != Some(id) {
+        return Err(ClientError::Protocol(
+            "response message_id mismatch for GET_RESTRICTION".into(),
+        ));
+    }
+    Ok(match (error, value.get("payload")) {
+        (Some("UNKNOWN_COMMAND"), _) => RestrictionReply::Unsupported,
+        (Some("UNAVAILABLE"), _) => RestrictionReply::Problem("agent_unavailable"),
+        (Some(_), _) => RestrictionReply::Problem("unexpected_error"),
+        (None, None) => RestrictionReply::Problem("missing_payload"),
+        (None, Some(payload)) => match serde_json::from_value::<Payload>(payload.clone()) {
+            Ok(Payload::Restriction(status)) => match status.validate() {
+                Ok(()) => RestrictionReply::Status(status),
+                Err(code) => RestrictionReply::Problem(code),
+            },
+            Ok(_) => RestrictionReply::Problem("unexpected_payload"),
+            Err(_) => RestrictionReply::Problem("invalid_response"),
+        },
+    })
 }
 
 fn map_frame_error(e: FrameError) -> ClientError {
@@ -661,14 +764,17 @@ fn wait_bridge(d: Duration, requests: &Receiver<BridgeRequest>, shutdown: &Atomi
     }
 }
 
-/// `REPORT_ACTIVITY` + `GET_STATUS` + `HEALTH_CHECK` + `GET_SCREEN_TIME` →
-/// tek anlık görüntü. Kullanım süresi alınamazsa (eski agent, motor yok)
-/// `screen_time: None` olur; masaüstü bunu ölçüm yok olarak gösterir.
+/// `REPORT_ACTIVITY` + `GET_SCREEN_TIME` + `GET_STATUS` + `HEALTH_CHECK` +
+/// `GET_RESTRICTION` → tek anlık görüntü. Kullanım süresi alınamazsa (eski
+/// agent, motor yok) `screen_time: None` olur; masaüstü bunu ölçüm yok olarak
+/// gösterir. Kısıtlama durumu her döngüde agent'tan yeniden okunur; önceki
+/// döngünün `RESTRICTED` yanıtı yeniden kullanılmaz.
 pub fn poll_snapshot(client: &mut Client) -> Result<AgentSnapshot, ClientError> {
     let started = Instant::now();
     let screen_time = client.screen_time_cycle()?;
     let status = client.request(CommandType::GetStatus)?;
     let health = client.request(CommandType::HealthCheck)?;
+    let restriction = client.restriction_cycle()?;
     match (status.payload, health.payload) {
         (
             Some(Payload::Status {
@@ -688,6 +794,7 @@ pub fn poll_snapshot(client: &mut Client) -> Result<AgentSnapshot, ClientError> 
             received_at_ms: now_ms(),
             round_trip_ms: started.elapsed().as_millis() as u64,
             screen_time,
+            restriction: Some(restriction),
         }),
         _ => Err(ClientError::Protocol("unexpected payload".into())),
     }
@@ -738,6 +845,9 @@ pub fn run_bridge(
         }
     };
 
+    // Kısıtlama durumu yalnız değiştiğinde kaydedilir (yalnız durum ve kod).
+    let mut last_restriction: Option<(RestrictionState, Option<String>)> = None;
+
     'outer: while !shutdown.load(Ordering::SeqCst) {
         let failure = match Client::connect(cfg) {
             Err(e) => e,
@@ -746,6 +856,25 @@ pub fn run_bridge(
                 loop {
                     match poll_snapshot(&mut client) {
                         Ok(snap) => {
+                            let seen = snap
+                                .restriction
+                                .as_ref()
+                                .map(|r| (r.state, r.detail.clone()));
+                            if seen != last_restriction {
+                                if let Some((state, detail)) = &seen {
+                                    log_event(
+                                        "bridge_restriction",
+                                        &[
+                                            ("state", state.as_str().into()),
+                                            (
+                                                "detail",
+                                                detail.clone().unwrap_or_else(|| "-".into()),
+                                            ),
+                                        ],
+                                    );
+                                }
+                                last_restriction = seen;
+                            }
                             if !connected {
                                 connected = true;
                                 attempt = 0;

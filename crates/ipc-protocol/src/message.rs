@@ -14,6 +14,8 @@ pub const MAX_MESSAGE_ID_LEN: usize = 64;
 /// - P1.A: `PING`, `GET_STATUS`, `HEALTH_CHECK` (salt okunur).
 /// - P1.C: `REPORT_ACTIVITY` (helper → agent: yalnız son girdiden bu yana
 ///   geçen süre; içerik yok) ve `GET_SCREEN_TIME` (salt okunur).
+/// - P1.E.5B: `GET_RESTRICTION` (salt okunur; agent'ın iç kısıtlama durumu).
+///   Kısıtlama uygulayan veya kaldıran komut **yoktur**.
 ///
 /// Kilit, süreç sonlandırma veya kural değiştirme komutu **yoktur**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,15 +26,17 @@ pub enum CommandType {
     HealthCheck,
     ReportActivity,
     GetScreenTime,
+    GetRestriction,
 }
 
 impl CommandType {
-    pub const ALL: [CommandType; 5] = [
+    pub const ALL: [CommandType; 6] = [
         CommandType::Ping,
         CommandType::GetStatus,
         CommandType::HealthCheck,
         CommandType::ReportActivity,
         CommandType::GetScreenTime,
+        CommandType::GetRestriction,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -42,6 +46,7 @@ impl CommandType {
             CommandType::HealthCheck => "HEALTH_CHECK",
             CommandType::ReportActivity => "REPORT_ACTIVITY",
             CommandType::GetScreenTime => "GET_SCREEN_TIME",
+            CommandType::GetRestriction => "GET_RESTRICTION",
         }
     }
 
@@ -204,6 +209,152 @@ pub enum Payload {
         applied: bool,
     },
     ScreenTime(Box<ScreenTimeStatus>),
+    /// `GET_RESTRICTION` yanıtı (P1.E.5B): agent'ın yetkili kısıtlama durumu.
+    Restriction(RestrictionStatus),
+}
+
+/// `GET_RESTRICTION` anlık görüntüsünün sürümü. Alan eklemek sürümü
+/// değiştirmez; anlamı değişen alan değiştirir.
+pub const RESTRICTION_SNAPSHOT_VERSION: u16 = 1;
+/// Tanılama kodlarının (neden, ayrıntı) en büyük uzunluğu.
+pub const MAX_RESTRICTION_CODE_LEN: usize = 48;
+/// Bir kısıtlamanın kalan süresi için mutlak üst sınır (30 dk; ADR-0016).
+/// Bunu aşan yanıt geçersiz sayılır: helper daha uzun bir kısıtlama göstermez.
+pub const MAX_RESTRICTION_REMAINING_MS: u64 = 1_800_000;
+
+/// Kısıtlama durumu (P1.E.5B, ADR-0016 §17). Beş değer **farklı** anlamlar taşır.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RestrictionState {
+    /// Kısıtlama özelliği bu agent'ta etkin değil (`detail`: neden).
+    Disabled,
+    /// Özellik etkin, kısıtlama yok.
+    Free,
+    /// Özellik etkin, kısıtlama var (`active` dolu).
+    Restricted,
+    /// Geçici: agent durumu henüz yayımlamadı, anlık görüntü bayat veya yanıt
+    /// kullanılamadı. "Kısıtlama yok" anlamına **gelmez**.
+    Unavailable,
+    /// Agent bu komutu tanımıyor (eski sürüm). Yalnız helper üretir; agent
+    /// yanıtında bulunmaz.
+    Unsupported,
+}
+
+impl RestrictionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestrictionState::Disabled => "DISABLED",
+            RestrictionState::Free => "FREE",
+            RestrictionState::Restricted => "RESTRICTED",
+            RestrictionState::Unavailable => "UNAVAILABLE",
+            RestrictionState::Unsupported => "UNSUPPORTED",
+        }
+    }
+}
+
+/// Süren kısıtlamanın bilgisi. Değerler agent'ın tek bir zaman örneğinden gelir.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveRestriction {
+    /// Kısıtlamanın nedeni (ör. `dev_file`).
+    pub reason: String,
+    /// Yalnız hata ayıklama: DEV denetim isteğinin numarası. Ebeveyn, çocuk
+    /// veya cihaz kimliği değildir.
+    pub request_id: u64,
+    /// `computed_at_ms` anında kalan süre. Helper bunu ileri saymaz.
+    pub remaining_ms: u64,
+    /// Kısıtlamanın en geç kalkacağı an (Unix ms; duvar saati üst sınırı).
+    pub hard_deadline_ms: u64,
+}
+
+/// `GET_RESTRICTION` yanıtı. DEV dosyasının içeriği, dosya yolu, veritabanı
+/// yolu, belirteç veya güvenlik tanımlayıcısı **taşımaz**.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestrictionStatus {
+    pub snapshot_version: u16,
+    pub state: RestrictionState,
+    /// `DISABLED` / `UNAVAILABLE` nedeni veya ek tanılama kodu (ör.
+    /// `not_enabled`, `migration_not_enabled`, `engine_not_ready`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Yalnız `RESTRICTED` durumunda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<ActiveRestriction>,
+    /// Bu agent çalışma dönemindeki **önceki** serbest bırakmanın nedeni.
+    /// Süren kısıtlamanın nedeni değildir (o `active.reason`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_release_reason: Option<String>,
+    /// Agent çalışma döneminin kısa etiketi (8 onaltılık hane). Yalnız agent'ın
+    /// yeniden başladığını ayırt etmek içindir; kimlik doğrulamada kullanılmaz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_epoch: Option<String>,
+    /// Durumun hesaplandığı an (Unix ms). Agent yanıtında agent'ın saati;
+    /// helper'ın ürettiği `UNSUPPORTED` / `UNAVAILABLE` için helper'ın saati.
+    pub computed_at_ms: u64,
+}
+
+/// Küçük harf, rakam ve alt çizgiden oluşan sınırlı tanılama kodu.
+pub fn is_restriction_code(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_RESTRICTION_CODE_LEN
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+impl RestrictionStatus {
+    /// Etkin kısıtlama taşımayan durum (`DISABLED`, `FREE`, `UNAVAILABLE`,
+    /// `UNSUPPORTED`).
+    pub fn inactive(state: RestrictionState, detail: Option<&str>, computed_at_ms: u64) -> Self {
+        RestrictionStatus {
+            snapshot_version: RESTRICTION_SNAPSHOT_VERSION,
+            state,
+            detail: detail.map(str::to_owned),
+            active: None,
+            last_release_reason: None,
+            agent_epoch: None,
+            computed_at_ms,
+        }
+    }
+
+    pub fn unavailable(detail: &str) -> Self {
+        Self::inactive(RestrictionState::Unavailable, Some(detail), now_ms())
+    }
+
+    /// Agent'tan gelen yanıtın kendi içinde tutarlı olduğunu denetler. Hata:
+    /// makine tarafından okunur kod. Helper tutarsız yanıtı göstermez.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.snapshot_version != RESTRICTION_SNAPSHOT_VERSION {
+            return Err("unsupported_snapshot_version");
+        }
+        if self.state == RestrictionState::Unsupported {
+            return Err("unexpected_state");
+        }
+        if self.active.is_some() != (self.state == RestrictionState::Restricted) {
+            return Err("inconsistent_active");
+        }
+        let codes = [
+            self.detail.as_deref(),
+            self.last_release_reason.as_deref(),
+            self.active.as_ref().map(|a| a.reason.as_str()),
+        ];
+        if codes.into_iter().flatten().any(|c| !is_restriction_code(c)) {
+            return Err("invalid_code");
+        }
+        if self
+            .agent_epoch
+            .as_deref()
+            .is_some_and(|e| e.len() != 8 || !e.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("invalid_epoch");
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.remaining_ms == 0 || a.remaining_ms > MAX_RESTRICTION_REMAINING_MS)
+        {
+            return Err("remaining_out_of_range");
+        }
+        Ok(())
+    }
 }
 
 /// Kullanım durumu (P1.C, ADR-0014). Yalnız `ACTIVE` kullanım süresine eklenir.
@@ -613,6 +764,137 @@ mod tests {
         for (i, b) in bad.iter().enumerate() {
             let e = decode_request(&body(b.clone())).unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidMessage, "case {i}");
+        }
+    }
+
+    fn restricted() -> RestrictionStatus {
+        RestrictionStatus {
+            snapshot_version: RESTRICTION_SNAPSHOT_VERSION,
+            state: RestrictionState::Restricted,
+            detail: None,
+            active: Some(ActiveRestriction {
+                reason: "dev_file".into(),
+                request_id: 42,
+                remaining_ms: 15_000,
+                hard_deadline_ms: 1_793_600_075_000,
+            }),
+            last_release_reason: Some("expired".into()),
+            agent_epoch: Some("0a1b2c3d".into()),
+            computed_at_ms: 1_793_600_000_000,
+        }
+    }
+
+    #[test]
+    fn get_restriction_is_read_only_and_takes_no_arguments() {
+        let ok = Request::new("g-1", CommandType::GetRestriction);
+        let json = serde_json::to_string(&ok).unwrap();
+        assert!(json.contains("\"command\":\"GET_RESTRICTION\""));
+        assert_eq!(decode_request(json.as_bytes()).unwrap(), ok);
+        // Durum değiştirmeye çalışan her ek alan veya benzer adlı komut reddedilir.
+        for extra in [
+            serde_json::json!({"action": "apply"}),
+            serde_json::json!({"duration_secs": 600}),
+            serde_json::json!({"request_id": 1}),
+            serde_json::json!({"activity": {"idle_ms": 1}}),
+        ] {
+            let mut v = serde_json::json!({
+                "protocol_version": 1, "message_id": "a", "command": "GET_RESTRICTION", "timestamp_ms": 1
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(
+                decode_request(&body(v)).unwrap_err().code,
+                ErrorCode::InvalidMessage
+            );
+        }
+        for cmd in [
+            "SET_RESTRICTION",
+            "APPLY_KINDORA_RESTRICTION",
+            "RELEASE_KINDORA_RESTRICTION",
+            "LOCK_WINDOWS_SESSION",
+        ] {
+            let b = body(serde_json::json!({
+                "protocol_version": 1, "message_id": "a", "command": cmd, "timestamp_ms": 1
+            }));
+            assert_eq!(
+                decode_request(&b).unwrap_err().code,
+                ErrorCode::UnknownCommand
+            );
+        }
+    }
+
+    #[test]
+    fn restriction_status_round_trips_and_validates() {
+        let r = restricted();
+        assert_eq!(r.validate(), Ok(()));
+        let resp = Response::ok("m", Payload::Restriction(r.clone()));
+        let json = String::from_utf8(resp.to_bytes()).unwrap();
+        assert!(json.contains("\"kind\":\"RESTRICTION\""), "{json}");
+        assert!(json.contains("\"state\":\"RESTRICTED\""), "{json}");
+        assert_eq!(decode_response(json.as_bytes()).unwrap(), resp);
+
+        for (state, detail) in [
+            (RestrictionState::Disabled, Some("not_enabled")),
+            (RestrictionState::Free, None),
+            (RestrictionState::Unavailable, Some("engine_not_ready")),
+        ] {
+            let s = RestrictionStatus::inactive(state, detail, 5);
+            assert_eq!(s.validate(), Ok(()), "{state:?}");
+            let json = serde_json::to_string(&s).unwrap();
+            assert!(!json.contains("active"), "{json}");
+            assert!(!json.contains("request_id"), "{json}");
+        }
+        // Beş durumun tel üzerindeki adları birbirinden farklıdır.
+        let names: std::collections::HashSet<_> = [
+            RestrictionState::Disabled,
+            RestrictionState::Free,
+            RestrictionState::Restricted,
+            RestrictionState::Unavailable,
+            RestrictionState::Unsupported,
+        ]
+        .into_iter()
+        .map(|s| serde_json::to_string(&s).unwrap())
+        .collect();
+        assert_eq!(names.len(), 5);
+    }
+
+    #[test]
+    fn inconsistent_restriction_status_is_rejected() {
+        let mut cases: Vec<(&str, RestrictionStatus)> = vec![];
+        let mut s = restricted();
+        s.snapshot_version = 2;
+        cases.push(("unsupported_snapshot_version", s));
+        let mut s = restricted();
+        s.active = None;
+        cases.push(("inconsistent_active", s));
+        let mut s = restricted();
+        s.state = RestrictionState::Free;
+        cases.push(("inconsistent_active", s));
+        cases.push((
+            "unexpected_state",
+            RestrictionStatus::inactive(RestrictionState::Unsupported, None, 1),
+        ));
+        let mut s = restricted();
+        s.active.as_mut().unwrap().remaining_ms = MAX_RESTRICTION_REMAINING_MS + 1;
+        cases.push(("remaining_out_of_range", s));
+        let mut s = restricted();
+        s.active.as_mut().unwrap().remaining_ms = 0;
+        cases.push(("remaining_out_of_range", s));
+        let mut s = restricted();
+        s.active.as_mut().unwrap().reason = "C:\\Program Files\\x".into();
+        cases.push(("invalid_code", s));
+        let mut s = restricted();
+        s.last_release_reason = Some("x".repeat(MAX_RESTRICTION_CODE_LEN + 1));
+        cases.push(("invalid_code", s));
+        let mut s = restricted();
+        s.detail = Some("S-1-5-32-544".into());
+        cases.push(("invalid_code", s));
+        let mut s = restricted();
+        s.agent_epoch = Some("0123456789abcdef".into());
+        cases.push(("invalid_epoch", s));
+        for (want, s) in cases {
+            assert_eq!(s.validate(), Err(want), "{s:?}");
         }
     }
 

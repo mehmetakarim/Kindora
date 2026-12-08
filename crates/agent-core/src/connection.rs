@@ -211,6 +211,45 @@ mod tests {
         assert_eq!(h.state.connected_clients(), 0);
     }
 
+    /// P1.E.5B: `GET_RESTRICTION` salt okunur olsa da yetkilendirme aynıdır.
+    /// Yetkisiz eş, isteği gönderse bile durum bilgisini alamaz.
+    #[test]
+    fn unauthorized_peer_cannot_read_the_restriction_state() {
+        let mut h = start(peer(8), uid_policy(7));
+        // İstek, sunucunun ret yanıtından önce yazılsa da işlenmez.
+        let _ = write_frame(
+            &mut h.client,
+            &json(&Request::new("r-1", CommandType::GetRestriction)),
+        );
+        let r = decode_response(&read_frame(&mut h.client, 1 << 20).unwrap()).unwrap();
+        assert_eq!(r.error_code, Some(ErrorCode::Unauthorized));
+        assert_eq!(r.payload, None);
+        assert_eq!(r.message_id, None);
+        let rep = h.server.join().unwrap();
+        assert_eq!(
+            rep.outcome,
+            ConnectionOutcome::Unauthorized(DenyReason::UidMismatch)
+        );
+        assert_eq!(rep.requests, 0, "yetkisiz bağlantıda istek işlenmez");
+        assert!(matches!(
+            read_frame(&mut h.client, 1 << 20),
+            Err(FrameError::Closed)
+        ));
+
+        // Yetkili eş aynı isteğe geçerli (burada: henüz hazır değil) yanıt alır.
+        let mut h = start(peer(7), uid_policy(7));
+        let r = send(
+            &mut h.client,
+            &json(&Request::new("r-2", CommandType::GetRestriction)),
+        );
+        assert_eq!(r.status, ResponseStatus::Ok);
+        assert!(matches!(
+            r.payload,
+            Some(ipc_protocol::Payload::Restriction(ref s))
+                if s.state == ipc_protocol::RestrictionState::Unavailable
+        ));
+    }
+
     #[test]
     fn identity_claim_in_message_is_rejected_not_trusted() {
         // Yetkilendirme yalnız `PeerIdentity`'ye dayanır; gövdeye kimlik iddiası

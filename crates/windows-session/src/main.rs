@@ -24,8 +24,9 @@ Kullanım:
       Masaüstü uygulamasının alt süreci: stdin'den JSON istek satırları
       (yalnız op=refresh) okur, stdout'a agent durumunu JSON satırları olarak yazar; stdin
       kapanınca çıkar. Elle kullanım için değildir.
-  kindora-helper ping|status|health|screen-time [--socket PATH]
-      Tek istek gönderir, yanıtı JSON olarak yazar.
+  kindora-helper ping|status|health|screen-time|restriction [--socket PATH]
+      Tek istek gönderir, yanıtı JSON olarak yazar. `restriction` agent'ın
+      kısıtlama durumunu yalnız OKUR (GET_RESTRICTION); değiştiremez.
   kindora-helper report-activity [--socket PATH]
       Bu oturumun son girdiden bu yana geçen süresini bir kez bildirir.
   kindora-helper idle
@@ -232,6 +233,7 @@ fn main() -> ExitCode {
         "status" => one_shot(&cfg, CommandType::GetStatus),
         "health" => one_shot(&cfg, CommandType::HealthCheck),
         "screen-time" => one_shot(&cfg, CommandType::GetScreenTime),
+        "restriction" => one_shot(&cfg, CommandType::GetRestriction),
         "report-activity" => {
             let idle = windows_session::activity::idle_ms();
             match Client::connect(&cfg).and_then(|mut c| c.report_activity(idle)) {

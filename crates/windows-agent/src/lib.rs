@@ -9,6 +9,9 @@
 //! (yalnız iç durum; ekran ve engelleme yok) güvenli DEV denetim dosyasından
 //! yönetir. Varsayılan kapalıdır.
 //!
+//! P1.E.5B: bu iç durum salt okunur `GET_RESTRICTION` ile sorgulanabilir.
+//! Kısıtlama uygulayan veya kaldıran IPC komutu yoktur.
+//!
 //! Servis hesabı ADR-0006 kapsamında açıktır; kod LocalSystem varsaymaz.
 
 pub mod log;
@@ -154,7 +157,8 @@ pub fn run_agent(mode: RunMode, cfg: AgentConfig, shutdown: Arc<AtomicBool>) -> 
     let mut screen_time_thread = None;
     if let Some(st_cfg) = cfg.screen_time.clone() {
         let (rt, handle) = screen_time::start(st_cfg, shutdown.clone());
-        state = state.with_screen_time(rt);
+        // Aynı çalışma zamanı kısıtlama durumunu da (salt okunur) yayımlar.
+        state = state.with_screen_time(rt.clone()).with_restriction(rt);
         screen_time_thread = Some(handle);
     }
     let ctx = Ctx {

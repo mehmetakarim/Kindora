@@ -3,6 +3,7 @@
 use crate::{AgentState, ClientInfo, ConnectionLimits, AGENT_VERSION};
 use ipc_protocol::{
     decode_request, CommandType, ErrorCode, HealthCheckResult, Payload, Request, Response,
+    RestrictionStatus,
 };
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,15 @@ impl SessionHandler {
                 Some(status) => Payload::ScreenTime(Box::new(status)),
                 None => return self.fail(Some(req.message_id), ErrorCode::Unavailable),
             },
+            // Salt okunur. "Hazır değil" bir hata kodu değil, `UNAVAILABLE`
+            // durumlu geçerli yanıttır: bağlantının hata bütçesini tüketmez
+            // (BUG-012'deki başlangıç yarışı bu komutta oluşmaz).
+            CommandType::GetRestriction => Payload::Restriction(
+                state
+                    .restriction()
+                    .and_then(|r| r.restriction_status())
+                    .unwrap_or_else(|| RestrictionStatus::unavailable("engine_not_ready")),
+            ),
         };
         (
             Response::ok(&req.message_id, payload),
@@ -154,8 +164,11 @@ fn health(state: &AgentState) -> Payload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ScreenTimeService;
-    use ipc_protocol::{ActivityReport, ResponseStatus, RunMode, ScreenTimeStatus};
+    use crate::{RestrictionQuery, ScreenTimeService};
+    use ipc_protocol::{
+        ActiveRestriction, ActivityReport, ResponseStatus, RestrictionState, RunMode,
+        ScreenTimeStatus,
+    };
     use std::sync::{Arc, Mutex};
 
     #[derive(Debug, Default)]
@@ -177,6 +190,81 @@ mod tests {
                 ok: false,
                 detail: Some("fake".into()),
             }]
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct FakeRestriction {
+        status: Mutex<Option<RestrictionStatus>>,
+        reads: Mutex<u32>,
+    }
+
+    impl RestrictionQuery for FakeRestriction {
+        fn restriction_status(&self) -> Option<RestrictionStatus> {
+            *self.reads.lock().unwrap() += 1;
+            self.status.lock().unwrap().clone()
+        }
+    }
+
+    fn restriction_of(r: &Response) -> RestrictionStatus {
+        match &r.payload {
+            Some(Payload::Restriction(s)) => s.clone(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn get_restriction_is_read_only_and_never_an_error() {
+        // Kısıtlama kaynağı hiç yok / henüz yayımlamadı: UNAVAILABLE durumu,
+        // hata kodu değil; hata bütçesi tüketilmez.
+        let (s, mut h) = setup();
+        for i in 0..20 {
+            let (r, d) = h.handle(&s, &req(&format!("r-{i}"), "GET_RESTRICTION"));
+            assert_eq!(r.status, ResponseStatus::Ok);
+            assert_eq!(d, Disposition::Continue);
+            let st = restriction_of(&r);
+            assert_eq!(st.state, RestrictionState::Unavailable);
+            assert_eq!(st.detail.as_deref(), Some("engine_not_ready"));
+            assert_eq!(st.validate(), Ok(()));
+        }
+        assert_eq!(h.errors(), 0);
+
+        let fake = Arc::new(FakeRestriction::default());
+        let s = AgentState::new(RunMode::Service).with_restriction(fake.clone());
+        let mut h = SessionHandler::new(ConnectionLimits::default());
+        let (r, _) = h.handle(&s, &req("a", "GET_RESTRICTION"));
+        assert_eq!(restriction_of(&r).state, RestrictionState::Unavailable);
+
+        let active = RestrictionStatus {
+            state: RestrictionState::Restricted,
+            active: Some(ActiveRestriction {
+                reason: "dev_file".into(),
+                request_id: 42,
+                remaining_ms: 9_000,
+                hard_deadline_ms: 99,
+            }),
+            ..RestrictionStatus::inactive(RestrictionState::Free, None, 7)
+        };
+        *fake.status.lock().unwrap() = Some(active.clone());
+        let (r, _) = h.handle(&s, &req("b", "GET_RESTRICTION"));
+        assert_eq!(restriction_of(&r), active);
+        // Sorgu yalnız okur: kaynağa tek çağrı türü vardır ve durum değişmez.
+        assert_eq!(*fake.reads.lock().unwrap(), 2);
+        assert_eq!(*fake.status.lock().unwrap(), Some(active));
+        assert_eq!(h.errors(), 0);
+
+        // Yanıt hassas alan taşımaz.
+        let json = String::from_utf8(r.to_bytes()).unwrap();
+        for forbidden in [
+            "path",
+            "sid",
+            "token",
+            "S-1-",
+            ".json",
+            ".db",
+            "duration_secs",
+        ] {
+            assert!(!json.contains(forbidden), "{forbidden}: {json}");
         }
     }
 

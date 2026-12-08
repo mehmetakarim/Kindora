@@ -17,9 +17,10 @@
 //! - Kalıcı depo, şema v2, çalışma dönemi kimliği veya işaret kaydı yoksa
 //!   özellik kapalı kalır (fail-open); kullanım süresi ölçümü etkilenmez.
 
+use ipc_protocol::{ActiveRestriction, RestrictionState, RestrictionStatus};
 use restriction::{
     ClockEpoch, ExternalRelease, RestrictionEvent, RestrictionPolicy, RestrictionSnapshot,
-    RestrictionTransition, TimeSample,
+    RestrictionTransition, SnapshotState, TimeSample,
 };
 use restriction_control::{ControlRequest, FileError};
 use restriction_store::{
@@ -415,12 +416,53 @@ impl RestrictionRuntime {
         }
     }
 
-    /// İç durumun anlık görünümü (testler ve tanılama; IPC'ye açılmaz).
+    /// İç durumun ham görünümü (testler). IPC'ye [`Self::ipc_status`] açılır.
     pub fn snapshot(&self, wall_ms: u64, mono_ms: u64) -> Option<RestrictionSnapshot> {
         match &self.state {
             State::Active(m) => Some(m.machine().snapshot(&self.sample(wall_ms, mono_ms, false))),
             State::Disabled(_) => None,
         }
+    }
+
+    /// `GET_RESTRICTION` için durum (P1.E.5B). Tek bir zaman örneğinden
+    /// hesaplanır; durum, kalan süre ve son tarih birbiriyle tutarlıdır.
+    /// Dosya yolu, veritabanı yolu, tam dönem kimliği veya SID içermez.
+    pub fn ipc_status(&self, wall_ms: u64, mono_ms: u64) -> RestrictionStatus {
+        // Dönem kimliğinin yalnız üst 32 biti: yeniden başlatmayı ayırt etmeye yeter.
+        let agent_epoch = self.epoch.map(|e| format!("{:08x}", (e.0 >> 32) as u32));
+        let mut status = match &self.state {
+            State::Disabled(reason) => RestrictionStatus::inactive(
+                RestrictionState::Disabled,
+                Some(reason.as_str()),
+                wall_ms,
+            ),
+            State::Active(m) => {
+                let snap = m.machine().snapshot(&self.sample(wall_ms, mono_ms, false));
+                let detail = (!m.ledger_readable()).then_some("ledger_unreadable");
+                let mut s = RestrictionStatus::inactive(RestrictionState::Free, detail, wall_ms);
+                if let SnapshotState::Restricted {
+                    reason,
+                    request_id,
+                    remaining_ms,
+                    hard_deadline_wall_ms,
+                    ..
+                } = snap.state
+                {
+                    s.state = RestrictionState::Restricted;
+                    s.active = Some(ActiveRestriction {
+                        reason: reason.as_str().into(),
+                        request_id,
+                        remaining_ms,
+                        hard_deadline_ms: hard_deadline_wall_ms,
+                    });
+                }
+                // Önceki kısıtlamanın bitiş nedeni; sürenin nedeni `active.reason`.
+                s.last_release_reason = snap.last_release.map(|r| r.as_str().to_owned());
+                s
+            }
+        };
+        status.agent_epoch = agent_epoch;
+        status
     }
 
     fn sample(&self, wall_ms: u64, mono_ms: u64, resumed: bool) -> TimeSample {

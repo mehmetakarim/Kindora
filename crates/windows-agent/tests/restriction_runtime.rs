@@ -867,3 +867,277 @@ fn agent_thread_applies_expires_and_keeps_measuring() {
     assert_eq!(count_events(&t.0, "AGENT_STOP"), 3);
     assert_eq!(t.backups().len(), 1);
 }
+
+// ------------------------------------------------ P1.E.5B: salt okunur durum
+
+use agent_core::RestrictionQuery;
+use ipc_protocol::{RestrictionState, RestrictionStatus};
+
+fn ipc(h: &Harness, secs: u64) -> RestrictionStatus {
+    let s = h.rt.ipc_status(WALL + secs * 1000, 1_000 + secs * 1000);
+    assert_eq!(s.validate(), Ok(()), "{s:?}");
+    assert_eq!(s.computed_at_ms, WALL + secs * 1000);
+    // Yanıt yol, SID, dosya adı veya tam dönem kimliği taşımaz.
+    let json = serde_json::to_string(&s).unwrap();
+    for forbidden in ["kindora", "install", "S-1-", ".json", ".db", "\\\\", "/"] {
+        assert!(!json.contains(forbidden), "{forbidden}: {json}");
+    }
+    s
+}
+
+#[test]
+fn ipc_status_reflects_the_internal_state_from_one_time_sample() {
+    assert_eq!(
+        ipc_protocol::MAX_RESTRICTION_REMAINING_MS,
+        u64::from(restriction::MAX_DURATION_SECS) * 1000
+    );
+    let t = TempDir::with_v1_usage("ipc-status");
+    let source = Scripted::new();
+    let mut h = Harness::start(
+        config(&source, 0xAABB_CCDD_0000_0001, true),
+        Some(&t.db()),
+        0,
+    );
+    // Etkin, kısıtlama yok: FREE; önceki serbest bırakma yok.
+    let s = ipc(&h, 0);
+    assert_eq!(s.state, RestrictionState::Free);
+    assert_eq!(s.active, None);
+    assert_eq!(s.last_release_reason, None);
+    assert_eq!(s.detail, None);
+    // Dönem kimliğinin yalnız üst 32 biti.
+    assert_eq!(s.agent_epoch.as_deref(), Some("aabbccdd"));
+
+    source.apply(42, 60);
+    h.run(0, 10);
+    let s = ipc(&h, 10);
+    assert_eq!(s.state, RestrictionState::Restricted);
+    let a = s.active.clone().unwrap();
+    assert_eq!(a.reason, "dev_file");
+    assert_eq!(a.request_id, 42);
+    assert_eq!(Some(a.remaining_ms), h.remaining_ms(10));
+    assert_eq!(a.remaining_ms, 50_000);
+    // Mutlak son tarih = uygulama anı + istenen süre (yoklama ilk adımda).
+    assert_eq!(a.hard_deadline_ms, WALL + 60_000);
+    assert_eq!(s.last_release_reason, None);
+    // Kalan süre agent'ın durumundan gelir ve yalnız azalır.
+    h.run(11, 30);
+    assert_eq!(ipc(&h, 30).active.unwrap().remaining_ms, 30_000);
+
+    // Süre doldu: FREE; neden "önceki" kısıtlamaya ait ayrı alanda.
+    h.run(31, 70);
+    let s = ipc(&h, 70);
+    assert_eq!(s.state, RestrictionState::Free);
+    assert_eq!(s.active, None);
+    assert_eq!(s.last_release_reason.as_deref(), Some("expired"));
+
+    // Yeni kısıtlama: etkin neden `dev_file`; `expired` öncekinin bitiş nedeni
+    // olarak ayrı kalır ve etkin kısıtlamanın nedeni gibi görünmez.
+    source.apply(43, 600);
+    h.run(71, 80);
+    let s = ipc(&h, 80);
+    assert_eq!(s.state, RestrictionState::Restricted);
+    assert_eq!(s.active.as_ref().unwrap().reason, "dev_file");
+    assert_eq!(s.active.as_ref().unwrap().request_id, 43);
+    assert_eq!(s.last_release_reason.as_deref(), Some("expired"));
+    drop(h);
+
+    // Agent yeniden başladı: yeni dönem etiketi, başlangıçta kısıtlama yok;
+    // önceki dönemin kısıtlaması RESTRICTED olarak görünmez.
+    let h = Harness::start(
+        config(&source, 0x1122_3344_0000_0002, true),
+        Some(&t.db()),
+        90,
+    );
+    let s = ipc(&h, 90);
+    assert_eq!(s.state, RestrictionState::Free);
+    assert_eq!(s.active, None);
+    assert_eq!(s.last_release_reason.as_deref(), Some("epoch_changed"));
+    assert_eq!(s.agent_epoch.as_deref(), Some("11223344"));
+}
+
+#[test]
+fn ipc_status_distinguishes_disabled_reasons() {
+    // v1 veritabanı, geçiş izni yok.
+    let t = TempDir::with_v1_usage("ipc-disabled");
+    let source = Scripted::new();
+    let h = Harness::start(config(&source, 7 << 32, false), Some(&t.db()), 0);
+    let s = ipc(&h, 0);
+    assert_eq!(s.state, RestrictionState::Disabled);
+    assert_eq!(s.detail.as_deref(), Some("migration_not_enabled"));
+    assert_eq!(s.active, None);
+    // Kalıcı depo yok.
+    let h = Harness::start(config(&source, 7 << 32, true), None, 0);
+    assert_eq!(ipc(&h, 0).detail.as_deref(), Some("no_persistent_store"));
+    // Dönem kimliği üretilemedi.
+    let mut cfg = config(&source, 1, true);
+    cfg.epoch = Arc::new(FailingEpoch(None));
+    let h = Harness::start(cfg, Some(&t.db()), 0);
+    let s = ipc(&h, 0);
+    assert_eq!(s.state, RestrictionState::Disabled);
+    assert_eq!(s.detail.as_deref(), Some("epoch_unavailable"));
+    assert_eq!(s.agent_epoch, None);
+}
+
+fn query(agent: &RunningAgent) -> Option<RestrictionStatus> {
+    let s = agent.rt.restriction_status();
+    if let Some(s) = &s {
+        assert_eq!(s.validate(), Ok(()), "{s:?}");
+    }
+    s
+}
+
+fn wait_state(agent: &RunningAgent, what: &str, want: RestrictionState) -> RestrictionStatus {
+    let mut last = None;
+    wait_until(what, Duration::from_secs(20), || {
+        last = query(agent);
+        last.as_ref().is_some_and(|s| s.state == want)
+    });
+    last.unwrap()
+}
+
+#[test]
+fn agent_thread_publishes_disabled_free_restricted_and_free_again() {
+    let t = TempDir::new("ipc-thread");
+    // Bayraksız agent: DISABLED (UNAVAILABLE veya FREE değil).
+    let agent = RunningAgent::start(&t.0, None);
+    let s = wait_state(&agent, "bayraksız durum", RestrictionState::Disabled);
+    assert_eq!(s.detail.as_deref(), Some("not_enabled"));
+    assert_eq!(s.agent_epoch, None);
+    agent.stop();
+
+    let source = Scripted::new();
+    let mut cfg = config(&source, 1, true);
+    cfg.poll_every = Duration::from_millis(150);
+    cfg.epoch = Arc::new(OsRandomEpoch);
+    let agent = RunningAgent::start(&t.0, Some(cfg.clone()));
+    let free = wait_state(&agent, "etkin ve serbest", RestrictionState::Free);
+    assert_eq!(free.last_release_reason, None);
+    let first_epoch = free.agent_epoch.clone().expect("dönem etiketi");
+
+    source.apply(42, 3);
+    let r = wait_state(&agent, "kısıtlı", RestrictionState::Restricted);
+    let a = r.active.clone().unwrap();
+    assert_eq!((a.reason.as_str(), a.request_id), ("dev_file", 42));
+    assert!(a.remaining_ms > 0 && a.remaining_ms <= 3_000, "{a:?}");
+    assert!(a.hard_deadline_ms >= r.computed_at_ms);
+    // Kalan süre agent'ın saatinde azalır.
+    std::thread::sleep(Duration::from_millis(600));
+    if let Some(later) = query(&agent).and_then(|s| s.active) {
+        assert!(later.remaining_ms < a.remaining_ms, "{later:?} / {a:?}");
+    }
+    let s = wait_state(&agent, "süre doldu", RestrictionState::Free);
+    assert_eq!(s.last_release_reason.as_deref(), Some("expired"));
+    assert_eq!(s.agent_epoch.as_deref(), Some(first_epoch.as_str()));
+
+    source.apply(43, 600);
+    wait_state(&agent, "ikinci kısıtlama", RestrictionState::Restricted);
+    agent.stop();
+
+    // Yeniden başlatma: yeni dönem, FREE; önceki kısıtlama görünmez.
+    let agent = RunningAgent::start(&t.0, Some(cfg));
+    let s = wait_state(&agent, "yeniden başlatma", RestrictionState::Free);
+    assert_eq!(s.last_release_reason.as_deref(), Some("epoch_changed"));
+    assert_ne!(s.agent_epoch.as_deref(), Some(first_epoch.as_str()));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(query(&agent).unwrap().state, RestrictionState::Free);
+    agent.stop();
+    assert_eq!(count_events(&t.0, "RESTRICTION_APPLIED"), 2);
+}
+
+fn start_raw(
+    cfg: windows_agent::screen_time::ScreenTimeConfig,
+) -> (
+    Arc<windows_agent::screen_time::ScreenTimeRuntime>,
+    RunningAgentGuard,
+) {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (rt, handle) = windows_agent::screen_time::start(cfg, shutdown.clone());
+    (rt, RunningAgentGuard(shutdown, Some(handle)))
+}
+
+/// Düşerken agent iş parçacığını durdurur.
+struct RunningAgentGuard(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+impl Drop for RunningAgentGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+        if let Some(h) = self.1.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[test]
+fn nothing_is_published_before_the_engine_starts_and_stale_snapshots_are_not_served() {
+    // 1) Motor başlamadan (başlangıç kapısı): durum yok → UNAVAILABLE.
+    let t = TempDir::new("ipc-gate");
+    let gate = t.0.join("engine.gate");
+    let mut cfg = windows_agent::screen_time::ScreenTimeConfig::new(Some(t.0.clone()), None);
+    cfg.tick = Duration::from_millis(50);
+    cfg.start_gate = Some(gate.clone());
+    let (rt, _guard) = start_raw(cfg);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(rt.restriction_status(), None);
+    // Agent çekirdeği bunu hata kodu yerine UNAVAILABLE durumu olarak yanıtlar.
+    let state = agent_core::AgentState::new(ipc_protocol::RunMode::Console)
+        .with_screen_time(rt.clone())
+        .with_restriction(rt.clone());
+    let mut handler =
+        agent_core::handler::SessionHandler::new(agent_core::ConnectionLimits::default());
+    let ask = |h: &mut agent_core::handler::SessionHandler, id: &str| {
+        let body = serde_json::to_vec(&ipc_protocol::Request::new(
+            id,
+            ipc_protocol::CommandType::GetRestriction,
+        ))
+        .unwrap();
+        match h.handle(&state, &body).0.payload {
+            Some(ipc_protocol::Payload::Restriction(s)) => s,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let s = ask(&mut handler, "g-1");
+    assert_eq!(s.state, RestrictionState::Unavailable);
+    assert_eq!(s.detail.as_deref(), Some("engine_not_ready"));
+    std::fs::write(&gate, b"go").unwrap();
+    wait_until("motor başladı", Duration::from_secs(20), || {
+        rt.restriction_status().is_some()
+    });
+    // Aynı bağlantıda (aynı işleyici) artık gerçek durum; hata sayacı 0.
+    let s = ask(&mut handler, "g-2");
+    assert_eq!(s.state, RestrictionState::Disabled);
+    assert_eq!(handler.errors(), 0);
+    drop(_guard);
+
+    // 2) Bayat anlık görüntü: motor döngüsü seyrek (5 sn), tazelik 100 ms.
+    //    Yayımdan 100 ms sonra eski durum güncel gibi sunulmaz.
+    let t = TempDir::new("ipc-stale");
+    RunningAgent::start(&t.0, None).stop();
+    let source = Scripted::new();
+    source.apply(42, 600);
+    let mut rc = config(&source, 1, true);
+    rc.poll_every = Duration::from_millis(50);
+    let mut cfg = windows_agent::screen_time::ScreenTimeConfig::new(Some(t.0.clone()), None);
+    cfg.tick = Duration::from_secs(5);
+    cfg.restriction = Some(rc);
+    cfg.restriction_fresh_for = Duration::from_millis(100);
+    let (rt, _guard) = start_raw(cfg);
+    // İlk adımda kısıtlama uygulanır ve RESTRICTED yayımlanır...
+    let mut saw_restricted = false;
+    wait_until("ilk yayım", Duration::from_secs(20), || {
+        match rt.restriction_status() {
+            Some(s) if s.state == RestrictionState::Restricted => {
+                saw_restricted = true;
+                true
+            }
+            Some(s) => s.detail.as_deref() == Some("stale_snapshot"),
+            None => false,
+        }
+    });
+    // ...ama tazeliği bitince, sonraki adıma kadar RESTRICTED sunulmaz.
+    std::thread::sleep(Duration::from_millis(300));
+    let s = rt.restriction_status().unwrap();
+    assert_eq!(s.state, RestrictionState::Unavailable, "{s:?}");
+    assert_eq!(s.detail.as_deref(), Some("stale_snapshot"));
+    assert_eq!(s.active, None);
+    let _ = saw_restricted;
+}

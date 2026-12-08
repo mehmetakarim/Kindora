@@ -11,11 +11,14 @@
 //!   Agent komutu adı, argüman veya keyfî metin taşınmaz; helper agent'a
 //!   salt okunur `GET_STATUS` / `HEALTH_CHECK` / `GET_SCREEN_TIME` ve kendi
 //!   ölçtüğü `REPORT_ACTIVITY` gönderir (P1.C). Masaüstü kural değiştiremez.
+//!   P1.E.5B: helper ayrıca salt okunur `GET_RESTRICTION` gönderir ve sonucu
+//!   anlık görüntüye ekler. Köprüde kısıtlama uygulayan, kaldıran veya DEV
+//!   dosyasına dokunan istek **yoktur**; tek istek hâlâ `refresh`'tir.
 //! - Helper → desktop: [`BridgeEvent`] (bağlantı durumu ve agent anlık görüntüsü).
 //! - Kapanış: desktop stdin'i kapatır (EOF) → helper temiz çıkar. Desktop
 //!   çökerse işletim sistemi boruyu kapatır; helper sahipsiz kalmaz.
 
-use crate::message::{HealthCheckResult, RunMode, ScreenTimeStatus};
+use crate::message::{HealthCheckResult, RestrictionStatus, RunMode, ScreenTimeStatus};
 use serde::{Deserialize, Serialize};
 
 pub const BRIDGE_VERSION: u16 = 1;
@@ -56,6 +59,11 @@ pub struct AgentSnapshot {
     /// `GET_SCREEN_TIME` yanıtı (P1.C). Agent sağlamazsa `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_time: Option<Box<ScreenTimeStatus>>,
+    /// Kısıtlama durumu (P1.E.5B). Agent'ın yanıtı aynen aktarılır; eski agent
+    /// için `UNSUPPORTED`, alınamayan/tutarsız yanıt için `UNAVAILABLE`.
+    /// `None`: eski helper (alan yok). Yalnız bilgi; köprü durumu değiştiremez.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restriction: Option<RestrictionStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,9 +257,57 @@ mod tests {
             received_at_ms: u64::MAX,
             round_trip_ms: u64::MAX,
             screen_time: Some(Box::new(st)),
+            restriction: Some(RestrictionStatus {
+                snapshot_version: u16::MAX,
+                state: RestrictionState::Unavailable,
+                detail: Some("x".repeat(MAX_RESTRICTION_CODE_LEN)),
+                active: Some(ActiveRestriction {
+                    reason: "x".repeat(MAX_RESTRICTION_CODE_LEN),
+                    request_id: u64::MAX,
+                    remaining_ms: u64::MAX,
+                    hard_deadline_ms: u64::MAX,
+                }),
+                last_release_reason: Some("x".repeat(MAX_RESTRICTION_CODE_LEN)),
+                agent_epoch: Some("ffffffff".into()),
+                computed_at_ms: u64::MAX,
+            }),
         }));
         assert!(line.len() < MAX_BRIDGE_LINE_BYTES, "{}", line.len());
         assert!(decode_bridge_event(&line).is_ok());
+    }
+
+    #[test]
+    fn restriction_is_optional_and_carried_verbatim() {
+        use crate::message::{RestrictionState, RestrictionStatus};
+        // Eski helper'ın satırı (alan yok) hâlâ çözülür.
+        let old = r#"{"type":"snapshot","agent_version":"0.1.0","run_mode":"SERVICE","uptime_secs":1,"connected_clients":1,"healthy":true,"checks":[],"received_at_ms":1,"round_trip_ms":1}"#;
+        match decode_bridge_event(old).unwrap() {
+            BridgeEvent::Snapshot(s) => assert_eq!(s.restriction, None),
+            other => panic!("unexpected {other:?}"),
+        }
+        let line = old.replace(
+            "\"round_trip_ms\":1",
+            "\"round_trip_ms\":1,\"restriction\":{\"snapshot_version\":1,\"state\":\"UNSUPPORTED\",\"computed_at_ms\":7}",
+        );
+        match decode_bridge_event(&line).unwrap() {
+            BridgeEvent::Snapshot(s) => assert_eq!(
+                s.restriction,
+                Some(RestrictionStatus::inactive(
+                    RestrictionState::Unsupported,
+                    None,
+                    7
+                ))
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        // Köprü isteklerinde kısıtlamayı değiştiren işlem yoktur.
+        for bad in [
+            r#"{"op":"apply_restriction"}"#,
+            r#"{"op":"release_restriction"}"#,
+            r#"{"op":"refresh","restriction":"release"}"#,
+        ] {
+            assert!(decode_bridge_request(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -289,6 +345,7 @@ mod tests {
                 received_at_ms: 1,
                 round_trip_ms: 2,
                 screen_time: None,
+                restriction: None,
             }),
         ];
         for e in events {
