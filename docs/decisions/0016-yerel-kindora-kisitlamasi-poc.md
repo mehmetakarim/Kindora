@@ -619,6 +619,94 @@ Kod: `crates/windows-agent/src/restriction.rs` (çalışma zamanı), `crates/res
 
 ### 16.8 P1.E.5B için hazır olma
 
+> **Güncelleme (2026-12-08):** bu maddeler P1.E.5B'de kararlaştırıldı ve uygulandı; bkz. §17.
+
 - Agent'ta okunabilir bir iç durum var (`RestrictionRuntime::snapshot`: durum, neden, kimlik, kalan süre, son serbest bırakma nedeni). IPC'ye **açılmadı**.
 - E.5B'de kararlaştırılacaklar: `GET_RESTRICTION` yanıt şeması, özellik kapalıyken yanıt (`UNAVAILABLE` / kapalı durumu), köprü anlık görüntüsüne eklenmesi ve satır sınırı, helper'ın agent yokken davranışı (E.6 ile).
 
+
+## 17. P1.E.5B — Salt okunur `GET_RESTRICTION` IPC'si ve köprü tanılaması (2026-12-08)
+
+Kullanıcı onayı: "P1.E.5B geliştirmesine ve OBS-013 test sağlamlaştırmasına onay veriyorum." Kapsam: agent'ın **iç** kısıtlama durumunu güvenilir helper üzerinden **okunabilir** yapmak. Ekran (E.6), kısıtlama uygulayan/kaldıran komut, ebeveyn kimlik doğrulaması ve masaüstü gösterimi (E.7) kapsam dışıdır.
+
+### 17.1 Güvenlik modeli
+
+- **Tek yeni komut: `GET_RESTRICTION`.** Argüman almaz; ek alan taşıyan istek `INVALID_MESSAGE` ile reddedilir. Yazma komutu eklenmedi; `SET_/APPLY_/RELEASE_…` adları `UNKNOWN_COMMAND` döner.
+- **Yetkilendirme değişmedi.** Komut, diğerleriyle aynı bağlantı yetkilendirmesinden geçer: etkileşimli oturum, agent klasöründeki `kindora-helper.exe` (ADR-0011/0013). LocalService hesabı, pipe DACL'i ve helper politikası aynıdır. Yetkisiz eş yalnız genel `UNAUTHORIZED` alır; isteği işlenmez.
+- **Agent tarafı salt okunurdur.** Çekirdekteki `RestrictionQuery` arayüzünün tek işlemi durumu okumaktır. Sorgu, motor döngüsünün yayımladığı anlık görüntünün kopyasını döndürür; durum makinesine, DEV dosyasına ve veritabanına dokunmaz.
+- **Yanıtta bulunmayanlar:** DEV dosyasının içeriği veya yolu, veritabanı yolu, belirteç, SID, tam çalışma dönemi kimliği, ebeveyn/çocuk/cihaz kimliği.
+- **Köprü:** masaüstünden kabul edilen tek istek hâlâ `refresh`'tir. Köprü kısıtlama uygulayamaz, kaldıramaz, DEV dosyasını değiştiremez, ekran oluşturamaz.
+
+### 17.2 Yanıt şeması (`Payload::Restriction`, anlık görüntü sürümü 1)
+
+| Alan | Tür | Açıklama |
+|---|---|---|
+| `snapshot_version` | sayı | `1`. Alan eklemek sürümü değiştirmez; helper bilinmeyen sürümü göstermez. |
+| `state` | `DISABLED` / `FREE` / `RESTRICTED` / `UNAVAILABLE` (helper ayrıca `UNSUPPORTED`) | §17.3 |
+| `detail` | kod, isteğe bağlı | `DISABLED` / `UNAVAILABLE` nedeni veya ek tanılama (ör. `not_enabled`, `migration_not_enabled`, `engine_not_ready`, `stale_snapshot`, `ledger_unreadable`). |
+| `active` | nesne, yalnız `RESTRICTED` | `reason` (ör. `dev_file`), `request_id`, `remaining_ms`, `hard_deadline_ms`. |
+| `last_release_reason` | kod, isteğe bağlı | Bu agent çalışma dönemindeki **önceki** serbest bırakmanın nedeni (`expired`, `dev_release`, `epoch_changed`…). Süren kısıtlamanın nedeni değildir. |
+| `agent_epoch` | 8 onaltılık hane, isteğe bağlı | Çalışma dönemi kimliğinin yalnız üst 32 biti; agent'ın yeniden başladığını ayırt etmek için. Yetkilendirmede kullanılmaz. |
+| `computed_at_ms` | Unix ms | Durumun hesaplandığı an. |
+
+- **Kullanılabilirlik ve durum tek alanda.** "Motor kullanılabilir mi" ile "kısıtlama var mı" ayrı alanlar yerine `state` + `detail` ile verilir: `DISABLED` ve `UNAVAILABLE` kullanılabilirliği, `FREE` ve `RESTRICTED` durumu anlatır. Aynı bilgiyi iki alanda taşımak tutarsız yanıt olasılığı doğururdu.
+- **`request_id` gösterilir, yalnız hata ayıklama için.** DEV dosyasındaki yönetici tarafından seçilmiş sayıdır; hangi isteğin sürdüğünü CI ve tanılamada doğrulamayı sağlar. Kişi veya cihaz kimliğiyle ilişkisi yoktur. Ebeveyn istekleri geldiğinde (P1.E sonrası) yeniden değerlendirilir.
+- **Kodlar** küçük harf, rakam ve alt çizgiden oluşur, en çok 48 karakterdir; helper buna uymayan yanıtı göstermez.
+- **Tutarlılık denetimi (helper):** sürüm 1; `active` yalnız ve her zaman `RESTRICTED` ile; `remaining_ms` 1…1 800 000 (30 dk mutlak sınır); kod ve dönem biçimi. Uymayan yanıt `UNAVAILABLE` olarak sunulur.
+
+### 17.3 Durumlar
+
+| Durum | Anlamı | Kim üretir |
+|---|---|---|
+| `DISABLED` | Özellik etkin değil: bayrak yok (`not_enabled`) veya etkinleşemedi (`migration_not_enabled`, `backup_failed`, `no_persistent_store`, `epoch_unavailable`…). | Agent |
+| `FREE` | Özellik etkin, kısıtlama yok. | Agent |
+| `RESTRICTED` | Özellik etkin, kısıtlama var. | Agent |
+| `UNAVAILABLE` | Geçici: motor henüz durum yayımlamadı (`engine_not_ready`), anlık görüntü bayat (`stale_snapshot`) veya helper yanıtı kullanamadı (`agent_unavailable`, `invalid_response`, `unexpected_payload`, `retry_pending`…). "Kısıtlama yok" demek **değildir**. | Agent veya helper |
+| `UNSUPPORTED` | Agent komutu tanımıyor (`UNKNOWN_COMMAND`; yayımlanmış P1.D ve öncesi). | Yalnız helper |
+
+- **Agent "hazır değil"i hata koduyla değil, `UNAVAILABLE` durumlu geçerli yanıtla bildirir.** Gerekçe: `UNAVAILABLE` hata kodu bağlantının hata bütçesini (5) tüketir; BUG-012'de bu bütçe yeniden bağlanmaya yol açabiliyordu. `GET_RESTRICTION` hiçbir koşulda bütçe tüketmez.
+- **Agent yokken** durum yoktur: helper bağlantı hatası verir, köprü `disconnected` bildirir ve anlık görüntü göndermez.
+
+### 17.4 Zaman tutarlılığı
+
+- **Tek anlık görüntü:** motor döngüsü her adımda (1 sn), kısıtlama `tick`'inden **sonra**, aynı zaman örneğiyle durumu yayımlar. Durum, kalan süre ve son tarih aynı andan gelir; süresi dolmuş bir kısıtlama `RESTRICTED` görünmez.
+- **Bayat durum sunulmaz:** yayım 5 sn'den eskiyse (döngü takıldı, uykudan yeni dönüldü) yanıt `UNAVAILABLE` / `stale_snapshot` olur.
+- **Helper süre üretmez:** kalan süreyi ileri saymaz, önceki yanıtı saklamaz; her köprü döngüsünde (2 sn) agent'a yeniden sorar. Yeniden deneme beklerken `UNAVAILABLE` / `retry_pending` gösterir, son bilinen `RESTRICTED`'i değil.
+- **Yeniden başlayan agent:** önceki dönemin kısıtlaması ilk yayımdan önce `epoch_changed` ile kalkar; ilk yayım `FREE` olur. O ana kadar yanıt `UNAVAILABLE`'dır.
+- **Sınır:** köprü anlık görüntüsü en çok bir yoklama aralığı (2 sn) ve bir motor adımı (1 sn) eskidir; `computed_at_ms` ve `received_at_ms` bunu görünür kılar. Masaüstü gösterimi (E.7) eski bir anlık görüntüyü güncel saymamalıdır.
+
+### 17.5 Helper ve köprü davranışı
+
+- **Uyumluluk bayrağı ayrıdır.** `UNKNOWN_COMMAND` yalnız kısıtlama sorgusunu ve yalnız o bağlantıda kapatır; kullanım süresi desteğini etkilemez. Yeni bağlantı yeniden sorar. Eski agent'ın hata bütçesinden bağlantı başına bir hata harcanır.
+- **`UNAVAILABLE` kalıcı sayılmaz (BUG-012 dersi):** hata kodu olarak gelirse artan beklemeyle (1 → 30 sn) yeniden sorulur; durum olarak gelirse her döngüde sorulur.
+- **Bozuk yanıt iki düzeyde ele alınır:** zarf bu isteğe ait değilse (JSON değil, `message_id` uyuşmuyor) akış eşlemesi güvenilmezdir → protokol hatası, bağlantı yenilenir. Zarf doğru ama yük bozuk, bilinmeyen veya tutarsızsa bağlantı korunur ve `UNAVAILABLE` + neden kodu sunulur. Hiçbir bozuk yanıt `FREE`, `RESTRICTED` veya `UNSUPPORTED` olarak gösterilmez.
+- **Köprü anlık görüntüsü** isteğe bağlı `restriction` alanı kazandı (agent yanıtı aynen). Eski helper'ın satırında alan yoktur; masaüstü bunu "bilgi yok" sayar. En büyük satır 4096 bayt sınırının altında kalır (testli).
+- **Tanılama:** `kindora-helper restriction` tek seferlik sorgu; köprü, durum değiştiğinde `bridge_restriction` satırı yazar (yalnız durum ve kod).
+- **Masaüstü arayüzü değiştirilmedi.** Yeni pencere, ekran veya bildirim yok; gösterim E.7'ye bırakıldı.
+
+### 17.6 Protokol uyumluluğu
+
+| Kombinasyon | Beklenen | Doğrulama |
+|---|---|---|
+| Yeni helper + yeni agent | Agent durumu aynen | Rust uçtan uca + Windows CI |
+| Yeni helper + yayımlanmış P1.D agent'ı | `UNSUPPORTED`; kullanım süresi çalışır; hata döngüsü yok | Sahte agent testi + Windows CI (gerçek eski ikili) |
+| Eski helper + yeni agent | Eski helper komutu göndermez; değişiklik yok | P1.A–D regresyonu, `windows-bug012` |
+| Eski masaüstü + yeni helper | Bilinmeyen alan yok sayılır | Köprü çözümleme testi |
+| Özellik kapalı / `FREE` / `RESTRICTED` | `DISABLED` / `FREE` / `RESTRICTED` | Çalışma zamanı testleri + Windows CI |
+| Agent hazır değil | `UNAVAILABLE`, aynı bağlantıda düzelir | Başlangıç kapılı uçtan uca test |
+| Agent yeniden başladı / bağlantı koptu | Yeniden bağlanır; yeni dönem, `FREE` | Rust uçtan uca + Windows CI |
+| Bozuk / beklenmeyen yanıt | `UNAVAILABLE` veya protokol hatası | Sahte agent testleri (Windows CI'da da çalışır) |
+| Yetkisiz istemci | `UNAUTHORIZED`, istek işlenmez | Çekirdek testi + Windows CI |
+
+Uyumluluk için IPC güvenlik politikası gevşetilmedi.
+
+### 17.7 Açık riskler
+
+- **Okuma yetkisi helper'la sınırlıdır, kullanıcıyla değil:** oturumdaki kullanıcı güvenilir helper'ı çalıştırıp durumu okuyabilir. Bu amaçlanan davranıştır (ekran aynı bilgiyi gösterecek); durum gizli sayılmaz.
+- **`request_id` ve `agent_epoch` tanılama bilgisidir;** ebeveyn istekleri eklendiğinde `request_id`'nin gösterimi yeniden değerlendirilmelidir.
+- **Köprü anlık görüntüsü en çok ~3 sn eskidir;** süre gösterecek arayüz bunu hesaba katmalıdır (E.6/E.7).
+- **Yönetici hesap** (ADR-0012) agent'ı, helper'ı ve bayrakları değiştirebilir.
+
+### 17.8 Doğrulama
+
+Sonuçlar ve çalıştırma bağlantıları: [TASK-010](../tasks.md). Gerçek Lenovo cihazında çalıştırılmadı (NOT RUN).

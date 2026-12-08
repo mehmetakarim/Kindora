@@ -299,12 +299,40 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Çözüm (doğrulandı, [çalıştırma 47957145103](https://github.com/mehmetakarim/Kindora/actions/runs/47957145103)):** betik veritabanını yerinde açmaz; dosyaları (`kindora.db`, varsa `-wal`, `-shm`) geçici klasöre kopyalayıp kopyayı inceler. Her servis başlangıcında `persistent=true` denetlenir.
 - **Kullanım notu:** tanılama için gerçek cihazdaki veritabanı da **kopyalanarak** incelenmelidir.
 
-### OBS-013 — `windows-bug012`: eski helper'la yeniden üretim adımı zamanlamaya bağlı (açık, 2026-12-08)
+### OBS-013 — `windows-bug012`: eski helper'la yeniden üretim adımı zamanlamaya bağlı (test kusuru giderildi, 2026-12-08)
 
 - **Belirti:** [çalıştırma 47957945351](https://github.com/mehmetakarim/Kindora/actions/runs/47957945351) ilk denemede `FAILED: BUG-012 reproduced: old helper never shows screen time on that connection`; çıktı: `after gate snapshots=9 with_screen_time=1 connections=2`. Aynı commit'te yeniden çalıştırma ve bağımsız bir çalıştırma ([47960896394](https://github.com/mehmetakarim/Kindora/actions/runs/47960896394)) PASS (`with_screen_time=0 connections=1`).
 - **Değerlendirme:**
   - Adım, **yayımlanmış** `p1d-windows-test.1` helper'ının hatayı gösterdiğini kanıtlamak içindir; düzeltilmiş helper'ı ölçmez.
   - Eski helper o turda bağlantıyı yenilemiş; yeni bağlantıda "desteklenmiyor" bayrağı sıfırlandığı için süreyi göstermiş. Bu, BUG-012 kaydındaki bilinen sınırla uyumludur (hata bağlantı ömrüyle sınırlıdır). Yeniden bağlanmanın nedeni **araştırılmadı** (varsayım: yavaş çalıştırıcıda eski helper'ın bağlantı zaman aşımı).
   - P1.E.5A değişikliğiyle ilişki bulunmadı: bayrak yokken agent'ın bu yolu değişmedi ve aynı commit 2/3 PASS verdi. İlişki olmadığı **kanıtlanmadı**.
-- **Durum:** açık. Öneri: betik, eski helper yeniden bağlandıysa (`connections > 1`) turu geçersiz sayıp yinelemeli. Değişiklik ayrı onayla yapılır.
+- **İlk durum (2026-12-08, P1.E.5A):** açık. Öneri: betik, eski helper yeniden bağlandıysa (`connections > 1`) turu geçersiz sayıp yinelemeli. Değişiklik ayrı onayla yapılır.
+- **Sağlamlaştırma (2026-12-08, kullanıcı onayıyla; yalnız `ci/bug012-bridge-race.ps1` ve iş akışı — ürün kodu ve BUG-012 düzeltmesi değişmedi):**
+  - Her deneme bağlantı kanıtıyla sınıflandırılır: köprünün `link connected` olayları **ve** agent'ın kendi `client_connected` satırları (helper'ın beyanından bağımsız).
+  - Tek bağlantı = geçerli ölçüm. Birden çok bağlantı (veya yetersiz örnek) = **geçersiz ölçüm**: deneme yinelenir, bölüm başına en çok 3 kez.
+  - Yeniden üretim PASS: geçerli denemede eski helper hiç süre göstermez. Düzeltme PASS: geçerli denemede yeni helper aynı bağlantıda süreyi gösterir (5 tur). İki bölüm birbirinden bağımsız değerlendirilir.
+  - Geçerli denemede yanlış sonuç = FAIL. Yineleme sınırı aşılırsa = INCONCLUSIVE. İkisi de PASS sayılmaz; betik çıkış kodu 1 verir.
+  - Çıktıda her deneme için zaman aşımları, bağlantı sayıları, agent'ın bağlantı/kopma satırları (kopma nedeni dahil) ve köprünün bağlantı geçişleri yazılır; süreçler ve geçici klasör her koşulda temizlenir ve temizlik sonucu yazılır.
+  - Sınıflandırma her çalıştırmada kayıtlı/sentetik gözlemlerle sınanır (ilk durum: bu kaydın başarısız çalıştırması → `INVALID`).
+- **Mekanizmanın canlı doğrulaması (betiğin 0. bölümü):** eski helper süreci, agent'ın (kısaltılmış, 5 sn) boşta kalma süresinden uzun süre (9 sn) dondurulur; agent bağlantıyı `IdleTimeout` ile kapatır. Çözülen eski helper yeniden bağlanır ve **süreyi gösterir**; deneme `INVALID` sınıflandırılır. Böylece bu kaydın açıklaması ("bağlantı yenilenirse eski helper yeniden sorar") gerçek süreçlerde gösterildi ve sınıflandırma gerçek bir geçersiz denemede çalıştı.
+- **Kanıt:** `windows-bug012` çalıştırmaları (hepsi tek denemede, yeniden çalıştırma yok):
+  - Yalnız betik değişikliği, ürün kodu `936a16d` ile aynı (dal `wp-obs013`): [48024736747](https://github.com/mehmetakarim/Kindora/actions/runs/48024736747) ve [48024742730](https://github.com/mehmetakarim/Kindora/actions/runs/48024742730) (`8ac7267`) PASS; [48026857235](https://github.com/mehmetakarim/Kindora/actions/runs/48026857235) (`164e224`, 0. bölüm dahil) PASS. [48024748050](https://github.com/mehmetakarim/Kindora/actions/runs/48024748050) aynı eşzamanlılık grubunda bekleyen daha yeni çalıştırma yüzünden **iptal edildi** (sonuç değil).
+  - P1.E.5B ürün koduyla (dal `wp-e5b`, `05de352`): [48024803398](https://github.com/mehmetakarim/Kindora/actions/runs/48024803398) PASS.
+  - Geçerli denemelerde: eski helper 9 anlık görüntüde 0 süre, tek bağlantı; yeni helper 5/5 turda ~4,0 sn'de aynı bağlantıda süre. Kendiliğinden geçersiz deneme gözlenmedi.
+  - 0. bölüm ([48026857235](https://github.com/mehmetakarim/Kindora/actions/runs/48026857235)): eski helper donduruldu → agent `outcome=IdleTimeout` → `connections: helper=2 agent=2`, `with_screen_time=1` → `INVALID`.
+  - Sonraki tekrarlar ve `main` sonuçları [TASK-011](tasks.md) içinde kaydedilir.
+- **Doğrulanan / doğrulanmayan:**
+  - **Doğrulandı:** başarısızlığın biçimi (iki bağlantı + süre gösterimi) eski helper'ın yeniden bağlanmasıyla birebir üretilebiliyor; bu durumda sonuç ürün düzeltmesi hakkında bilgi vermez.
+  - **Doğrulanmadı:** ilk başarısız çalıştırmada eski helper'ın **neden** yeniden bağlandığı. O çalıştırma kopma nedenini kaydetmiyordu; kendiliğinden yeniden bağlanma sonraki çalıştırmalarda yinelenmedi. Yinelenirse neden artık çıktıda görünür (agent'ın `client_disconnected … outcome=…` satırı).
+  - P1.E.5A ile ilişki: yine kanıtlanmadı; ancak betik değişikliği ürün kodu `936a16d` ile aynı olan ayrı bir dalda (`wp-obs013`) doğrulandı.
+- **Durum:** test kusuru **giderildi**. Bu iş akışının tekrar çalıştırmaları test betiğinin kararlılığını ölçer; ürün kodunun doğrulaması değildir (o, BUG-012 testleri ve regresyon iş akışlarıyla yapılır).
+
+### NOTE-013 — CI betiği köprü çıktısını aralıksız okumazsa köprü bloke olur (2026-12-08)
+
+- **Belirti:** [windows-p1e5b 48024728123](https://github.com/mehmetakarim/Kindora/actions/runs/48024728123): `FAILED: bridge exits cleanly`. Agent kaydında köprü bağlantısı için `outcome=IdleTimeout requests=40 errors=0`.
+- **Kök neden (betik):** betik başka denetimleri yaparken köprünün stdout'unu okumuyordu. Anonim boru doldu; köprü satır yazarken bloke oldu, agent'ı yoklayamadı (agent 30 sn sonra boşta bağlantıyı kapattı) ve stdin'in kapandığını fark edemedi.
+- **Değerlendirme:** ürün davranışı beklenen yöndedir — köprü tek iş parçacıklı bir satır yazarıdır ve okuyucusu duran bir boruya yazamaz. Masaüstü uygulaması çıktıyı aralıksız okur; masaüstü çökerse işletim sistemi boruyu kapatır ve köprü çıkar. Okuyucusu **takılı kalan** (ölmeyen) bir masaüstünde köprünün bloke kalacağı bu gözlemden çıkarılabilir; ayrıca sınanmadı.
+- **Çözüm (doğrulandı, [48026502815](https://github.com/mehmetakarim/Kindora/actions/runs/48026502815)):** betik köprünün stdout ve stderr'ini .NET olay işleyicisiyle (`Add-Type` ile derlenen küçük sınıf) sürekli kuyruğa alır. PowerShell 5.1'de betik bloğunu doğrudan olay işleyicisi yapmak güvenli değildir (çalışma alanı olmayan iş parçacığı).
+- **İkinci betik kusuru ([48025519183](https://github.com/mehmetakarim/Kindora/actions/runs/48025519183)):** betik, `GET_SCREEN_TIME` günlük toplamının birkaç saniyede büyümesini bekliyordu. Motor süreyi girdi sınırı modeliyle **gecikmeli** atar; toplam o sürede sabit kalabilir. Denetim "motor hesaplamayı sürdürüyor, rapor kabul ediyor, depolama sağlıklı, toplam azalmıyor" olarak değiştirildi.
+- **İlgili görev, dosya veya commit:** TASK-010 (E.5B); `ci/p1e5b-restriction-ipc.ps1`.
 

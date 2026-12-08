@@ -51,6 +51,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - **Düzeltme:** 5/5 turda aynı bağlantıda kullanım süresi; motor başladıktan sonra 4005–4016 ms.
     - **Tekrar:** `screen_time_e2e` dosyası 5 tekrar PASS (45–48 sn); takılma yok.
     - **İlk CI turunda bulunan test kusuru:** dosyadaki testler Windows'ta tek adlandırılmış boruyu paylaşıp çakıştı. Hızlıca başarısız oldu, askıda kalmadı; testler sıraya sokuldu.
+  - **OBS-013 — yeniden üretim adımının sağlamlaştırılması (2026-12-08, yalnız CI betiği; ürün kodu değişmedi):** `ci/bug012-bridge-race.ps1` artık her denemeyi bağlantı kanıtıyla sınıflandırır (yeniden bağlanan eski helper = geçersiz ölçüm, sınırlı yineleme; sınır aşılırsa INCONCLUSIVE, PASS değil). Kayıt ve kanıtlar: [OBS-013](solutions.md). Bu iş akışının tekrarları test betiğinin kararlılığını ölçer; ürün kodu doğrulaması değildir.
   - **NOT RUN:** Lenovo'da doğrulama; CI adımının askıda kalma mekanizmasının (yetim süreç + `tee`) ayrıca kanıtı.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
@@ -64,7 +65,9 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - **E.3 SQLite v2 kalıcılık adaptörü tamam** (2026-12-07): macOS ve Windows CI regresyonunun tamamı PASS.
   - **E.4 DEV denetim dosyası ayrıştırması ve Windows dosya/ACL güveni kodlandı ve test edildi** (2026-12-08): macOS ve Windows CI sonuçları aşağıda.
   - **E.5A agent entegrasyonu ve güvenli kalıcılık kodlandı ve test edildi** (2026-12-08): tekrar oynatma koruması, çalışma dönemi, yedekli v2 geçişi; sonuçlar aşağıda.
-  - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme, IPC komutu yok. Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.5B+ ayrı onay bekliyor.
+    - **E.5A CI kabulü (2026-12-08):** `936a16d` commit'ine bağlı dokuz Windows iş akışının hepsi `main` üzerinde `success` (bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; gerçek Lenovo kabulü veya üretim yayını değildir (ikisi de NOT RUN / yok).
+  - **E.5B salt okunur IPC kodlandı ve test edildi** (2026-12-08): `GET_RESTRICTION`, beş durumlu yanıt modeli, köprü anlık görüntüsü; macOS ve Windows CI sonuçları aşağıda. Lenovo NOT RUN.
+  - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
   - Kısıtlama yalnız DEV dosyasıyla uygulanır; varsayılan 10 dk, mutlak sınır 30 dk; fail-open; geçici Win32 kısıtlama ekranı.
@@ -98,7 +101,12 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - DEV dosyası: yalnız agent klasöründen, P1.E.4 güven denetimiyle; 5 sn yoklama, sınırlı yeniden deneme, yinelenmeyen olay kaydı.
     - v1 → v2: yalnız `--dev-restriction-migrate` ile, doğrulanmış `VACUUM INTO` yedeğinden sonra.
     - Kullanım süresi deposu şema v2'yi kalıcı açar; v3+ dosyaya yazılmaz.
-  - [ ] **E.5B Salt okunur IPC** (`GET_RESTRICTION` + köprü anlık görüntüsü) — başlamadı.
+  - [x] **E.5B Salt okunur IPC** (`GET_RESTRICTION` + köprü anlık görüntüsü) — `crates/ipc-protocol`, `crates/agent-core`, `crates/windows-agent/src/{restriction,screen_time}.rs`, `crates/windows-session`. Tasarım: [ADR-0016 §17](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - Tek yeni komut, salt okunur; yazma komutu yok. Helper yetkilendirmesi, pipe güvenliği ve LocalService hesabı değişmedi.
+    - Durumlar: `DISABLED` / `FREE` / `RESTRICTED` / `UNAVAILABLE` / `UNSUPPORTED` (son ikisi ve ilki birbirinden farklı anlamdadır).
+    - Agent tek tutarlı anlık görüntü yayımlar (her adımda, `tick`'ten sonra); 5 sn'den eski anlık görüntü `UNAVAILABLE` olarak yanıtlanır. "Hazır değil" hata kodu değildir, bağlantı hata bütçesini tüketmez.
+    - Helper yanıtı aynen aktarır; süre üretmez, önceki yanıtı saklamaz. Eski agent → `UNSUPPORTED` (yalnız o bağlantıda). Bozuk/tutarsız yanıt → `UNAVAILABLE` (bağlantı korunur) veya protokol hatası (zarf bozuksa).
+    - Köprü anlık görüntüsünde isteğe bağlı `restriction` alanı; köprü isteği hâlâ yalnız `refresh`. Masaüstü arayüzü **değiştirilmedi** (gösterim E.7).
   - [ ] **E.6 Win32 kısıtlama ekranı** — başlamadı.
   - [ ] E.7…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
@@ -212,12 +220,53 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - **`windows-bug012`: 3 çalıştırmadan 2'si PASS, 1'i FAIL** — [47957945351](https://github.com/mehmetakarim/Kindora/actions/runs/47957945351) ilk denemede FAIL, aynı commit'te yeniden çalıştırma PASS; bağımsız çalıştırma [47960896394](https://github.com/mehmetakarim/Kindora/actions/runs/47960896394) PASS.
       - Düşen adım düzeltmeyi değil, **yayımlanmış eski P1.D helper'ıyla hatayı yeniden üretme gösterimini** ölçer: o turda eski helper yeniden bağlandı (`connections=2`) ve ikinci bağlantıda süreyi gösterdi; betik "hiç göstermemeli" beklediği için durdu. Düzeltilmiş helper turları o denemede çalışmadı.
       - Zamanlamaya bağlı bir test kusuru olarak kaydedildi ([OBS-013](solutions.md)); betik ve ürün kodu **değiştirilmedi** (ayrı karar).
-    - `main` üzerindeki çalıştırmalar push sonrasında ayrıca izlenir.
+    - **`main`, `936a16d` — dokuz iş akışının hepsi PASS (E.5A CI kabulü):** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47962772963), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47962773143), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47962773421), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/47962772999), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47962773121), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/47962772972), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/47962772953), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/47962773056), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/47962772976). P1.E.5B başlangıcında `gh run list --commit` ile bağımsız doğrulandı (2026-12-08). Geliştirme/CI kabulüdür; Lenovo kabulü değildir.
   - **NOT RUN:**
     - Lenovo: kurulum, gerçek veritabanında geçiş, gerçek uyku / yeniden başlatma sırasında kısıtlama.
     - Güç kesintisi sırasında yedek veya geçiş (SQLite transaction garantisine dayanır).
     - Ayrı bir standart Windows hesabıyla deneme.
     - `GET_RESTRICTION`, ekran, masaüstü gösterimi (kapsam dışı).
+- **Doğrulama sonucu (E.5B, 2026-12-08):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (SQLite'sız crate'ler), `cargo test --workspace` PASS (207 test; 18'i yeni).
+  - **Uyumluluk ve durum eşlemesi** (`P` = `ipc-protocol` birim, `C` = `agent-core` birim, `H` = `windows-session/tests/restriction_client.rs` sahte agent, `A` = `windows-agent/tests/restriction_runtime.rs`, `E` = `windows-agent/tests/restriction_ipc_e2e.rs` gerçek süreçler, `W` = Windows CI gerçek LocalService betiği):
+
+    | Madde | Test | Sonuç |
+    |---|---|---|
+    | 1. Yeni helper + yeni agent | H `agent_answers_are_passed_through_…`, E, W | PASS |
+    | 2. Yeni helper + eski P1.D agent'ı | H `old_agent_is_unsupported_…`, W (yayımlanmış `p1d-windows-test.1` ikilisi) | PASS |
+    | 3. Özellik kapalı → `DISABLED` | A `agent_thread_publishes_…`, A `ipc_status_distinguishes_disabled_reasons`, E, W | PASS |
+    | 4. Özellik açık → `FREE` | A, E, W | PASS |
+    | 5. Özellik açık → `RESTRICTED` | A (benzetimli kaynak + gerçek agent iş parçacığı), W (gerçek DEV dosyası) | PASS |
+    | 6. Agent henüz hazır değil → `UNAVAILABLE`, aynı bağlantıda düzelir | C `get_restriction_is_read_only_…`, A `nothing_is_published_before_…`, E `not_ready_agent_…` (8 döngü, bağlantı kopmadan) | PASS |
+    | 7. Agent yeniden başlatıldı → yeni dönem, `FREE` | A, E, W | PASS |
+    | 8. Bağlantı koptu ve yeniden kuruldu | E (üç bağlantı), W | PASS |
+    | 9. Bozuk / bilinmeyen / beklenmeyen yanıt | H `damaged_or_unexpected_answers_…` (15 durum), H `envelope_damage_…`; Windows CI'da da çalışır | PASS |
+    | 10. Yetkisiz helper | C `unauthorized_peer_cannot_read_the_restriction_state`, W (başka klasördeki helper kopyası + yabancı süreç) | PASS |
+    | Yalnız okuma | P `get_restriction_is_read_only_…`, C, H `snapshot_polling_only_reads_…`, W (15 sorgu: olay yok, son tarih değişmedi) | PASS |
+    | Bayat anlık görüntü `RESTRICTED` sunulmaz | A `nothing_is_published_before_…` (ikinci bölüm) | PASS |
+    | Önceki serbest bırakma nedeni etkin neden gibi görünmez | A `ipc_status_reflects_…`, W | PASS |
+    | Hassas alan yok (yol, SID, dosya içeriği) | C, A, W | PASS |
+    | Köprü satır sınırı (4096 bayt) | P `largest_snapshot_line_fits_the_bridge_limit` | PASS |
+    | Köprü kapanınca agent ve ölçüm sürer | E, W | PASS |
+
+  - **Windows CI `windows-p1e5b`** (doğrulama dalı `wp-e5b`): [48026299428](https://github.com/mehmetakarim/Kindora/actions/runs/48026299428) (`b8c7a99`) ve [48026502815](https://github.com/mehmetakarim/Kindora/actions/runs/48026502815) (`0c53dcd`) PASS — Windows hedefli clippy, protokol/yetkilendirme/helper testleri (bozuk yanıt dahil), agent çalışma zamanı ve süreç düzeyi testler, gerçek `NT AUTHORITY\LocalService` servisiyle uçtan uca betik.
+    - Bayraksız servis: `DISABLED` / `not_enabled`; köprü anlık görüntüsü durumu ve kullanım süresini birlikte taşıdı; köprü `apply_restriction` / `release_restriction` isteklerini reddetti; kısıtlama, yedek veya geçiş olayı oluşmadı; şema v1 kaldı.
+    - Servis durmuşken: helper bağlantı hatası (çıkış 3), durum yok; köprü `disconnected`.
+    - `--dev-restriction --dev-restriction-migrate`: `FREE`; dönem etiketi tam kimliğin yalnız üst yarısı.
+    - Geçerli DEV isteği (kimlik 42, 40 sn): `RESTRICTED`, `reason=dev_file`, `remaining_ms=40000`; 15 sorgudan sonra aynı kısıtlama, kalan süre yalnız azaldı (40000 → ~39000 ms), son tarih değişmedi, olay oluşmadı.
+    - Yetkisiz: başka klasördeki helper kopyası çıkış 3 ve boş çıktı (`Unauthorized(ExeDirMismatch)`); yabancı süreç (PowerShell) hiçbir durum alamadı, agent 0 istek işledi. Durum değişmedi.
+    - Süre doldu: `FREE`, `last_release_reason=expired`; değişmeyen dosya yeniden kısıtlamadı.
+    - Kimlik 43 uygulandı, servis yeniden başlatıldı: köprü `disconnected`, servis kapalıyken anlık görüntü yok; yeniden başlayınca yeni dönem etiketi, `FREE`, `last_release_reason=epoch_changed`; köprü yeniden bağlandı ve `RESTRICTED` göstermedi.
+    - Köprü kapandı: servis çalışmayı sürdürdü, motor hesaplamaya devam etti, etkinlik raporu kabul edildi, depolama sağlıklı (şema v2).
+    - Yayımlanmış P1.D agent'ı + yeni helper: `UNKNOWN_COMMAND` → köprüde `UNSUPPORTED`, kullanım süresi gösterildi, yeniden bağlanma yok; eski agent o bağlantıda tam **bir** hata saydı (33 istek).
+    - İlk iki CI turu **betik kusuruyla** başarısız oldu, ürün kodu değişmedi: [48024728123](https://github.com/mehmetakarim/Kindora/actions/runs/48024728123) (betik köprü çıktısını aralıksız okumuyordu; boru dolunca köprü yazmada bloke oldu — [NOTE-013](solutions.md)) ve [48025519183](https://github.com/mehmetakarim/Kindora/actions/runs/48025519183) (betik, bildirilen günlük toplamın saniyeler içinde büyümesini bekliyordu; motor süreyi gecikmeli atar).
+  - **Regresyon (Windows CI), doğrulama dalı `wp-e5b`, `05de352`** (sonraki commit'ler yalnız CI betiklerini değiştirdi) — PASS: [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48024753708), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48024758479), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48024765546), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48024772528), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48024780340), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48024786050), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48024791579), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48024796680), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48024803398).
+  - **`main` üzerindeki on iş akışı:** **beklemede** — birleştirme sonrasında izlenir; tamamlanmadan PASS sayılmaz.
+  - **NOT RUN:**
+    - Lenovo: kurulum ve gerçek cihazda `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü davranışı (yalnız benzetimle sınandı).
+    - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
+    - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
+    - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6) — kapsam dışı; masaüstü arayüzü değiştirilmedi.
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-009 — P1.D: Bağımsız Session Helper ve güvenilir arka plan kullanım süresi
