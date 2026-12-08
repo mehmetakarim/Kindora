@@ -510,21 +510,39 @@ try {
     Assert-True (-not $script:hp.HasExited) 'the helper keeps running'
     $null = Wait-Window $true 20000 'a new surface process shows the still valid restriction'
 
-    Write-Host '== 7 + 8. Surface process crashes -> the helper keeps running and keeps measuring =='
+    Write-Host '== 7 + 8. Surface process crashes -> the helper keeps running and usage time keeps growing =='
     $child = Get-SurfacePid
     Wait-Stable
-    Stop-Process -Id $child -Force
-    $null = Wait-Until { -not [KdSurface]::Exists($windowClass) } 3000 'window gone with the crashed process' 20
-    $null = Wait-Until { (Last-Exit) -match (" pid=$child ") } 5000 'supervisor noticed the crash'
-    Write-Host "  $(Last-Exit)"
-    Assert-True ((Last-Exit) -match 'event=surface_process_exited .*by=itself' -and (Last-Exit) -notmatch 'code=0 ') 'the supervisor recorded an abnormal exit it did not cause'
+    # Simulated user input (CI has no keyboard or mouse): a one pixel pointer
+    # move and back every 2 s, as in the P1.D tests. Only the background helper
+    # can report it; the surface process is killed in the middle.
+    Add-Type -Namespace KdCi -Name Input -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, System.UIntPtr e);'
+    $s1 = Get-ScreenTime
+    $tU = Now-Ms
+    for ($i = 0; $i -lt 14; $i++) {
+        [KdCi.Input]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero)
+        [KdCi.Input]::mouse_event(1, -1, 0, 0, [UIntPtr]::Zero)
+        if ($i -eq 3) {
+            Stop-Process -Id $child -Force
+            $null = Wait-Until { -not [KdSurface]::Exists($windowClass) } 3000 'window gone with the crashed process' 20
+            Write-Host "  surface process $child killed from outside (crash) while usage is being measured"
+        }
+        Start-Sleep -Seconds 2
+    }
+    $s2 = Get-ScreenTime
+    $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=surface_process_exited ' -and $_ -match (" pid=$child ") }).Count -ge 1 } 5000 'supervisor noticed the crash'
+    $crash = @(Get-HelperLog | Where-Object { $_ -match 'event=surface_process_exited ' -and $_ -match (" pid=$child ") })[-1]
+    Write-Host "  $crash"
+    Assert-True ($crash -match 'by=itself' -and $crash -notmatch 'code=0 ') 'the supervisor recorded an abnormal exit it did not cause'
     Assert-True (-not $script:hp.HasExited) 'the helper keeps running after the surface process crashed'
+    $a1 = [int64]$s1.today.active_secs; $a2 = [int64]$s2.today.active_secs
+    $wall = [Math]::Round(((Now-Ms) - $tU) / 1000)
+    Measure-Note "usage time across the surface crash: active $a1 -> $a2 s, total $(Get-TotalSecs $s1) -> $(Get-TotalSecs $s2) s in $wall s of wall time (simulated input)"
+    Assert-True ($a2 -ge $a1 + 10) "active usage time kept growing while the surface process was killed and replaced ($a1 -> $a2 s)"
     $null = Wait-Window $true 20000 'a new surface process shows the still valid restriction'
     $stB = Assert-Reporting 'after a frozen UI, a frozen process and a crash'
-    $elapsed = [Math]::Round(((Now-Ms) - $tA) / 1000)
     Assert-True ($stB.measurement.reporter.since_ms -eq $st0.measurement.reporter.since_ms) 'the reporter lease was never lost (same lease since the start)'
-    Assert-True ($stB.computed_at_ms -gt $stA.computed_at_ms -and (Get-TotalSecs $stB) -ge (Get-TotalSecs $stA)) "usage accounting went on: $(Get-TotalSecs $stA) s -> $(Get-TotalSecs $stB) s accounted over $elapsed s of wall time"
-    Measure-Note "usage accounting across three surface failures: $(Get-TotalSecs $stA) s -> $(Get-TotalSecs $stB) s accounted in $elapsed s wall time; reporter lease unchanged"
+    Assert-True ($stB.computed_at_ms -gt $stA.computed_at_ms -and (Get-TotalSecs $stB) -ge (Get-TotalSecs $stA)) "accounted time never shrank across the three failures ($(Get-TotalSecs $stA) s -> $(Get-TotalSecs $stB) s)"
     Assert-True (@(Get-HelperLog | Where-Object { $_ -match 'event=connection_lost' }).Count -eq 0 -and @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -eq 1) 'the reporting connection was never lost or re-established'
 
     Write-Host '== User closes the window -> not reopened for the same restriction; agent unchanged =='
@@ -556,9 +574,14 @@ try {
     Assert-True ($bridgeTry.WaitForExit(5000) -and $bridgeTry.ExitCode -eq 2) 'the desktop bridge still refuses the surface flag (exit 2)'
 
     Write-Host '== 12. A second surface process / a second supervisor is refused while one runs =='
-    $null = Open-Surface 45 600
+    # The agent accepts a new restriction only after the current one ended.
+    $relBefore = @(Get-Events 'RESTRICTION_RELEASED' | Where-Object { $_ -match 'reason=dev_release' }).Count
+    Write-Control (Release-Json 45)
+    $null = Wait-Until { @(Get-Events 'RESTRICTION_RELEASED' | Where-Object { $_ -match 'reason=dev_release' }).Count -gt $relBefore } 20000 'agent released request 44' 250
+    Start-Sleep -Seconds 2
+    $null = Open-Surface 46 600
     $child = Get-SurfacePid
-    Write-Host 'OK: a NEW restriction (request 45) is shown again after the user dismissed request 44'
+    Write-Host 'OK: the next restriction (request 46) is shown again after the user dismissed request 44'
     $second = Start-Process -FilePath $helper -ArgumentList 'surface', '--log-file', "`"$(Join-Path $work 'second.log')`"" -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'second.err.txt')
     $started.Add($second)
     $null = $second.Handle
@@ -594,11 +617,11 @@ try {
     $null = Wait-Until { @(Get-Sup 'supervisor_observed')[-1] -match 'verdict=free' } 20000 'supervisor saw FREE from the restarted agent'
     Assert-NothingFor 8000 'the restarted agent does not bring the old window back'
     Assert-True (@(Get-Sup 'surface_process_started').Count -eq $startedBefore) 'no surface process was started after the restart'
-    Assert-True ((Get-RestrictionState) -eq 'FREE') 'agent is FREE (request 45 is not replayed)'
+    Assert-True ((Get-RestrictionState) -eq 'FREE') 'agent is FREE (request 46 is not replayed)'
     $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 2 } 30000 'helper reports to the restarted agent'
 
     Write-Host '== 9a. Helper killed while its surface process is FROZEN -> the Job Object removes the window =='
-    $null = Open-Surface 46 600
+    $null = Open-Surface 47 600
     $child = Get-SurfacePid
     Assert-True ([KdSurface]::Suspend($child)) "surface process $child suspended (it cannot react to anything itself)"
     $t0 = Now-Ms
@@ -666,7 +689,7 @@ try {
         Assert-True ($s.Surfaces -eq 1 -and $s.All -eq 2) 'steady: exactly one helper and one surface process'
     }
     Assert-True (@(Get-Sup 'surface_process_started').Count -eq 1) 'steady: the same surface process the whole time (no restarts)'
-    $id = 47
+    $id = 48
     for ($c = 1; $c -le 4; $c++) {
         Write-Control (Release-Json $id); $id++
         $null = Wait-Window $false 20000 "cycle ${c}: window closes"
@@ -695,7 +718,7 @@ try {
     Assert-True ($final -match 'user_version=2 integrity=ok') 'final database intact'
     Assert-True (@(Get-AgentLog | Where-Object { $_ -match 'screen_time_flush_failed|RESTRICTION_STORE_ERROR|DB_MIGRATION_FAILED|DB_BACKUP_FAILED' }).Count -eq 0) 'no storage errors'
     Assert-True (@(Get-AgentLog | Where-Object { $_ -match 'event=client_disconnected ' -and $_ -match 'outcome=(TooManyErrors|MessageTooLarge)' }).Count -eq 0) 'no helper connection was closed by the agent for errors'
-    Assert-True (@(Get-Events 'RESTRICTION_APPLIED').Count -eq 8) 'exactly eight restrictions were applied (42, 44, 45, 46, 48, 50, 52, 54): no helper or surface process applied any'
+    Assert-True (@(Get-Events 'RESTRICTION_APPLIED').Count -eq 8) 'exactly eight restrictions were applied (42, 44, 46, 47, 49, 51, 53, 55): no helper or surface process applied any'
     Assert-True (-not [KdSurface]::Exists($windowClass) -and @(Get-SurfaceProcs).Count -eq 0) 'no surface window and no surface process is left'
     $script:failed = $false
     Write-Host 'RESULT: all checks passed'
