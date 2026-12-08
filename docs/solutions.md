@@ -337,3 +337,16 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **İkinci betik kusuru ([48025519183](https://github.com/mehmetakarim/Kindora/actions/runs/48025519183)):** betik, `GET_SCREEN_TIME` günlük toplamının birkaç saniyede büyümesini bekliyordu. Motor süreyi girdi sınırı modeliyle **gecikmeli** atar; toplam o sürede sabit kalabilir. Denetim "motor hesaplamayı sürdürüyor, rapor kabul ediyor, depolama sağlıklı, toplam azalmıyor" olarak değiştirildi.
 - **İlgili görev, dosya veya commit:** TASK-010 (E.5B); `ci/p1e5b-restriction-ipc.ps1`.
 
+### OBS-014 — BUG-012 uçtan uca testinde **yeni** helper bir kez kendiliğinden yeniden bağlandı (açık, 2026-12-08)
+
+- **Belirti:** [windows-bug012 48047901475](https://github.com/mehmetakarim/Kindora/actions/runs/48047901475) (`7617176`, dal `wp-e6a`), "Uçtan uca yarış + süreç temizliği testleri (5 tekrar)" adımının 2. tekrarında `bridge_shows_screen_time_after_a_delayed_engine_start`: `köprü yeniden bağlanmadan kurtarmalıydı — left: 2, right: 1`. Aynı dalda yeniden çalıştırma [48049744695](https://github.com/mehmetakarim/Kindora/actions/runs/48049744695) ve aynı commit'in diğer tekrarları PASS.
+- **Bilinenler:**
+  - Test, **düzeltilmiş** helper'ı köprü kipinde, başlangıç kapılı konsol agent'ıyla çalıştırır. Kapı açıldıktan sonra kullanım süresi geldi (düzeltme çalıştı) ama bağlantı bir kez yenilenmişti.
+  - Bu yolda P1.E.6A kodu çalışmaz (ekran yalnız `activity --dev-restriction-surface` ile başlar). İlişki olmadığı **kanıtlanmadı**.
+  - Hata bütçesiyle açıklanmıyor: kapı açılana kadar helper en çok 3 `UNAVAILABLE` hatası alır (sınır 5); `GET_RESTRICTION` bütçe tüketmez.
+  - Biçim, OBS-013 (yukarıda)'teki ilk olayla aynıdır: kapı açıldıktan **sonra**, kendiliğinden tek bir yeniden bağlanma. OBS-013'te eski helper'da, burada yeni helper'da görüldü; yani olay helper sürümüne bağlı görünmüyor.
+- **Bilinmeyen (kök neden):** bağlantının neden kapandığı. Test agent ve helper'ın stderr çıktısını atıyor; kopma nedeni (`client_disconnected … outcome=…`) kaydedilmedi. Adaylar (hiçbiri doğrulanmadı): helper'ın 3 sn'lik yanıt zaman aşımı (yoğun çalıştırıcı veya motor başlarken agent'ın yanıtı gecikiyorsa); agent tarafında motorun ilk adımındaki bir gecikme.
+- **Sıklık:** bugün bu test, 5'er tekrarla en az 15 `windows-bug012` çalıştırmasında koştu; bu tek başarısızlık görüldü. Oran küçük ama sıfır değil.
+- **Etki:** ürün açısından köprü yeniden bağlanıp süreyi gösterdi (kullanıcıya görünen sonuç doğru). Test ise "yeniden bağlanmadan" koşulunu arıyor; bu koşul BUG-012 düzeltmesinin kanıtıdır ve gevşetilmemelidir.
+- **Durum:** açık. **Kod veya test değiştirilmedi** (ilgisiz değişiklik yapılmaz; ayrı karar). Öneri: testin agent ve köprü stderr çıktısını saklayıp başarısızlıkta yazdırması (yalnız tanılama); neden görülünce ya zaman aşımı/gecikme düzeltilir ya da `ci/bug012-bridge-race.ps1`'deki gibi "birden çok bağlantı = geçersiz ölçüm" sınıflandırması bu teste de uygulanır.
+- **İlgili görev, dosya veya commit:** TASK-011; `crates/windows-agent/tests/screen_time_e2e.rs`, `crates/windows-session/src/lib.rs` (`response_timeout`).

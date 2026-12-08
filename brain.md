@@ -100,6 +100,7 @@
 - **E.4/E.5A açık riskler:** üst klasör DACL'i değerlendirilmez; kurulum betiği sahipliği açıkça ayarlamalı (aksi hâlde istek reddedilir — güvenli yön). İşaret kalıcı yükselir: çok büyük `request_id` veya okunamayan kayıt sonraki istekleri reddettirir (kısıtlama yok); kurtarma yönetici eylemi (satırı silmek), betiği yok. Yayımlanmış P1.D ikilisi v2 dosyada kalıcı çalışmaz; veriyle geri dönüş yedeği yerine koymakla olur.
 - **E.5B açık riskler:** köprü anlık görüntüsü en çok ~3 sn eskidir (süre gösterecek arayüz hesaba katmalı); `request_id` ve dönem etiketi yalnız tanılama içindir; okuyucusu takılı kalan masaüstünde köprü bloke olabilir ([NOTE-013](docs/solutions.md), sınanmadı).
 - **E.6A açık riskler:** süreç tamamen donarsa pencere kalabilir (watchdog süreç içidir); watchdog sonlandırması ölçümü de durdurur (aynı süreç). Küçük pencerede zararsız; tam ekranda (E.6B) ana risk — ekran ayrı sürece taşınmalı.
+- **OBS-014 (açık):** BUG-012 uçtan uca testinde yeni helper kapılı agent'ta bir kez kendiliğinden yeniden bağlandı (5 tekrardan 1'i; yeniden çalıştırma PASS). Kök neden bilinmiyor; test kopma nedenini kaydetmiyor. [docs/solutions.md](docs/solutions.md).
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
