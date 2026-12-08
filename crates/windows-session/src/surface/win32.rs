@@ -160,13 +160,15 @@ fn register_class() {
     }
 }
 
-/// Pencereyi oluşturur ve odak almadan gösterir.
+/// Pencereyi oluşturur; **göstermez**. Çağıran önce kaydı günceller, sonra
+/// [`show_window`] ile gösterir: pencereyi görünür bulan herkes tutarlı bir
+/// iç durum görür.
 fn create_window() -> HWND {
     let class = wide(WINDOW_CLASS);
     let title = wide(WINDOW_TITLE);
     // SAFETY: dizeler çağrı boyunca yaşar; üst pencere ve menü yok.
     unsafe {
-        let hwnd = CreateWindowExW(
+        CreateWindowExW(
             WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
             class.as_ptr(),
             title.as_ptr(),
@@ -179,12 +181,14 @@ fn create_window() -> HWND {
             std::ptr::null_mut(),
             GetModuleHandleW(std::ptr::null()),
             std::ptr::null(),
-        );
-        if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-        hwnd
+        )
     }
+}
+
+/// Pencereyi odak almadan gösterir.
+fn show_window(hwnd: HWND) {
+    // SAFETY: kendi penceremiz, bu iş parçacığında oluşturuldu.
+    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
 }
 
 fn stalled(path: &Option<std::path::PathBuf>, shutdown: &AtomicBool) -> bool {
@@ -236,6 +240,7 @@ fn ui_tick(inner: &Inner, opts: &SurfaceOptions, hwnd: &mut HWND) {
                     c.window_shown();
                     c.stats.windows_created
                 });
+                show_window(created);
                 log_event(
                     "surface_shown",
                     &[
