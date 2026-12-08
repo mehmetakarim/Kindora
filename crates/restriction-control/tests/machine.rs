@@ -140,7 +140,9 @@ fn invalid_files_never_reach_the_machine() {
         assert!(!m.is_restricted());
     }
 
-    // Süren kısıtlama da geçersiz dosyadan etkilenmez (ne uzar ne kalkar).
+    // Ayrıştırıcı düzeyinde: geçersiz dosya istek üretmez, süre uzamaz. (Agent
+    // ayrıca ADR-0016 §4 gereği geçersiz dosyada etkin kısıtlamayı kaldırır;
+    // bkz. windows-agent/tests/restriction_runtime.rs.)
     submit(&mut m, &file("apply", 9, r#","duration_secs":300"#), &at(0)).unwrap();
     let d = deadline(&m);
     for bytes in &invalid {
@@ -177,9 +179,10 @@ fn release_file_ends_the_restriction_and_is_idempotent() {
 #[test]
 fn stale_apply_file_after_expiry_is_a_documented_e5_concern() {
     // Çekirdek, süresi dolmuş bir isteğin kimliğini hatırlamaz: aynı dosya
-    // yerinde kalırsa aynı kimlikle yeniden uygulanır. Bu, P1.E.5'te agent'ın
-    // "işlenen son request_id" kaydını tutmasını gerektirir (ADR-0016 §15).
-    // Test bu davranışı sabitler ki entegrasyon bunu görmezden gelmesin.
+    // yerinde kalırsa aynı kimlikle yeniden uygulanır. Bu yüzden agent kalıcı
+    // bir yüksek su işareti tutar (P1.E.5A, ADR-0016 §16.1); tekrar oynatma
+    // koruması çekirdekte değil `restriction-store::PersistedMachine::submit`
+    // içindedir. Test çekirdeğin bu sınırını sabitler.
     let mut m = RestrictionMachine::new(RestrictionPolicy::DEFAULT);
     let bytes = file("apply", 4, r#","duration_secs":60"#);
     submit(&mut m, &bytes, &at(0)).unwrap();

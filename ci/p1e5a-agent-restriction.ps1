@@ -21,6 +21,7 @@ $dataDir = 'C:\Windows\ServiceProfiles\LocalService\AppData\Local\Kindora'
 $db = Join-Path $dataDir 'kindora.db'
 $agentLog = 'C:\Windows\ServiceProfiles\LocalService\AppData\Local\Temp\kindora-agent-dev.log'
 $Fixture = (Resolve-Path $Fixture).Path
+$work = Join-Path $env:TEMP ("kindora-p1e5a-" + $PID)
 $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
 $dirSddl = 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AU)'
 $fileSddl = 'O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x1200a9;;;AU)'
@@ -67,6 +68,8 @@ function Start-Agent {
     $null = Wait-Until { @(Get-AgentLog | Where-Object { $_ -match 'event=agent_started ' }).Count -gt $before } 20000 'agent_started'
     $null = Wait-Until { @(Get-Events 'AGENT_START').Count -gt $script:starts } 20000 'AGENT_START event'
     $script:starts = @(Get-Events 'AGENT_START').Count
+    $last = (Get-Events 'AGENT_START')[-1]
+    if ($last -notmatch 'persistent=true') { throw "agent store is not persistent: $last" }
 }
 function Stop-Agent {
     if ((Get-Service $svc).Status -ne 'Stopped') {
@@ -74,10 +77,21 @@ function Stop-Agent {
         $null = Wait-Until { (Get-Service $svc).Status -eq 'Stopped' } 30000 'service Stopped'
     }
 }
+# Inspects a COPY of the database. Opening the live file as an administrator
+# creates -wal/-shm files that the LocalService agent cannot open afterwards
+# (observed: "unable to open database file" -> in-memory fallback).
 function Inspect([string]$path) {
-    $out = (& $Fixture inspect $path | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) { throw "inspect failed: $out" }
-    return $out
+    $scratch = Join-Path $work ([Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $scratch | Out-Null
+    try {
+        foreach ($suffix in @('', '-wal', '-shm')) {
+            if (Test-Path -LiteralPath ($path + $suffix)) { Copy-Item -LiteralPath ($path + $suffix) -Destination $scratch }
+        }
+        $out = (& $Fixture inspect (Join-Path $scratch (Split-Path $path -Leaf)) | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "inspect failed: $out" }
+        return $out
+    }
+    finally { Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue }
 }
 # Writes the control file with a secure owner and DACL (admin-only write).
 function Write-Control([string]$json) {
@@ -95,6 +109,7 @@ function Release-Json([int]$id) {
 function Applied-Count { return @(Get-Events 'RESTRICTION_APPLIED').Count }
 
 $script:starts = 0
+New-Item -ItemType Directory $work -Force | Out-Null
 $createdData = -not (Test-Path $dataDir)
 Assert-True (-not (Test-Path $dir)) 'install directory does not exist yet'
 Assert-True ($null -eq (Get-Service $svc -ErrorAction SilentlyContinue)) 'service does not exist yet'
@@ -258,5 +273,6 @@ finally {
     if (Test-Path $dir) { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
     if ($createdData -and (Test-Path $dataDir)) { Remove-Item -Recurse -Force $dataDir -ErrorAction SilentlyContinue }
     if (Test-Path $agentLog) { Remove-Item -Force $agentLog -ErrorAction SilentlyContinue }
+    if (Test-Path $work) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
 }
 exit 0

@@ -5,7 +5,8 @@
   - P1.E.2 (saf durum makinesi) uygulandı ve doğrulandı: §13.
   - Zaman güvenliği kararları (dönem değişiminde serbest bırakma, dönem = agent süreç ömrü) ve P1.E.3 (SQLite v2 adaptörü): §14.
   - P1.E.4 (DEV denetim dosyası: katı ayrıştırma + Windows dosya/ACL güveni; agent'a bağlı değil): §15.
-  - Sonraki her adım (E.5 ve ötesi) ayrı kullanıcı onayı ister.
+  - P1.E.5A (agent entegrasyonu: tekrar oynatma koruması, çalışma dönemi, yedekli v2 geçişi; ekran ve IPC yok): §16.
+  - Sonraki her adım (E.5B ve ötesi) ayrı kullanıcı onayı ister.
   - Geçmiş: 2026-10-31'de taslak olarak yazıldı; E.0 ön kapısı (D-1…D-10) 2026-10-31'de, mimari yönü 2026-12-07'de kullanıcı tarafından onaylandı. "Onay bekliyor" ifadeleri bu tarihten sonra geçerli değildir.
 - **Karar türü:** Teknik uygulama yöntemi (PoC)
 - **İlgili belgeler:** [P1.E planı](../plans/p1e-proposal.md), [ADR-0001](0001-kindora-kullanim-kilidi-ana-kontrol.md), [ADR-0012](0012-mevcut-windows-hesabinda-calisma.md), [ADR-0014](0014-yerel-kullanim-suresi-motoru.md), [ADR-0015](0015-bagimsiz-session-helper-ve-oturum-acilisi.md), [T0-A](../feasibility/T0-A-kindora-lock.md)
@@ -447,7 +448,7 @@ Kod: `crates/restriction-control`. **Agent bu crate'i kullanmaz.** Dosyayı izle
 - Bilinmeyen alan, eksik zorunlu alan, yanlış tür, bilinmeyen sürüm ve bilinmeyen işlem reddedilir.
 - Süre yalnız tamsayıdır (`600.0`, `6e2`, metin reddedilir); `≤ 0` ve `> 1800` reddedilir, **kısaltılarak kabul edilmez**; `i64`/`u64` taşan değerler reddedilir.
 - Her hata sabit, makine tarafından ayrıştırılabilir bir koda sahiptir (`ControlError::code`, `FileError::code`, `SecurityRejection::code`).
-- Geçersiz dosya durum makinesine **hiç ulaşmaz**: ne kısıtlama başlatır ne süren kısıtlamayı uzatır veya kaldırır.
+- Geçersiz dosya durum makinesine **istek olarak hiç ulaşmaz**: kısıtlama başlatamaz ve süren kısıtlamayı uzatamaz. Agent entegrasyonunda (§16.5) §4 matrisi uygulanır: geçersiz veya güvensiz dosya, etkin kısıtlamayı **kaldırır**.
 
 ### 15.3 Windows dosya güveni modeli
 
@@ -497,7 +498,7 @@ Denetim sırası (`windows::open_validated`); hepsi **açık tanıtıcı** üzer
   - Windows Home / Windows 11 istemci sürümü; ReFS, FAT, ağ sürücüsü.
   - Agent entegrasyonu, dosya izleme, gerçek kısıtlama.
 
-### 15.6 E.5 için kalan işler (başlamadı; ayrı onay ister)
+### 15.6 E.5 için kalan işler (2026-12-08 itibarıyla; P1.E.5A'da ele alınanlar için §16)
 
 - Agent'ın denetim dosyasını **kendi klasöründen** okuması (yoklama aralığı, `file_busy` ve geçici hatalarda yeniden deneme, hata olayları).
 - İşlenen son `request_id` değerinin kalıcı tutulması (yeniden oynatma ve dosya yerinde kaldığında yeniden uygulama).
@@ -505,3 +506,118 @@ Denetim sırası (`windows::open_validated`); hepsi **açık tanıtıcı** üzer
 - Çalışma dönemi kimliğinin üretimi ve SQLite v2'ye geçiş (yedek ve geri dönüş prosedürüyle; §14.4).
 - `GET_RESTRICTION` salt okunur IPC'si (plan E.5) ve helper ekranı (E.6) bu adımlara bağlıdır.
 - Kurulum betiğinin klasör ve dosya sahipliğini / DACL'ini açıkça kurması ve doğrulaması (E.8).
+
+## 16. P1.E.5A — Agent entegrasyonu, tekrar oynatma koruması ve güvenli SQLite etkinleştirmesi (2026-12-08)
+
+Kod: `crates/windows-agent/src/restriction.rs` (çalışma zamanı), `crates/restriction-store` (işaret kaydı, yedek), `crates/screen-time/src/store.rs` (v2 uyumluluğu).
+
+**Bu aşamada `Restricted` yalnız agent'ın iç durumudur.** Pencere, oturum kilidi, girdi müdahalesi, `GET_RESTRICTION` IPC'si ve masaüstü gösterimi yoktur. Durum yalnız olay kayıtlarında ve `restriction_state` satırında görünür.
+
+### 16.1 Tekrar oynatma koruması — karar
+
+İki yaklaşım değerlendirildi:
+
+| | A — Monoton artan istek numarası | B — İşlenmiş istek kayıtları |
+|---|---|---|
+| Kalıcı veri | Tek sayı: işlenen en büyük `request_id` | Kimlik başına bir satır |
+| Kural | `request_id <= işaret` → uygulanmaz | Kimlik listede varsa uygulanmaz |
+| Şema etkisi | Mevcut tek satıra sığar | Yeni tablo (şema v3) + saklama/temizleme politikası |
+| Atomiklik | İşaret ve durum aynı satırda → tek yazma | İki tablo → transaction tasarımı gerekir |
+| Sınırsız büyüme | Yok | Var (temizleme, eski kimliği yeniden geçerli kılabilir) |
+| Operatöre yük | Kimlikler **artan** olmalı | Kimlikler yalnız benzersiz olmalı |
+
+**Karar: A.** PoC için en küçük güvenli çözümdür: büyümez, temizleme gerektirmez, eski bir kimliği hiçbir koşulda yeniden geçerli kılmaz ve mevcut tabloya sığar.
+
+- **Kural:** güven denetiminden geçmiş bir isteğin `request_id` değeri kalıcı işaretten **büyük** olmalıdır. Değilse hiçbir şey yapılmaz (`RESTRICTION_REQUEST_REPLAYED`, bir kez kaydedilir).
+- **Kapsam:** `apply` ve `release` aynı işareti paylaşır. Eski bir `release` yeni bir kısıtlamayı kaldıramaz; eski bir `apply` yeniden başlatamaz.
+- **Tüketim:** kimlik, sonuç ne olursa olsun **bir kez** tüketilir — kabul, çekirdek reddi (ör. sürerken gelen ikinci istek) veya yazma hatası. Reddedilen istek, kısıtlama bitince "sıradaki" olarak uygulanamaz; art arda kısıtlama zinciri kurulamaz.
+- **Bağımsızlık:** işaret etkin kısıtlamadan bağımsızdır. Kısıtlama bitince satır **silinmez**; durum serbest olarak yazılır, işaret kalır.
+- **Dosyanın silinmesi / yeniden oluşturulması:** işaret dosyaya değil kimliğe bağlıdır; aynı veya daha küçük kimlik yine reddedilir.
+- **Operatör kuralı (şema değişmedi, anlam sıkılaştı):** `request_id` her yeni istekte artmalıdır (ör. Unix zamanı). §15.1'deki "benzersiz kimlik" bu aşamadan itibaren "kesin artan kimlik" olarak okunur. Büyük bir kimlik (ör. `2^64−1`) kullanılırsa sonraki bütün istekler reddedilir; kurtarma §16.6.
+
+### 16.2 SQLite kalıcılığı ve şema etkisi
+
+- **SQL şeması değişmedi.** `PRAGMA user_version` 2'dir; tek ek tablo `restriction_state`'tir (P1.E.3). Yeni tablo, yeni sütun veya yeni şema sürümü **yok**.
+- **Değişen: satırın kayıt biçimi.** `restriction_state.state_version` 1 → 2. Sürüm 2 bir zarftır:
+
+  ```json
+  {"version":2,"last_request_id":42,"state":"{\"version\":1,\"restriction\":null}"}
+  ```
+
+  - `state`: çekirdeğin (P1.E.2) katı JSON kaydı, **metin olarak** gömülüdür; çekirdeğin doğrulaması aynen çalışır ve çekirdek kayıt sürümü (1) değişmedi.
+  - Zarf katı çözümlenir (bilinmeyen alan, eksik alan, yanlış tür → okunamaz).
+- **Uyumluluk etkisi:** sahada şema v2 veritabanı yoktur (agent bugüne kadar adaptörü kullanmadı), dolayısıyla taşınacak sürüm 1 kaydı da yoktur. Sürüm 1 satırı yine de okunur (işaret = kayıttaki kısıtlamanın kimliği). Yayımlanmış P1.D ikilisi v2 dosyada zaten kalıcı çalışmaz (§14.2); bu değişiklik onu etkilemez.
+- **Atomiklik:** işaret ve durum **tek satırda, tek `IMMEDIATE` transaction'da** yazılır. Ya ikisi de eski ya ikisi de yenidir.
+- **Yazma hatası:**
+  - İşaret bellekte yazmadan **önce** yükselir: yazma başarısız olsa da aynı istek bu süreçte bir daha uygulanmaz.
+  - Kısıtlama uygulanırken yazılamazsa kısıtlama hemen kalkar (`storage_recovered`); kalıcı olmayan kısıtlama sürdürülmez. Toplam kısıtlı süre uzamaz.
+  - Serbest bırakma yazılamazsa bellekteki serbest durum yetkilidir; kayıt sonraki adımlarda yeniden denenir. Diskte kalan etkin kayıt yeni dönemde `epoch_changed` ile kalkar; işaret uygulama anında yazıldığı için oradadır.
+- **Okunamayan kayıt:** işaret bilinmez. Hiçbir istek kabul edilmez (`RESTRICTION_REQUEST_REFUSED reason=ledger_unreadable`), kaydın **üzerine yazılmaz**. Güvenli yön: kısıtlama yok. Kurtarma §16.6.
+- **Açık nokta (kullanıcı kararı gerektirmedi, bilgi):** kayıt biçimi sürümünün artması SQL şema değişikliği değildir; yine de kalıcı biçim değişikliği olduğu için burada açıkça kaydedildi.
+
+### 16.3 Çalışma dönemi kimliği
+
+- Her agent süreci başlangıçta işletim sisteminin rastgele sayı üretecinden 64 bit alır (Windows: `BCryptGenRandom` + sistem üreteci; Unix geliştirme: `/dev/urandom`). PID, saat veya sayaç kullanılmaz.
+- Kimlik süreç ömrü boyunca sabittir; yeniden başlatmada değişir. 0 değeri kullanılmaz.
+- Üretilemezse özellik kapalı kalır (`RESTRICTION_DISABLED reason=epoch_unavailable`).
+- Varsayılan politika korunur (`resume_across_epoch = false`): yeni süreçte bulunan etkin kayıt `epoch_changed` ile kalkar. **Yeniden başlayan agent önceki kısıtlamayı sürdürmez ve başlangıçta hiçbir zaman kısıtlama uygulamaz.**
+- Yeni bir Windows boot kimliği veya ek sistem durumu kullanılmadı.
+
+### 16.4 Etkinleştirme, yedekleme ve geri dönüş
+
+- **Varsayılan kapalı.** Bayrak yokken agent P1.D davranışındadır: denetim dosyası okunmaz, şema değiştirilmez, yedek alınmaz.
+- **Bayraklar (DEV/CI; konsol ve servis `binPath`):**
+  - `--dev-restriction`: özelliği açar. Veritabanı v2 değilse özellik kapalı kalır (`reason=migration_not_enabled`).
+  - `--dev-restriction-migrate`: yalnız birincisiyle; v1 → v2 geçişine izin verir.
+- **Geçiş sırası:** şema sürümü doğrulanır → **yedek** → yedek doğrulanır → geçiş (tek transaction, §14.2). Yedek başarısızsa geçiş başlamaz; geçiş başarısızsa özellik kapalı kalır. Her iki durumda kullanım verisi olduğu gibi kalır ve ölçüm sürer.
+- **Yedek:** `VACUUM INTO` ile çalışan bağlantının tutarlı anlık görüntüsünden (WAL içeriği dahil) yeni bir veritabanı dosyası: `kindora.db.pre-v2-<zaman>.bak`, veritabanının klasöründe. Düz dosya kopyası kullanılmaz. Doğrulama: `integrity_check`, şema sürümü 1 ve kaynakla **içerik karması eşitliği**. Doğrulanamayan yedek silinir.
+- **Kullanım süresi deposu** artık şema v2'yi kalıcı açar (yalnız kendi v1 tablolarını okur/yazar; `restriction_state`'e dokunmaz). v3 ve üstü bilinmez: dosyaya yazılmaz, bellek içi çalışılır. Bayraksız yeni agent v2 dosyada ölçüme kalıcı devam eder.
+- **Geri dönüş sınırları:**
+  - **Yayımlanmış P1.D ikilisi** (`p1d-windows-test.1`) v2 dosyada bellek içi çalışır: geçmişi görmez, yeni süreyi kalıcı yazmaz, dosyaya dokunmaz (§14.2; CI'da yayımlanmış ikiliyle doğrulanır).
+  - P1.D'ye **veriyle** dönmek için: servis durdurulur, `kindora.db` yerine yedek konur (`-wal`/`-shm` dosyaları silinir). Geçişten sonra toplanan kullanım verisi kaybolur.
+  - v2 → v1 otomatik geçiş yoktur.
+- **Gerçek Lenovo veritabanında geçiş yapılmadı.** Mevcut P1.D kurulum betiği bayrak vermez.
+
+### 16.5 DEV dosyası yoklaması ve fail-open
+
+- **Yol:** yalnız agent'ın kendi çalıştırılabilir dosyasının klasörü. IPC'den, ortamdan veya kullanıcıdan yol alınmaz. Okuma P1.E.4 güven denetimiyle yapılır (§15.3).
+- **Aralık:** 5 sn. Dosya meşgulse (yazar henüz kapatmadı) 1 sn arayla en çok 3 kısa deneme, sonra olağan aralık. Hızlı yoklama veya sınırsız yeniden deneme yoktur.
+- **Olay kaydı:** aynı sonuç yinelendiğinde yeniden yazılmaz (ret, meşgul, tekrar oynatma bir kez). Ret olayları yalnız **kod** taşır (ör. `file_insecure:writable_by_untrusted`); yol, SID veya dosya içeriği yazılmaz.
+
+| Durum | Kısıtlama yokken | Kısıtlama sürerken | Olay |
+|---|---|---|---|
+| Dosya yok | Bir şey olmaz | **Kalkar** (§4) | `RESTRICTION_CONTROL_REMOVED` + `RELEASED reason=dev_release` |
+| Geçerli, yeni kimlik, `apply` | Uygulanır | Reddedilir (`already_restricted`), kimlik tüketilir | `REQUEST_PROCESSED`, `APPLIED` / `APPLY_REJECTED` |
+| Geçerli, yeni kimlik, `release` | Etkisiz, kimlik tüketilir | Kalkar | `RELEASED reason=dev_release` |
+| Geçerli, eski kimlik | Bir şey olmaz | Bir şey olmaz | `REQUEST_REPLAYED` (yalnız kısıtlama yokken, bir kez) |
+| Bozuk JSON / sınır dışı / güvensiz ACL / bağlantı | Başlatamaz | **Kalkar** (§4) | `RESTRICTION_DEV_REJECTED code=…`, `RELEASED reason=invalid_request` |
+| Dosya meşgul | Sınırlı yeniden deneme | Değişmez (geçici; süre zaten sınırlı) | `RESTRICTION_CONTROL_BUSY` |
+| Kalıcı depo yok / bozuk veritabanı / v1 (izin yok) / bilinmeyen şema | Özellik kapalı | — | `RESTRICTION_DISABLED reason=…` |
+| İşaret kaydı okunamıyor | İstek reddedilir | — | `RESTRICTION_LEDGER_UNREADABLE`, `REQUEST_REFUSED` |
+| Süre doldu / saat sapması / saat geri / zaman kanıtı yok | — | Kalkar | `RELEASED reason=expired` / `clock_changed` / … |
+| Agent yeniden başladı | Kısıtlama yok | (önceki süreçte) kalkar | `RELEASED reason=epoch_changed` |
+| Yazma hatası | Uygulanan kısıtlama hemen kalkar | Serbest durum yetkili | `RELEASED reason=storage_recovered`, `RESTRICTION_STORE_ERROR` |
+
+- Değişmeyenler: varsayılan 600 sn, mutlak sınır 1800 sn; günlük limit dolunca otomatik kısıtlama **yok**; LocalService yetkileri, IPC kimlik doğrulaması ve helper politikası aynı; Windows oturum kilidi, klavye kancası ve girdi müdahalesi yok.
+
+### 16.6 Açık riskler ve kurtarma
+
+- **Yönetici hesap (ADR-0012):** dosyayı, veritabanını, servisi ve bayrakları değiştirebilir; işaret kaydını silebilir. Engellenmez.
+- **İşaretin yükselmesi kalıcıdır.** Çok büyük bir `request_id` sonraki istekleri reddettirir; okunamayan kayıt bütün istekleri reddettirir. Her ikisi de güvenli yöndedir (kısıtlama yok). Kurtarma yalnız yönetici eylemidir: servis durdurulup `restriction_state` satırı silinir. Bunun için betik yoktur (E.8).
+- **Yazma hatası + yeniden başlatma:** kayıt hiç yazılamadıysa işaret diskte yükselmemiştir; agent yeniden başladıktan sonra aynı dosya **bir kez** uygulanabilir. İlk denemede kısıtlama fiilen sürmediği için toplam süre istenen süreyi aşmaz.
+- **Yoklama gecikmesi:** istek en çok ~5 sn sonra görülür; dosyanın kaldırılmasıyla serbest bırakma da aynı gecikmeye tabidir.
+- **"Dosya kaldırıldı → kalkar" kuralı** §4 matrisinden gelir ve güvenli yöndedir; ekran aşamasında (E.6) yeniden değerlendirilebilir.
+- **Kurulum:** P1.D kurulum betiği sahipliği/DACL'i açıkça kurmaz ve bayrak vermez (E.8). CI'da klasör ve dosya SDDL ile kurulur.
+- **Yedek dosyaları** otomatik silinmez (geçiş veritabanı başına bir kez olur).
+
+### 16.7 Doğrulama
+
+- **macOS + Windows CI (saf ve gerçek SQLite):** `restriction-store/tests/replay.rs` 13 test; `windows-agent/tests/restriction_runtime.rs` 16 test (benzetimli denetim kaynağı ve saat; ikisi gerçek agent iş parçacığıyla). P1.E.3 testleri yeni kayıt biçimine uyarlandı.
+- **Windows CI, gerçek `NT AUTHORITY\LocalService` servisi** (`ci/p1e5a-agent-restriction.ps1`): gerçek NTFS ACL'leri, gerçek servis yeniden başlatmaları, gerçek süre dolması. Sonuçlar: [TASK-010](../tasks.md).
+- **NOT RUN:** Lenovo; gerçek uyku/yeniden başlatma sırasında kısıtlama; güç kesintisi sırasında yedek/geçiş; ayrı standart hesap; ekran ve IPC (kapsam dışı).
+
+### 16.8 P1.E.5B için hazır olma
+
+- Agent'ta okunabilir bir iç durum var (`RestrictionRuntime::snapshot`: durum, neden, kimlik, kalan süre, son serbest bırakma nedeni). IPC'ye **açılmadı**.
+- E.5B'de kararlaştırılacaklar: `GET_RESTRICTION` yanıt şeması, özellik kapalıyken yanıt (`UNAVAILABLE` / kapalı durumu), köprü anlık görüntüsüne eklenmesi ve satır sınırı, helper'ın agent yokken davranışı (E.6 ile).
+

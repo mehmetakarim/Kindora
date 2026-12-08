@@ -63,7 +63,8 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - ADR-0016 mimari yönü kabul edildi; **E.2 saf durum makinesi tamam** (2026-12-07).
   - **E.3 SQLite v2 kalıcılık adaptörü tamam** (2026-12-07): macOS ve Windows CI regresyonunun tamamı PASS.
   - **E.4 DEV denetim dosyası ayrıştırması ve Windows dosya/ACL güveni kodlandı ve test edildi** (2026-12-08): macOS ve Windows CI sonuçları aşağıda.
-  - Çekirdek, adaptör ve denetim dosyası crate'i henüz agent'a, helper'a veya ekrana **bağlı değil**; dosya izlenmiyor, gerçek cihazda hiçbir kısıtlama etkin değil ve hiçbir veritabanı v2'ye yükseltilmedi. E.5+ ayrı onay bekliyor.
+  - **E.5A agent entegrasyonu ve güvenli kalıcılık kodlandı ve test edildi** (2026-12-08): tekrar oynatma koruması, çalışma dönemi, yedekli v2 geçişi; sonuçlar aşağıda.
+  - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme, IPC komutu yok. Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.5B+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
   - Kısıtlama yalnız DEV dosyasıyla uygulanır; varsayılan 10 dk, mutlak sınır 30 dk; fail-open; geçici Win32 kısıtlama ekranı.
@@ -90,9 +91,18 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Güvenlik kuralları (5 saf test): izin listesi; SID ve erişim maskesiyle karar.
     - Durum makinesiyle bütünleşme (7 test, yalnız testte): tekrarlanan dosya süreyi uzatmaz; farklı kimlik süren kısıtlamayı değiştiremez; geçersiz dosya makineye ulaşmaz; `release` → `AdminRelease`.
     - Gerçek Windows (12 test + LocalService betiği): aşağıda.
-  - [ ] E.5…E.10 (plan §8) — başlamadı. E.5 için kalan işler: [ADR-0016 §15.6](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+  - [x] **E.5A Agent entegrasyonu ve güvenli kalıcılık** — `crates/windows-agent/src/restriction.rs`, `crates/restriction-store`, `crates/screen-time/src/store.rs`. Tasarım: [ADR-0016 §16](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - Tekrar oynatma koruması: kalıcı yüksek su işareti (`request_id <= işaret` uygulanmaz); `apply` ve `release` kapsamda; işaret ve durum tek satırda atomik; kısıtlama bitince satır silinmez.
+    - SQL şeması değişmedi (v2, tek ek tablo); yalnız satırın kayıt biçimi sürümü 1 → 2.
+    - Çalışma dönemi: süreç başına işletim sistemi rastgele sayısı; yeniden başlayan agent kısıtlamayı sürdürmez.
+    - DEV dosyası: yalnız agent klasöründen, P1.E.4 güven denetimiyle; 5 sn yoklama, sınırlı yeniden deneme, yinelenmeyen olay kaydı.
+    - v1 → v2: yalnız `--dev-restriction-migrate` ile, doğrulanmış `VACUUM INTO` yedeğinden sonra.
+    - Kullanım süresi deposu şema v2'yi kalıcı açar; v3+ dosyaya yazılmaz.
+  - [ ] **E.5B Salt okunur IPC** (`GET_RESTRICTION` + köprü anlık görüntüsü) — başlamadı.
+  - [ ] **E.6 Win32 kısıtlama ekranı** — başlamadı.
+  - [ ] E.7…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
-- **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
+- **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `ci/p1e5a-agent-restriction.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `.github/workflows/windows-p1e5a.yml`, `crates/windows-agent/src/restriction.rs`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
 - **Doğrulama sonucu (E.1):**
   - **Windows CI `windows-p1e1`** (gerçek `CTRL_CLOSE_EVENT`): 3/3 CLEAN; Windows birim testi PASS.
   - **macOS:** kök Rust testleri, fmt, clippy (+ `windows-session` için Windows hedefi) PASS.
@@ -159,6 +169,42 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Lenovo: gerçek `C:\Program Files\KindoraDev` sahipliği ve DACL'i; Windows 11 / Home.
     - Ayrı bir standart Windows hesabıyla oturum açarak deneme (düşük yetki kısıtlı belirteçle taklit edildi).
     - Agent entegrasyonu, dosya izleme, IPC, ekran, gerçek kısıtlama.
+- **Doğrulama sonucu (E.5A, 2026-12-08):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (SQLite'sız crate'ler), `cargo test --workspace` PASS (189 test).
+  - **Zorunlu testlerin eşlemesi** (`R` = `restriction-store/tests/replay.rs`, `A` = `windows-agent/tests/restriction_runtime.rs`, `W` = Windows CI gerçek LocalService betiği):
+
+    | Madde | Test | Sonuç |
+    |---|---|---|
+    | İlk geçerli `apply` kabul | R `first_valid_apply_…`, A `valid_request_restricts_…`, W | __W__ |
+    | Aynı istek tekrarında işlem yok | R `first_valid_apply_…` (119 tekrar), W | __W__ |
+    | Süre dolduktan sonra aynı dosya yeniden başlatmaz | R `the_same_file_does_not_restart_…`, A, W | __W__ |
+    | Agent yeniden başlayınca eski istek uygulanmaz | R `processed_requests_survive_an_agent_restart`, A `restarting_the_agent_…`, W | __W__ |
+    | Önceden işlenmiş eski kimlik reddedilir | R `older_ids_are_refused_…`, W (kimlik 41) | __W__ |
+    | Yeni geçerli istek kabul edilir | R, A, W (kimlik 43, 44) | __W__ |
+    | Tekrarlanan `release` güvenli | R `release_requests_are_replay_protected_…`, A, W | __W__ |
+    | Yazma hatası süreyi uzatmaz | R `a_write_failure_never_lets_…`, R `a_failed_release_write_cannot_…` | PASS |
+    | Etkin kayıt temizlenirken replay kaydı korunur | R, A, W (`last_request_id=42 restricted=false`) | __W__ |
+    | DEV dosyası yokken kısıtlama yok | A `agent_start_never_restricts_…`, W | __W__ |
+    | Geçersiz JSON reddedilir | A `invalid_or_insecure_control_file_…`, W | __W__ |
+    | Güvensiz ACL reddedilir | A (benzetimli), W (gerçek: `Users` yazabiliyor) | __W__ |
+    | LocalService güvenli dosyayı okur | W (servis hesabı doğrulandı; kısıtlama uygulandı) | __W__ |
+    | Süreç başlangıcında benzersiz dönem | A `every_agent_start_gets_a_unique_epoch_…`, W (iki başlangıç, farklı kimlik) | __W__ |
+    | Agent yeniden başlayınca kısıtlama kalkar | A, W (`reason=epoch_changed`) | __W__ |
+    | Süre dolunca durum serbest | A, W (gerçek 15 sn) | __W__ |
+    | Bozuk SQLite güvenli ele alınır | A `unknown_or_broken_storage_…`, A `corrupt_restriction_record_…`, R `an_unreadable_record_…` | PASS |
+    | Yedekleme başarısızsa migration yok | A `failed_backup_means_no_migration_…`, R `backup_failures_…` | PASS |
+    | v1 verileri migration sonrası korunur | A `migration_takes_a_verified_backup_…`, R `backup_is_a_verified_consistent_snapshot_…` (WAL içeriği dahil), W | __W__ |
+    | Kısıtlama yokken P1.D ölçümü değişmez | A `agent_without_the_flag_measures_usage_exactly_as_before`, W (aşama 0), P1.A–D regresyonu | __W__ |
+    | Sınırlı yoklama / meşgul dosya | A `polling_is_slow_and_bounded`, A `busy_control_file_…` | PASS |
+    | Saat müdahalesi fail-open | A `clock_tampering_…` | PASS |
+
+  - **Windows CI `windows-p1e5a`** (doğrulama dalı `wp-e5a-agent`): __P1E5A__
+  - **Regresyon (Windows CI):** __REG__
+  - **NOT RUN:**
+    - Lenovo: kurulum, gerçek veritabanında geçiş, gerçek uyku / yeniden başlatma sırasında kısıtlama.
+    - Güç kesintisi sırasında yedek veya geçiş (SQLite transaction garantisine dayanır).
+    - Ayrı bir standart Windows hesabıyla deneme.
+    - `GET_RESTRICTION`, ekran, masaüstü gösterimi (kapsam dışı).
 - **Yayın durumu:** Yok (yeni prerelease oluşturulmadı).
 
 ### TASK-009 — P1.D: Bağımsız Session Helper ve güvenilir arka plan kullanım süresi

@@ -203,9 +203,10 @@ Kindora kullanım kısıtlamasının (ADR-0001) mevcut mimari üzerinde **yerel*
 | E.2 | `restriction` durum makinesi + §3.2 matrisi (saf modül) — **tamamlandı (2026-12-07)**: `crates/restriction`, 22 test; [ADR-0016 §13](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | Birim/benzetim testleri | E.0 |
 | E.3 | SQLite v2 migration — **kodlandı (2026-12-07)**: `crates/restriction-store`, 12 test; agent'a bağlı değil; [ADR-0016 §14](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | v1 → v2 kayıpsız migration testleri, v1 fixture | E.2 |
 | E.4 | DEV denetim dosyası + ACL denetimi — **kodlandı ve Windows CI'da test edildi (2026-12-08)**: `crates/restriction-control`; katı ayrıştırma + tanıtıcı tabanlı dosya/klasör güveni; agent'a bağlı değil; [ADR-0016 §15](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | Birim + Windows ACL testleri | E.2 |
-| E.5 | `GET_RESTRICTION` IPC + köprü snapshot | Protokol testleri, satır sınırı | E.2 |
-| E.6 | Helper `RestrictionSurface` (Win32) + agent yokken fail-open | Windows CI pencere testleri | E.5 |
-| E.7 | Masaüstü salt okunur tanılama | Vitest | E.5 |
+| E.5A | Agent entegrasyonu ve güvenli kalıcılık — **kodlandı ve Windows CI'da test edildi (2026-12-08)**: tekrar oynatma koruması (kalıcı yüksek su işareti), çalışma dönemi kimliği, güvenli DEV dosyası yoklaması, yedekli v2 geçişi; varsayılan kapalı, ekran ve IPC yok; [ADR-0016 §16](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) | Birim + gerçek LocalService CI | E.2, E.3, E.4 |
+| E.5B | Salt okunur IPC: `GET_RESTRICTION` + köprü snapshot — başlamadı | Protokol testleri, satır sınırı | E.5A |
+| E.6 | Win32 kısıtlama ekranı: helper `RestrictionSurface` + agent yokken fail-open — başlamadı | Windows CI pencere testleri | E.5B |
+| E.7 | Masaüstü salt okunur tanılama | Vitest | E.5B |
 | E.8 | `packaging/p1e` + Türkçe ölçüm rehberi + yönetici kurtarma rehberi | Paket | E.4, E.6 |
 | E.9 | `windows-p1e` CI uçtan uca + P1.A–D regresyonu | CI | E.8 |
 | E.10 | Lenovo ölçüm turu | Ölçüm tablosu | E.9 + kullanıcı onayı |
