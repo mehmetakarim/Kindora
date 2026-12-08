@@ -175,31 +175,44 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
     | Madde | Test | Sonuç |
     |---|---|---|
-    | İlk geçerli `apply` kabul | R `first_valid_apply_…`, A `valid_request_restricts_…`, W | __W__ |
-    | Aynı istek tekrarında işlem yok | R `first_valid_apply_…` (119 tekrar), W | __W__ |
-    | Süre dolduktan sonra aynı dosya yeniden başlatmaz | R `the_same_file_does_not_restart_…`, A, W | __W__ |
-    | Agent yeniden başlayınca eski istek uygulanmaz | R `processed_requests_survive_an_agent_restart`, A `restarting_the_agent_…`, W | __W__ |
-    | Önceden işlenmiş eski kimlik reddedilir | R `older_ids_are_refused_…`, W (kimlik 41) | __W__ |
-    | Yeni geçerli istek kabul edilir | R, A, W (kimlik 43, 44) | __W__ |
-    | Tekrarlanan `release` güvenli | R `release_requests_are_replay_protected_…`, A, W | __W__ |
+    | İlk geçerli `apply` kabul | R `first_valid_apply_…`, A `valid_request_restricts_…`, W | PASS |
+    | Aynı istek tekrarında işlem yok | R `first_valid_apply_…` (119 tekrar), W | PASS |
+    | Süre dolduktan sonra aynı dosya yeniden başlatmaz | R `the_same_file_does_not_restart_…`, A, W | PASS |
+    | Agent yeniden başlayınca eski istek uygulanmaz | R `processed_requests_survive_an_agent_restart`, A `restarting_the_agent_…`, W | PASS |
+    | Önceden işlenmiş eski kimlik reddedilir | R `older_ids_are_refused_…`, W (kimlik 41) | PASS |
+    | Yeni geçerli istek kabul edilir | R, A, W (kimlik 43, 44) | PASS |
+    | Tekrarlanan `release` güvenli | R `release_requests_are_replay_protected_…`, A, W | PASS |
     | Yazma hatası süreyi uzatmaz | R `a_write_failure_never_lets_…`, R `a_failed_release_write_cannot_…` | PASS |
-    | Etkin kayıt temizlenirken replay kaydı korunur | R, A, W (`last_request_id=42 restricted=false`) | __W__ |
-    | DEV dosyası yokken kısıtlama yok | A `agent_start_never_restricts_…`, W | __W__ |
-    | Geçersiz JSON reddedilir | A `invalid_or_insecure_control_file_…`, W | __W__ |
-    | Güvensiz ACL reddedilir | A (benzetimli), W (gerçek: `Users` yazabiliyor) | __W__ |
-    | LocalService güvenli dosyayı okur | W (servis hesabı doğrulandı; kısıtlama uygulandı) | __W__ |
-    | Süreç başlangıcında benzersiz dönem | A `every_agent_start_gets_a_unique_epoch_…`, W (iki başlangıç, farklı kimlik) | __W__ |
-    | Agent yeniden başlayınca kısıtlama kalkar | A, W (`reason=epoch_changed`) | __W__ |
-    | Süre dolunca durum serbest | A, W (gerçek 15 sn) | __W__ |
+    | Etkin kayıt temizlenirken replay kaydı korunur | R, A, W (`last_request_id=42 restricted=false`) | PASS |
+    | DEV dosyası yokken kısıtlama yok | A `agent_start_never_restricts_…`, W | PASS |
+    | Geçersiz JSON reddedilir | A `invalid_or_insecure_control_file_…`, W | PASS |
+    | Güvensiz ACL reddedilir | A (benzetimli), W (gerçek: `Users` yazabiliyor) | PASS |
+    | LocalService güvenli dosyayı okur | W (servis hesabı doğrulandı; kısıtlama uygulandı) | PASS |
+    | Süreç başlangıcında benzersiz dönem | A `every_agent_start_gets_a_unique_epoch_…`, W (iki başlangıç, farklı kimlik) | PASS |
+    | Agent yeniden başlayınca kısıtlama kalkar | A, W (`reason=epoch_changed`) | PASS |
+    | Süre dolunca durum serbest | A, W (gerçek 15 sn) | PASS |
     | Bozuk SQLite güvenli ele alınır | A `unknown_or_broken_storage_…`, A `corrupt_restriction_record_…`, R `an_unreadable_record_…` | PASS |
     | Yedekleme başarısızsa migration yok | A `failed_backup_means_no_migration_…`, R `backup_failures_…` | PASS |
-    | v1 verileri migration sonrası korunur | A `migration_takes_a_verified_backup_…`, R `backup_is_a_verified_consistent_snapshot_…` (WAL içeriği dahil), W | __W__ |
-    | Kısıtlama yokken P1.D ölçümü değişmez | A `agent_without_the_flag_measures_usage_exactly_as_before`, W (aşama 0), P1.A–D regresyonu | __W__ |
+    | v1 verileri migration sonrası korunur | A `migration_takes_a_verified_backup_…`, R `backup_is_a_verified_consistent_snapshot_…` (WAL içeriği dahil), W | PASS |
+    | Kısıtlama yokken P1.D ölçümü değişmez | A `agent_without_the_flag_measures_usage_exactly_as_before`, W (aşama 0), P1.A–D regresyonu | PASS |
     | Sınırlı yoklama / meşgul dosya | A `polling_is_slow_and_bounded`, A `busy_control_file_…` | PASS |
     | Saat müdahalesi fail-open | A `clock_tampering_…` | PASS |
 
-  - **Windows CI `windows-p1e5a`** (doğrulama dalı `wp-e5a-agent`): __P1E5A__
-  - **Regresyon (Windows CI):** __REG__
+  - **Windows CI `windows-p1e5a`** (doğrulama dalı `wp-e5a-agent`): [47957145103](https://github.com/mehmetakarim/Kindora/actions/runs/47957145103) PASS — Windows hedefli clippy, bütün birim/çalışma zamanı testleri ve gerçek `NT AUTHORITY\LocalService` servisiyle uçtan uca betik.
+    - Aşama 0 (bayrak yok): güvenli ve geçerli bir `apply` dosyası varken bile kısıtlama, yedek veya geçiş olayı yok; şema v1.
+    - Aşama 1 (`--dev-restriction`): `RESTRICTION_DISABLED reason=migration_not_enabled`; şema v1, yedek yok.
+    - Aşama 2 (+ `--dev-restriction-migrate`): `DB_BACKUP_CREATED` → `DB_MIGRATED from=1 to=2` → `RESTRICTION_ENABLED`; yedek sağlam, şema v1, içerik karması olaydakiyle aynı ve önceki iki çalışmanın kayıtlarını içeriyor.
+    - Dosya yok → kısıtlama yok. Bozuk JSON → `parse_error:invalid_json`; 1801 sn → `parse_error:duration_above_maximum`; `Users` yazabilen dosya → `file_insecure:writable_by_untrusted`. Hiçbiri kısıtlama başlatmadı; ret kayıtları yalnız kod taşıyor.
+    - Kimlik 42, 15 sn: yoklamadan ~5 sn sonra `RESTRICTION_APPLIED`; `RESTRICTION_RELEASED reason=expired consumed_ms=16007`. Dosya yerinde kaldı: yeniden başlamadı, tekrar oynatma **bir kez** kaydedildi.
+    - Servis yeniden başlatıldı: yeni dönem kimliği (`2b88…` → `f787…`), `last_request_id=42`, kısıtlama yok; ikinci yedek/geçiş yok. Dosya silinip aynı kimlikle yeniden oluşturuldu ve kimlik 41 denendi: uygulanmadı.
+    - Kimlik 43 uygulandı; servis yeniden başlatılınca `reason=epoch_changed`, yeniden uygulanmadı. Kimlik 44 uygulandı; `release` 45 → `reason=dev_release`; yinelenen `release` etkisiz.
+    - Son durum: şema v2, bütünlük tamam, `last_request_id=45 restricted=false`, depolama hatası yok, yedek değişmemiş; kullanım deposu v2'de kalıcı yazmayı sürdürdü (5 başlangıç / 5 duruş).
+    - İlk iki CI turu betik kusuruyla başarısız oldu, ürün kodu değişmedi: [47956221654](https://github.com/mehmetakarim/Kindora/actions/runs/47956221654) (veritabanı yerinde açıldı; agent güvenli yönde bellek içi kaldı — [NOTE-012](solutions.md)) ve [47956800538](https://github.com/mehmetakarim/Kindora/actions/runs/47956800538) (PowerShell tek elemanlı dizi).
+  - **Regresyon (Windows CI):** doğrulama dalı `wp-e5a-agent`, `e421de2` (sonraki commit yalnız belgeleri ve iş akışı tetikleyicisini değiştirdi). PASS: [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/47957910809), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/47957915537), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/47957921379), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/47957925718), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/47957930250), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/47957935685), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/47957940341).
+    - **`windows-bug012`: 3 çalıştırmadan 2'si PASS, 1'i FAIL** — [47957945351](https://github.com/mehmetakarim/Kindora/actions/runs/47957945351) ilk denemede FAIL, aynı commit'te yeniden çalıştırma PASS; bağımsız çalıştırma [47960896394](https://github.com/mehmetakarim/Kindora/actions/runs/47960896394) PASS.
+      - Düşen adım düzeltmeyi değil, **yayımlanmış eski P1.D helper'ıyla hatayı yeniden üretme gösterimini** ölçer: o turda eski helper yeniden bağlandı (`connections=2`) ve ikinci bağlantıda süreyi gösterdi; betik "hiç göstermemeli" beklediği için durdu. Düzeltilmiş helper turları o denemede çalışmadı.
+      - Zamanlamaya bağlı bir test kusuru olarak kaydedildi ([OBS-013](solutions.md)); betik ve ürün kodu **değiştirilmedi** (ayrı karar).
+    - `main` üzerindeki çalıştırmalar push sonrasında ayrıca izlenir.
   - **NOT RUN:**
     - Lenovo: kurulum, gerçek veritabanında geçiş, gerçek uyku / yeniden başlatma sırasında kısıtlama.
     - Güç kesintisi sırasında yedek veya geçiş (SQLite transaction garantisine dayanır).

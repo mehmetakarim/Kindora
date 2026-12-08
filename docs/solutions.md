@@ -288,3 +288,23 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Kök neden:** test, ikinci çağrının 40 ms'lik yeniden deneme alt sınırının **içinde** yapıldığını varsayıyordu. Yük altında iki çağrı arasında 40 ms'den fazla geçebiliyor. Ürün davranışı doğrudur.
 - **Çözüm:** bu test 500 ms alt sınırla çalışır (`fake_agent_with`). Ürün kodu değişmedi.
 
+### NOTE-012 — LocalService veritabanını yönetici olarak yerinde açmak, agent'ın dosyayı yeniden açmasını engelleyebiliyor (P1.E.5A CI)
+
+- **Belirti (GitHub `windows-2022`, [çalıştırma 47956221654](https://github.com/mehmetakarim/Kindora/actions/runs/47956221654)):**
+  - Servis durmuşken CI betiği `C:\Windows\ServiceProfiles\LocalService\AppData\Local\Kindora\kindora.db` dosyasını yönetici olarak salt okunur açtı (içerik özeti için).
+  - Sonraki servis başlangıcında agent `DB_UNAVAILABLE "unable to open database file"` yazdı, bellek içi çalıştı (`persistent=false`) ve kısıtlama özelliği `no_persistent_store` ile kapalı kaldı.
+- **Değerlendirme:**
+  - Agent güvenli yönde davrandı: ölçüm bellekte sürdü, kısıtlama uygulanmadı, dosya değiştirilmedi.
+  - Olası neden (**varsayım, ayrıca kanıtlanmadı**): WAL kipindeki veritabanını açan yönetici süreci `-wal` / `-shm` dosyalarını kendi sahipliğiyle oluşturdu; veri klasörünün korumalı DACL'i yüzünden LocalService bu dosyaları açamadı.
+- **Çözüm (doğrulandı, [çalıştırma 47957145103](https://github.com/mehmetakarim/Kindora/actions/runs/47957145103)):** betik veritabanını yerinde açmaz; dosyaları (`kindora.db`, varsa `-wal`, `-shm`) geçici klasöre kopyalayıp kopyayı inceler. Her servis başlangıcında `persistent=true` denetlenir.
+- **Kullanım notu:** tanılama için gerçek cihazdaki veritabanı da **kopyalanarak** incelenmelidir.
+
+### OBS-013 — `windows-bug012`: eski helper'la yeniden üretim adımı zamanlamaya bağlı (açık, 2026-12-08)
+
+- **Belirti:** [çalıştırma 47957945351](https://github.com/mehmetakarim/Kindora/actions/runs/47957945351) ilk denemede `FAILED: BUG-012 reproduced: old helper never shows screen time on that connection`; çıktı: `after gate snapshots=9 with_screen_time=1 connections=2`. Aynı commit'te yeniden çalıştırma ve bağımsız bir çalıştırma ([47960896394](https://github.com/mehmetakarim/Kindora/actions/runs/47960896394)) PASS (`with_screen_time=0 connections=1`).
+- **Değerlendirme:**
+  - Adım, **yayımlanmış** `p1d-windows-test.1` helper'ının hatayı gösterdiğini kanıtlamak içindir; düzeltilmiş helper'ı ölçmez.
+  - Eski helper o turda bağlantıyı yenilemiş; yeni bağlantıda "desteklenmiyor" bayrağı sıfırlandığı için süreyi göstermiş. Bu, BUG-012 kaydındaki bilinen sınırla uyumludur (hata bağlantı ömrüyle sınırlıdır). Yeniden bağlanmanın nedeni **araştırılmadı** (varsayım: yavaş çalıştırıcıda eski helper'ın bağlantı zaman aşımı).
+  - P1.E.5A değişikliğiyle ilişki bulunmadı: bayrak yokken agent'ın bu yolu değişmedi ve aynı commit 2/3 PASS verdi. İlişki olmadığı **kanıtlanmadı**.
+- **Durum:** açık. Öneri: betik, eski helper yeniden bağlandıysa (`connections > 1`) turu geçersiz sayıp yinelemeli. Değişiklik ayrı onayla yapılır.
+

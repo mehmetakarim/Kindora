@@ -609,6 +609,7 @@ Kod: `crates/windows-agent/src/restriction.rs` (çalışma zamanı), `crates/res
 - **"Dosya kaldırıldı → kalkar" kuralı** §4 matrisinden gelir ve güvenli yöndedir; ekran aşamasında (E.6) yeniden değerlendirilebilir.
 - **Kurulum:** P1.D kurulum betiği sahipliği/DACL'i açıkça kurmaz ve bayrak vermez (E.8). CI'da klasör ve dosya SDDL ile kurulur.
 - **Yedek dosyaları** otomatik silinmez (geçiş veritabanı başına bir kez olur).
+- **Veritabanını yerinde açmak:** yönetici, LocalService veri klasöründeki veritabanını doğrudan açarsa agent sonraki başlangıçta dosyayı açamayabilir; bu durumda ölçüm bellek içi sürer ve özellik kapalı kalır (güvenli yön). CI'da gözlendi: [NOTE-012](../solutions.md).
 
 ### 16.7 Doğrulama
 
