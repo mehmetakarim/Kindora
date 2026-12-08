@@ -79,7 +79,7 @@
 ## Son doğrulamalar (2026-12-08)
 
 - **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS (235 test).
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` sonuçları tamamlanmadan PASS sayılmaz.
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS.
 - **OBS-013:** `windows-bug012` betiği sağlamlaştırıldı (yeniden bağlanan eski helper = geçersiz ölçüm; sınır aşılırsa INCONCLUSIVE). Ayrıntı: [docs/solutions.md](docs/solutions.md).
 
 ## Çalıştırılmamış testler
