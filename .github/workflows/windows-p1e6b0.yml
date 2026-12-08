@@ -64,6 +64,7 @@ jobs:
           $left = @(Get-Process -Name 'kindora-helper', 'kindora-agent' -ErrorAction SilentlyContinue)
           if ($left.Count -ne 0) { Write-Host "kalan surecler: $($left | ForEach-Object { $_.Id })"; exit 1 }
           Write-Host 'OK: bilerek basarisiz olan test hicbir surec, servis veya pencere birakmadi'
+          exit 0
 
       - name: Gerçek LocalService agent'ı, arka plan helper'ı ve ayrı ekran süreci ile uçtan uca
         shell: pwsh
