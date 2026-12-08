@@ -8,7 +8,7 @@
 
 use ipc_protocol::{now_ms, ActiveRestriction, RestrictionState, RestrictionStatus};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_session::surface::win32::{
@@ -118,6 +118,8 @@ struct Rig {
     script: Arc<Mutex<Script>>,
     handle: Option<SurfaceHandle>,
     terminated_at: Arc<AtomicU64>,
+    /// Watchdog "sonlandır" dediği anda pencere görünür müydü.
+    visible_at_termination: Arc<AtomicBool>,
     base: Instant,
     stall: PathBuf,
 }
@@ -136,10 +138,17 @@ impl Rig {
         };
         let base = Instant::now();
         let terminated_at = Arc::new(AtomicU64::new(0));
-        let (flag, file) = (terminated_at.clone(), stall.clone());
+        let visible_at_termination = Arc::new(AtomicBool::new(false));
+        let (flag, file, seen) = (
+            terminated_at.clone(),
+            stall.clone(),
+            visible_at_termination.clone(),
+        );
         // Test süreci öldürülmez: "sonlandır" kararı kaydedilir ve takılma
         // kaldırılır (gerçek sonlandırma CI betiğinde sınanır).
         let terminate = Arc::new(move || {
+            // Takılma kaldırılmadan ÖNCE ölçülür: sonra UI pencereyi kapatır.
+            seen.store(visible(), Ordering::SeqCst);
             flag.store(base.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
             let _ = std::fs::remove_file(&file);
         });
@@ -148,6 +157,7 @@ impl Rig {
             script,
             handle: Some(handle),
             terminated_at,
+            visible_at_termination,
             base,
             stall,
         }
@@ -371,8 +381,8 @@ fn stalled_ui_thread_is_caught_by_the_watchdog_within_the_deadline() {
         "watchdog erken davrandı: {decided:?}"
     );
     assert!(
-        visible(),
-        "UI takılıyken pencere ancak süreç sonlandırılarak kalkar"
+        rig.visible_at_termination.load(Ordering::SeqCst),
+        "UI takılıyken pencere, watchdog karar verene kadar görünür kalır"
     );
     // Bu testte sonlandırma yerine takılma kaldırılır: UI toparlanır ve kapatır.
     wait("pencere kalkmadı", Duration::from_secs(5), || {
