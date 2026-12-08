@@ -406,11 +406,21 @@ try {
     Start-Sleep -Seconds 1
     Assert-True ((Get-Service $svc).Status -eq 'Running') 'agent service still running after the bridge closed'
     $s1 = Get-ScreenTime
-    Start-Sleep -Seconds 4
+    Start-Sleep -Seconds 3
+    # The agent still accepts a measurement after the bridge (its reporter) left.
+    $q = Invoke-Helper $helper 'report-activity'
+    Write-Host "report-activity after the bridge closed: exit=$($q.Code) $($q.Text)"
+    Assert-True ($q.Code -eq 0 -and $q.Text -match '"kind":"ACTIVITY_ACK","applied":true') 'agent accepts an activity report after the bridge closed'
+    Start-Sleep -Seconds 2
     $s2 = Get-ScreenTime
-    Assert-True ($s2.computed_at_ms -gt $s1.computed_at_ms) 'screen time engine keeps computing'
-    Assert-True ((Get-TotalSecs $s2) -gt (Get-TotalSecs $s1)) "accounted time keeps growing ($(Get-TotalSecs $s1) -> $(Get-TotalSecs $s2) s)"
+    Assert-True ($s2.computed_at_ms -gt $s1.computed_at_ms) "screen time engine keeps computing ($($s1.computed_at_ms) -> $($s2.computed_at_ms))"
+    Assert-True ($s2.measurement.source -eq 'SESSION_HELPER' -and $s2.measurement.last_report_age_ms -lt 15000) "the report is the engine's current measurement (age $($s2.measurement.last_report_age_ms) ms)"
+    # Time is attributed lazily (input-boundary model), so the totals need not
+    # grow within a few seconds; they must never shrink.
+    Assert-True ((Get-TotalSecs $s2) -ge (Get-TotalSecs $s1)) "accounted time does not shrink ($(Get-TotalSecs $s1) -> $(Get-TotalSecs $s2) s)"
     Assert-True ($s2.storage.persistent -eq $true -and $s2.storage.schema_version -eq 2) 'usage store is persistent on schema v2'
+    $h = Invoke-Helper $helper 'health'
+    Assert-True ($h.Code -eq 0 -and $h.Text -match '"name":"screen_time_engine","ok":true' -and $h.Text -match '"name":"local_storage","ok":true') 'health: screen time engine and local storage are OK'
     Assert-True ((Get-Restriction).state -eq 'FREE') 'state unchanged'
 
     Write-Host '== 10. Final state of the service =='
