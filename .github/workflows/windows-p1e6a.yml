@@ -48,6 +48,15 @@ jobs:
       - name: Ekran modeli ve gerçek Win32 penceresi testleri (betikli durum kaynağı)
         run: cargo test -p windows-session --locked -- --nocapture
 
+      # Pencere testleri gerçek iş parçacıkları ve gerçek zamanlamayla çalışır;
+      # zamanlamaya bağlı bir kusur tek çalıştırmada gizlenebilir.
+      - name: Gerçek pencere testleri (5 tekrar)
+        run: |
+          for i in 1 2 3 4 5; do
+            echo "== tekrar $i =="
+            cargo test -p windows-session --test surface_window --locked -- --nocapture
+          done
+
       - name: Derle (agent + helper + CI yardımcıları)
         run: |
           cargo build --workspace --locked
