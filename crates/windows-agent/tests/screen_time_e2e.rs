@@ -12,10 +12,10 @@
 
 use ipc_protocol::bridge::{decode_bridge_event, BridgeEvent};
 use ipc_protocol::{decode_response, Payload, PolicySource, PolicyStatus, ScreenTimeStatus};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -80,11 +80,233 @@ fn reap(child: &mut Child) {
     }
 }
 
-struct Agent(Child);
+// ---- OBS-014 tanılaması (yalnız test) -------------------------------------
+//
+// Agent ve köprünün stderr çıktısı ile köprü olayları, test sürecine göre
+// zaman damgasıyla toplanır. Borular ayrı iş parçacıklarında sürekli
+// boşaltılır (dolu boru alt süreci bloke etmesin). Kayıtlar yalnız süreç ve
+// bağlantı olaylarıdır; kullanıcı verisi veya gizli bilgi içermez.
+
+static T0: OnceLock<Instant> = OnceLock::new();
+
+/// Test sürecinin ilk çağrısından bu yana geçen süre (ms).
+fn ms() -> u64 {
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<(u64, String)>>>);
+
+impl Lines {
+    fn drain(stream: impl Read + Send + 'static) -> Lines {
+        let lines = Lines::default();
+        let sink = lines.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                sink.0.lock().unwrap().push((ms(), line));
+            }
+        });
+        lines
+    }
+
+    fn snapshot(&self) -> Vec<(u64, String)> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// `event=<name>` satırları.
+    fn events(&self, name: &str) -> Vec<(u64, String)> {
+        let key = format!("event={name} ");
+        self.snapshot()
+            .into_iter()
+            .filter(|(_, l)| format!("{l} ").contains(&key))
+            .collect()
+    }
+}
+
+/// `anahtar=değer` alanı; boşluk içeren değerler tırnaklıdır.
+fn field(line: &str, key: &str) -> Option<String> {
+    let start = line.find(&format!(" {key}="))? + key.len() + 2;
+    let rest = &line[start..];
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let mut out = String::new();
+        let mut escaped = false;
+        for c in quoted.chars() {
+            match (escaped, c) {
+                (true, c) => {
+                    out.push(c);
+                    escaped = false;
+                }
+                (false, '\\') => escaped = true,
+                (false, '"') => return Some(out),
+                (false, c) => out.push(c),
+            }
+        }
+        Some(out)
+    } else {
+        Some(rest.split_whitespace().next().unwrap_or("").to_string())
+    }
+}
+
+/// Bir bağlantı kopmasının nedeni: agent'ın kaydettiği sonuç ile köprünün
+/// bildirdiği neden birlikte değerlendirilir. Agent'ın kendi kararı
+/// (hata bütçesi, boşta kalma, çerçeve hatası) köprünün gördüğünden önceliklidir.
+fn classify_disconnect(agent_outcome: Option<&str>, bridge_reason: Option<&str>) -> &'static str {
+    let reason = bridge_reason.unwrap_or("");
+    match agent_outcome {
+        Some(o) if o.starts_with("TooManyErrors") => "agent_error_budget",
+        Some(o) if o.starts_with("IdleTimeout") => "agent_idle_timeout",
+        Some(o) if o.starts_with("MessageTooLarge") => "agent_frame_desync",
+        Some(o) if o.starts_with("Shutdown") => "agent_shutdown",
+        Some(o) if o.starts_with("Unauthorized") => "agent_unauthorized",
+        _ if reason.contains("response timeout") => "helper_response_timeout",
+        _ if reason.contains("protocol") => "helper_protocol_error",
+        Some(o) if o.starts_with("Broken") => "agent_broken_stream",
+        Some(o) if o.starts_with("PeerClosed") => "helper_closed",
+        _ if reason.contains("closed") => "agent_closed_no_record",
+        _ if reason.contains("connect failed") => "agent_not_listening",
+        _ => "unknown",
+    }
+}
+
+/// Test başarısız olursa (panik) toplanan tanılamayı yazdırır.
+#[derive(Default)]
+struct Diag {
+    sources: Mutex<Vec<(String, Lines)>>,
+    events: Mutex<Option<Events>>,
+    notes: Mutex<Vec<String>>,
+}
+
+type Events = Arc<Mutex<Vec<(u64, BridgeEvent)>>>;
+
+impl Diag {
+    fn agent(&self, name: &str, agent: &Agent) {
+        self.sources
+            .lock()
+            .unwrap()
+            .push((name.to_string(), agent.log.clone()));
+    }
+
+    fn bridge(&self, bridge: &Bridge) {
+        self.sources
+            .lock()
+            .unwrap()
+            .push(("bridge".to_string(), bridge.log.clone()));
+        *self.events.lock().unwrap() = Some(bridge.events.clone());
+    }
+
+    fn note(&self, text: String) {
+        self.notes
+            .lock()
+            .unwrap()
+            .push(format!("t={} {text}", ms()));
+    }
+
+    fn report(&self) -> String {
+        let mut out =
+            String::from("\n==== OBS-014 tanılama dökümü (t = test sürecine göre ms) ====\n");
+        for n in self.notes.lock().unwrap().iter() {
+            out.push_str(&format!("not: {n}\n"));
+        }
+        let sources = self.sources.lock().unwrap();
+        let mut outcomes: Vec<String> = Vec::new();
+        for (name, lines) in sources.iter() {
+            let all = lines.snapshot();
+            out.push_str(&format!("-- {name} stderr ({} satır) --\n", all.len()));
+            for (t, l) in all.iter().rev().take(120).rev() {
+                out.push_str(&format!("  t={t} {l}\n"));
+            }
+            if name != "bridge" {
+                out.push_str(&format!(
+                    "  bağlantı sayısı: açılan={} kapanan={}\n",
+                    lines.events("client_connected").len(),
+                    lines.events("client_disconnected").len()
+                ));
+                outcomes.extend(
+                    lines
+                        .events("client_disconnected")
+                        .iter()
+                        .filter_map(|(_, l)| field(l, "outcome")),
+                );
+            }
+        }
+        if let Some(events) = self.events.lock().unwrap().as_ref() {
+            out.push_str("-- köprü olayları --\n");
+            let mut drops = 0usize;
+            let mut connected = false;
+            for (t, e) in events.lock().unwrap().iter() {
+                match e {
+                    BridgeEvent::Snapshot(s) => out.push_str(&format!(
+                        "  t={t} snapshot screen_time={} rtt_ms={} restriction={}\n",
+                        if s.screen_time.is_some() {
+                            "var"
+                        } else {
+                            "yok"
+                        },
+                        s.round_trip_ms,
+                        s.restriction
+                            .as_ref()
+                            .map(|r| r.state.as_str())
+                            .unwrap_or("-")
+                    )),
+                    BridgeEvent::Link {
+                        state,
+                        attempt,
+                        reason,
+                        ..
+                    } => {
+                        out.push_str(&format!(
+                            "  t={t} link {state:?} attempt={attempt} reason={}\n",
+                            reason.as_deref().unwrap_or("-")
+                        ));
+                        let was_connected = connected;
+                        if *state == ipc_protocol::bridge::LinkState::Connected {
+                            connected = true;
+                        } else if reason.is_some() {
+                            connected = false;
+                        }
+                        if let (true, Some(r)) = (was_connected, reason) {
+                            out.push_str(&format!(
+                                "    KOPMA #{} sınıflandırma: {} (agent sonucu: {})\n",
+                                drops + 1,
+                                classify_disconnect(
+                                    outcomes.get(drops).map(String::as_str),
+                                    Some(r)
+                                ),
+                                outcomes
+                                    .get(drops)
+                                    .map(String::as_str)
+                                    .unwrap_or("kayıt yok")
+                            ));
+                            drops += 1;
+                        }
+                    }
+                    other => out.push_str(&format!("  t={t} {other:?}\n")),
+                }
+            }
+        }
+        out.push_str("==== döküm sonu ====\n");
+        out
+    }
+}
+
+impl Drop for Diag {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            // Boşaltma iş parçacıkları son satırları yetiştirsin.
+            thread::sleep(Duration::from_millis(300));
+            eprintln!("{}", self.report());
+        }
+    }
+}
+
+struct Agent {
+    child: Child,
+    log: Lines,
+}
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        reap(&mut self.0);
+        reap(&mut self.child);
     }
 }
 
@@ -103,36 +325,70 @@ impl Agent {
             "--dev-policy".into(),
             dir.join("policy.json").display().to_string(),
         ]);
-        let child = Command::new(agent_bin())
+        let mut child = Command::new(agent_bin())
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("agent spawn");
-        Agent(child)
+        let log = Lines::drain(child.stderr.take().unwrap());
+        Agent { child, log }
+    }
+
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Süreci belirtilen süre boyunca dondurur (yanıt veremez), sonra sürdürür.
+    /// Yalnız bu testin başlattığı süreç hedeflenir.
+    fn freeze_for(&self, d: Duration) {
+        #[cfg(unix)]
+        {
+            // SAFETY: kendi alt sürecimize sinyal.
+            unsafe { libc::kill(self.id() as i32, libc::SIGSTOP) };
+            thread::sleep(d);
+            // SAFETY: aynı.
+            unsafe { libc::kill(self.id() as i32, libc::SIGCONT) };
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[link(name = "ntdll")]
+            extern "system" {
+                fn NtSuspendProcess(process: *mut core::ffi::c_void) -> i32;
+                fn NtResumeProcess(process: *mut core::ffi::c_void) -> i32;
+            }
+            let handle = self.child.as_raw_handle();
+            // SAFETY: kendi alt sürecimizin geçerli tanıtıcısı.
+            assert_eq!(unsafe { NtSuspendProcess(handle) }, 0, "NtSuspendProcess");
+            thread::sleep(d);
+            // SAFETY: aynı.
+            assert_eq!(unsafe { NtResumeProcess(handle) }, 0, "NtResumeProcess");
+        }
     }
 
     fn stop(mut self) {
         #[cfg(unix)]
         {
             // SAFETY: kendi alt sürecimize sinyal; SIGINT → düzgün kapanış + son kayıt.
-            unsafe { libc::kill(self.0.id() as i32, libc::SIGINT) };
+            unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
         }
         #[cfg(windows)]
         {
             // Konsola Ctrl+C gönderilemez; sonlandırma = beklenmedik kapanış
             // (son kayıttan sonraki ≤15 sn kaybolabilir, iki kez sayılmaz).
-            let _ = self.0.kill();
+            let _ = self.child.kill();
         }
-        let _ = self.0.wait();
+        let _ = self.child.wait();
     }
 }
 
 struct Bridge {
     child: Child,
     stdin: Option<ChildStdin>,
-    events: Arc<Mutex<Vec<BridgeEvent>>>,
+    events: Events,
+    log: Lines,
 }
 
 impl Drop for Bridge {
@@ -151,24 +407,25 @@ impl Bridge {
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("bridge spawn");
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
+        let log = Lines::drain(child.stderr.take().unwrap());
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                sink.lock()
-                    .unwrap()
-                    .push(decode_bridge_event(&line).expect("valid event"));
+                let event = decode_bridge_event(&line).expect("valid event");
+                sink.lock().unwrap().push((ms(), event));
             }
         });
         Bridge {
             child,
             stdin,
             events,
+            log,
         }
     }
 
@@ -186,7 +443,7 @@ impl Bridge {
                 .unwrap()
                 .iter()
                 .rev()
-                .find_map(|e| match e {
+                .find_map(|(_, e)| match e {
                     BridgeEvent::Snapshot(s) => s.screen_time.clone().filter(|st| pred(st)),
                     _ => None,
                 });
@@ -201,7 +458,7 @@ impl Bridge {
             .unwrap()
             .iter()
             .rev()
-            .find_map(|e| match e {
+            .find_map(|(_, e)| match e {
                 BridgeEvent::Snapshot(s) => Some(s.clone()),
                 _ => None,
             });
@@ -345,7 +602,59 @@ fn bridge_events(bridge: &Bridge, pred: impl Fn(&BridgeEvent) -> bool) -> usize 
         .lock()
         .unwrap()
         .iter()
-        .filter(|e| pred(e))
+        .filter(|(_, e)| pred(e))
+        .count()
+}
+
+/// Köprünün **kurulmuş bir bağlantı için** bildirdiği kopma nedenleri
+/// (sırayla). İlk bağlantıdan önceki denemeler (agent henüz dinlemiyor) ve
+/// kopukken yinelenen başarısız denemeler kopma sayılmaz.
+fn bridge_drop_reasons(bridge: &Bridge) -> Vec<String> {
+    use ipc_protocol::bridge::LinkState;
+    let mut connected = false;
+    let mut out = Vec::new();
+    for (_, e) in bridge.events.lock().unwrap().iter() {
+        if let BridgeEvent::Link { state, reason, .. } = e {
+            match state {
+                LinkState::Connected => connected = true,
+                LinkState::Disconnected | LinkState::Unauthorized if connected => {
+                    connected = false;
+                    out.push(reason.clone().unwrap_or_default());
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Satır bu istemci sürecine mi ait? Unix geliştirme taşımasında eş PID'i
+/// bilinmez (`pid=-`); orada bütün bağlantılar sayılır.
+fn from_client(line: &str, client_pid: u32) -> bool {
+    match field(line, "pid").as_deref() {
+        Some("-") => true,
+        Some(pid) => pid == client_pid.to_string(),
+        None => false,
+    }
+}
+
+/// Agent'ın belirli bir istemci süreci için kaydettiği kopma sonuçları.
+fn agent_outcomes_for(agent: &Agent, client_pid: u32) -> Vec<String> {
+    agent
+        .log
+        .events("client_disconnected")
+        .iter()
+        .filter(|(_, l)| from_client(l, client_pid))
+        .filter_map(|(_, l)| field(l, "outcome"))
+        .collect()
+}
+
+fn agent_connects_for(agent: &Agent, client_pid: u32) -> usize {
+    agent
+        .log
+        .events("client_connected")
+        .iter()
+        .filter(|(_, l)| from_client(l, client_pid))
         .count()
 }
 
@@ -393,8 +702,11 @@ fn bridge_shows_screen_time_after_a_delayed_engine_start() {
         }
     };
 
+    let diag = Diag::default();
     let agent = Agent::start_with(&dir, &gated);
     let bridge = Bridge::spawn(&dir);
+    diag.agent("agent#1", &agent);
+    diag.bridge(&bridge);
 
     // 1. Yarış gerçekten oluştu: bağlantı var, agent kullanım süresi için
     //    UNAVAILABLE döndü. Birkaç döngü boyunca da öyle kalıyor.
@@ -408,10 +720,22 @@ fn bridge_shows_screen_time_after_a_delayed_engine_start() {
     );
     assert_eq!(bridge_events(&bridge, is_connected), 1);
     std::fs::write(&gate, b"go").unwrap();
+    let gate_opened = ms();
+    diag.note("kapı açıldı (1. agent)".into());
     // 2–3. Sonraki döngülerde, bağlantı kapanmadan kullanım süresi gelir.
     let st = bridge.wait_screen_time("gecikmeli başlangıç", Duration::from_secs(20), |s| {
         s.policy.source == PolicySource::DevFile
     });
+    diag.note(format!(
+        "ilk kullanım süresi: kapıdan {} ms sonra; agent motoru {} ms sonra serbest",
+        ms() - gate_opened,
+        agent
+            .log
+            .events("screen_time_start_released")
+            .first()
+            .map(|(t, _)| t.saturating_sub(gate_opened).to_string())
+            .unwrap_or_else(|| "?".into())
+    ));
     assert_eq!(st.policy.version, 1);
     assert_eq!(
         bridge_events(&bridge, is_connected),
@@ -422,6 +746,15 @@ fn bridge_shows_screen_time_after_a_delayed_engine_start() {
         bridge_events(&bridge, |e| matches!(e, BridgeEvent::Hello { .. })),
         1
     );
+    // OBS-014: aynı sonuç agent'ın kendi kaydıyla da doğrulanır — köprü için
+    // tek bağlantı açıldı ve hiçbiri kapanmadı.
+    assert_eq!(agent_connects_for(&agent, bridge.child.id()), 1);
+    assert_eq!(
+        agent_outcomes_for(&agent, bridge.child.id()),
+        Vec::<String>::new(),
+        "agent köprü bağlantısını kapattı"
+    );
+    assert_eq!(bridge_drop_reasons(&bridge), Vec::<String>::new());
 
     // 7. Agent yeniden başlar (motor yine kapalı başlar): bağlantı kurulur,
     //    önce UNAVAILABLE görülür, kapı açılınca kullanım verisi tekrar görünür.
@@ -430,6 +763,8 @@ fn bridge_shows_screen_time_after_a_delayed_engine_start() {
     agent.stop();
     std::fs::remove_file(&gate).unwrap();
     let agent = Agent::start_with(&dir, &gated);
+    diag.agent("agent#2", &agent);
+    diag.note("agent yeniden başlatıldı".into());
     wait("köprü yeniden bağlanmadı", 60, &|| {
         bridge_events(&bridge, is_connected) >= 2
     });
@@ -479,8 +814,8 @@ fn failing_test_does_not_leave_child_processes_behind() {
     let result = std::panic::catch_unwind(move || {
         let agent = Agent::start(&scratch);
         let bridge = Bridge::spawn(&scratch);
-        *seen.lock().unwrap() = (agent.0.id(), bridge.child.id());
-        assert!(alive(agent.0.id()) && alive(bridge.child.id()));
+        *seen.lock().unwrap() = (agent.id(), bridge.child.id());
+        assert!(alive(agent.id()) && alive(bridge.child.id()));
         panic!("bilerek: başarısız test benzetimi");
     });
     assert!(result.is_err());
@@ -497,4 +832,164 @@ fn failing_test_does_not_leave_child_processes_behind() {
         thread::sleep(Duration::from_millis(20));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn wait_until(what: &str, secs: u64, done: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed() < Duration::from_secs(secs), "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// OBS-014 kontrollü durum: bağlantıyı **agent** kapatır. Motor hiç başlamazsa
+/// köprünün `GET_SCREEN_TIME` istekleri `UNAVAILABLE` alır ve agent beşinci
+/// hatada bağlantıyı kapatır (bilinen BUG-012 artığı: hata bütçesi). Tanılama
+/// bunu agent'ın kararı olarak sınıflandırmalıdır; köprü zaman aşımı değildir.
+#[test]
+fn diagnostics_identify_an_agent_side_close() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("ks-diag-a-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("policy.json"), policy_json(1, 120)).unwrap();
+    let gate_arg = dir.join("engine.gate").display().to_string();
+    let diag = Diag::default();
+    // Kapı hiç açılmaz (motor en çok 60 sn sonra kendiliğinden başlar).
+    let agent = Agent::start_with(&dir, &["--dev-engine-start-gate", gate_arg.as_str()]);
+    let bridge = Bridge::spawn(&dir);
+    diag.agent("agent", &agent);
+    diag.bridge(&bridge);
+    let connected_at = Instant::now();
+    wait_until("köprü bağlanmadı", 30, || {
+        bridge_events(&bridge, is_connected) >= 1
+    });
+    wait_until("agent bağlantıyı kapatmadı", 45, || {
+        !agent_outcomes_for(&agent, bridge.child.id()).is_empty()
+    });
+    let outcomes = agent_outcomes_for(&agent, bridge.child.id());
+    wait_until("köprü kopmayı bildirmedi", 15, || {
+        !bridge_drop_reasons(&bridge).is_empty()
+    });
+    let reasons = bridge_drop_reasons(&bridge);
+    eprintln!(
+        "agent kapatması: {} ms sonra; agent sonucu {:?}; köprü nedeni {:?}",
+        connected_at.elapsed().as_millis(),
+        outcomes,
+        reasons
+    );
+    assert_eq!(outcomes[0], "TooManyErrors");
+    assert!(
+        !reasons[0].contains("response timeout"),
+        "köprü zaman aşımı bildirdi: {reasons:?}"
+    );
+    assert_eq!(
+        classify_disconnect(Some(&outcomes[0]), Some(&reasons[0])),
+        "agent_error_budget"
+    );
+    // Hiçbir aşamada kullanım süresi gösterilmedi (motor kapalıydı).
+    assert_eq!(
+        bridge_events(
+            &bridge,
+            |e| matches!(e, BridgeEvent::Snapshot(s) if s.screen_time.is_some())
+        ),
+        0
+    );
+    bridge.close();
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// OBS-014 kontrollü durum: bağlantıyı **helper** bırakır. Agent süreci yanıt
+/// veremeyecek biçimde dondurulur; köprü yanıt zaman aşımına (3 sn) uğrar ve
+/// yeniden bağlanır. Tanılama bunu helper zaman aşımı olarak sınıflandırmalıdır.
+#[test]
+fn diagnostics_identify_a_helper_side_timeout() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("ks-diag-h-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("policy.json"), policy_json(1, 120)).unwrap();
+    let diag = Diag::default();
+    let agent = Agent::start(&dir);
+    let bridge = Bridge::spawn(&dir);
+    diag.agent("agent", &agent);
+    diag.bridge(&bridge);
+    bridge.wait_screen_time("başlangıç", Duration::from_secs(20), |s| {
+        s.policy.source == PolicySource::DevFile
+    });
+    assert_eq!(bridge_events(&bridge, is_connected), 1);
+    assert_eq!(bridge_drop_reasons(&bridge), Vec::<String>::new());
+
+    diag.note("agent donduruluyor".into());
+    // Yoklama aralığı (2 sn) + yanıt zaman aşımı (3 sn) + pay.
+    agent.freeze_for(Duration::from_secs(7));
+    diag.note("agent sürdürüldü".into());
+    wait_until("köprü zaman aşımını bildirmedi", 15, || {
+        !bridge_drop_reasons(&bridge).is_empty()
+    });
+    wait_until("köprü yeniden bağlanmadı", 30, || {
+        bridge_events(&bridge, is_connected) >= 2
+    });
+    wait_until("agent kopmayı kaydetmedi", 15, || {
+        !agent_outcomes_for(&agent, bridge.child.id()).is_empty()
+    });
+    let reasons = bridge_drop_reasons(&bridge);
+    let outcomes = agent_outcomes_for(&agent, bridge.child.id());
+    eprintln!("helper zaman aşımı: köprü nedeni {reasons:?}; agent sonucu {outcomes:?}");
+    assert!(
+        reasons[0].contains("response timeout"),
+        "beklenen neden zaman aşımıydı: {reasons:?}"
+    );
+    // Agent bu kopmayı kendi kararı olarak kaydetmez (hata bütçesi vb. değil).
+    assert!(
+        outcomes[0].starts_with("PeerClosed") || outcomes[0].starts_with("Broken"),
+        "agent sonucu: {outcomes:?}"
+    );
+    assert_eq!(
+        classify_disconnect(Some(&outcomes[0]), Some(&reasons[0])),
+        "helper_response_timeout"
+    );
+    bridge.close();
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_parse_and_classify() {
+    let line = r#"ts_ms=1 event=client_disconnected pid=42 exe="C:\\a b\\kindora-helper.exe" outcome="Broken(\"frame truncated\")" requests=7 errors=0 duration_ms=12"#;
+    assert_eq!(field(line, "pid").as_deref(), Some("42"));
+    assert_eq!(
+        field(line, "outcome").as_deref(),
+        Some("Broken(\"frame truncated\")")
+    );
+    assert_eq!(field(line, "requests").as_deref(), Some("7"));
+    assert_eq!(field(line, "missing"), None);
+    let c = classify_disconnect;
+    assert_eq!(
+        c(Some("TooManyErrors"), Some("connection closed by agent")),
+        "agent_error_budget"
+    );
+    assert_eq!(c(Some("IdleTimeout"), None), "agent_idle_timeout");
+    assert_eq!(
+        c(Some("MessageTooLarge"), Some("protocol: x")),
+        "agent_frame_desync"
+    );
+    assert_eq!(
+        c(Some("PeerClosed"), Some("response timeout")),
+        "helper_response_timeout"
+    );
+    assert_eq!(
+        c(Some("PeerClosed"), Some("protocol: mismatch")),
+        "helper_protocol_error"
+    );
+    assert_eq!(
+        c(Some("Broken(\"x\")"), Some("io: y")),
+        "agent_broken_stream"
+    );
+    assert_eq!(
+        c(None, Some("connection closed by agent")),
+        "agent_closed_no_record"
+    );
+    assert_eq!(c(None, None), "unknown");
 }
