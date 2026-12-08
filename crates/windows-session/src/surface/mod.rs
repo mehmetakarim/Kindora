@@ -7,6 +7,11 @@
 //! tarafından kapatılabilir. Yalnız açık DEV/CI bayrağıyla
 //! (`kindora-helper activity --dev-restriction-surface`) çalışır.
 //!
+//! P1.E.6B.0'dan beri (ADR-0016 §19) bu bileşen `activity` sürecinde değil,
+//! onun başlattığı ayrı `kindora-helper surface` sürecinde çalışır
+//! (`process`); `activity` yalnız gözetir (`supervisor`) ve pencere
+//! oluşturmaz. Buradaki karar mantığı ve süreç içi watchdog değişmedi.
+//!
 //! Sorumluluk ayrımı:
 //!
 //! - Yetkili durum **agent'tadır**. Bu bileşen yalnız salt okunur
@@ -32,6 +37,9 @@
 //!
 //! Bu dosyadaki mantık platformdan bağımsızdır ve saat dışarıdan verilir.
 
+#[cfg(windows)]
+pub mod process;
+pub mod supervisor;
 #[cfg(windows)]
 pub mod win32;
 

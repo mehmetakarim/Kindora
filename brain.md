@@ -5,7 +5,7 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-08 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.6A (kısıtlama ekranı yaşam döngüsü, fail-open, watchdog)
+- **Güncelleyen:** Claude Code — P1.E.6B.0 (ayrı ekran süreci, dış gözetmen) ve OBS-014 (taşıma düzeltmesi)
 
 ## Git durumu (son kontrol)
 
@@ -20,7 +20,7 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): E.6A kodlandı ve test edildi (macOS model + Windows CI gerçek pencere ve gerçek LocalService); E.6B (tam ekran) için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü).
+**TASK-010 (P1.E): E.6B.0 kodlandı ve test edildi (macOS karar mantığı + Windows CI gerçek süreç, pencere ve LocalService); E.6B.1 (tam boyutlu pencere) için kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci).
 
 - **E.0 / E.1 / E.2:** tamam.
 - **Zaman kararı:** varsayılan `resume_across_epoch = false`. Dönem = agent süreç ömrü; dönem değişince `FREE` / `epoch_changed`. PID tek başına kimlik değildir.
@@ -33,12 +33,15 @@
 - **E.5B:** salt okunur `GET_RESTRICTION` — uygulama/kaldırma komutu **yok**; helper yetkilendirmesi ve pipe güvenliği değişmedi.
   - Durumlar: `DISABLED` · `FREE` · `RESTRICTED` · `UNAVAILABLE` (geçici; hata bütçesi tüketmez) · `UNSUPPORTED` (eski agent; yalnız helper üretir).
   - Agent her adımda tek tutarlı anlık görüntü yayımlar (5 sn'den eskisi `UNAVAILABLE`). Köprü anlık görüntüsünde isteğe bağlı `restriction`; masaüstü arayüzü değiştirilmedi.
-- **E.6A:** `crates/windows-session/src/surface/` — `RestrictionSurface`, **varsayılan kapalı**, yalnız `kindora-helper activity --dev-restriction-surface`.
+- **E.6A:** `crates/windows-session/src/surface/` — `RestrictionSurface`, **varsayılan kapalı**. CI kabulü: `1f6890b`'de 11 iş akışı PASS.
   - Pencere normal boyutlu bir **tanılama** penceresidir: tam ekran / en üstte / odak / kanca / girdi engelleme yok; kullanıcı kapatabilir. **Kullanım kısıtlaması sağlamaz.**
   - Görünürlük yalnız taze (≤ 4 sn), doğrulanmış `RESTRICTED` kanıtına dayanır; diğer her durum pencereyi kaldırır (fail-open). Pencerenin kapanması agent'ı değiştirmez.
-  - Üç iş parçacığı: sorgu (1 sn, IPC), UI, kilitsiz watchdog (5,5 sn ileti, 7 sn süreç sonlandırma; sınır 10 sn).
-  - E.6A kabulü tam ekran kısıtlamanın güvenli olduğunu **kanıtlamaz**.
-- **Başlamadı:** E.6B (tam ekran; ayrı onay), E.7 (masaüstü gösterimi), E.8+.
+- **E.6B.0:** ekran ayrı süreçte — `surface/{supervisor,process}.rs`. Yalnız `kindora-helper activity --dev-restriction-surface` (DEV/CI).
+  - `activity` **pencere oluşturmaz**; `RESTRICTED` kanıtı varken `kindora-helper surface` başlatır, kalp atışıyla izler, sonlandırır. Ekran süreci = bir pencere ömrü.
+  - Dış watchdog: kanıt kaybı 5 sn, kalp atışı 3 sn, UI takılması 3 sn. Gözetmen ölürse Job Object, donarsa ekran süreci 5 sn'de kendisi çıkar.
+  - Sahiplik süreç tanıtıcısı + Job Object; denetim kanalında "göster" komutu yok. Agent, IPC ve helper politikası **değişmedi**.
+  - Ekran süreci sonlansa da etkinlik raporlaması sürer.
+- **Başlamadı (her biri ayrı onay):** E.6B.1 (tek monitör, en üstte olmayan tam boyut + kurtarma yolları), E.6B.2 (çoklu monitör), E.6B.3 (`TOPMOST`), E.7 (masaüstü gösterimi), E.8+. Kapılar: ADR-0016 §19.11.
 
 **Kapanan aşamalar (geliştirme/test kabulü; üretim yayını değildir):**
 
@@ -64,6 +67,7 @@
   - Kullanıcı başına Zamanlanmış Görev `\Kindora\SessionHelper-<SID>`: `LeastPrivilege`, `InteractiveToken`, `conhost --headless`, N dk yeniden denetim, pilde çalışır.
   - Agent servisi `-AgentStartMode Auto` ile `auto`; her durumda kurtarma eylemleri kurulur.
   - Kurulum, kaldırma ve durum: `packaging/p1d/*.ps1`.
+- **Taşıma:** boru okuması zaman aşımı iptaliyle yarışınca tamamlanan okumanın baytları artık korunur (OBS-014).
 - **IPC:** altı komut (`PING`, `GET_STATUS`, `HEALTH_CHECK`, `REPORT_ACTIVITY`, `GET_SCREEN_TIME`, `GET_RESTRICTION`). Kural veya kısıtlama değiştiren komut yok.
 - **Masaüstü:**
   - Ana görünümde "Arka plan ölçümü açık / yalnız pencere açıkken / yok".
@@ -74,8 +78,8 @@
 
 ## Son doğrulamalar (2026-12-08)
 
-- **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS (217 test).
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6A: `windows-p1e6a` gerçek Win32 penceresi, gerçek LocalService agent'ı ve arka plan helper'ıyla; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, bug012).
+- **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS (235 test).
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` sonuçları tamamlanmadan PASS sayılmaz.
 - **OBS-013:** `windows-bug012` betiği sağlamlaştırıldı (yeniden bağlanan eski helper = geçersiz ölçüm; sınır aşılırsa INCONCLUSIVE). Ayrıntı: [docs/solutions.md](docs/solutions.md).
 
 ## Çalıştırılmamış testler
@@ -84,7 +88,7 @@
 - Hiçbir aşamada doğrulanmayanlar: Windows Home, %125/%150 ölçek, standart kullanıcı hesabı.
 - E.4: Lenovo'daki `C:\Program Files\KindoraDev` sahipliği/DACL'i; ayrı standart hesapla deneme (CI'da kısıtlı belirteçle taklit edildi) — NOT RUN.
 - E.5A: Lenovo kurulumu ve gerçek veritabanında geçiş; gerçek uyku/yeniden başlatma sırasında kısıtlama; güç kesintisinde yedek/geçiş — NOT RUN.
-- E.6A: Lenovo; çoklu monitör; %125/%150; sürecin tamamının donması; oturum kilidi/uyku sırasında pencere — NOT RUN.
+- E.6A / E.6B.0: Lenovo; Zamanlanmış Görev ile başlatılan helper'da ekran süreci; çoklu monitör; %125/%150; gözetmen ve ekran sürecinin birlikte donması; oturum kilidi/uyku/kullanıcı değiştirme sırasında ekran; saatler süren çalıştırma — NOT RUN.
 - E.5B: Lenovo'da `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü; masaüstü gösterimi (yok) — NOT RUN.
 
 ## Açık kararlar ve riskler
@@ -99,14 +103,14 @@
 - **BUG-012 (düzeltildi, TASK-011):** helper `UNAVAILABLE` yanıtını artık geçici sayıyor. Agent hâlâ bu yanıtları bağlantı hata bütçesine sayar (motor ~16 sn hazır olmazsa yeniden bağlanma).
 - **E.4/E.5A açık riskler:** üst klasör DACL'i değerlendirilmez; kurulum betiği sahipliği açıkça ayarlamalı (aksi hâlde istek reddedilir — güvenli yön). İşaret kalıcı yükselir: çok büyük `request_id` veya okunamayan kayıt sonraki istekleri reddettirir (kısıtlama yok); kurtarma yönetici eylemi (satırı silmek), betiği yok. Yayımlanmış P1.D ikilisi v2 dosyada kalıcı çalışmaz; veriyle geri dönüş yedeği yerine koymakla olur.
 - **E.5B açık riskler:** köprü anlık görüntüsü en çok ~3 sn eskidir (süre gösterecek arayüz hesaba katmalı); `request_id` ve dönem etiketi yalnız tanılama içindir; okuyucusu takılı kalan masaüstünde köprü bloke olabilir ([NOTE-013](docs/solutions.md), sınanmadı).
-- **E.6A açık riskler:** süreç tamamen donarsa pencere kalabilir (watchdog süreç içidir); watchdog sonlandırması ölçümü de durdurur (aynı süreç). Küçük pencerede zararsız; tam ekranda (E.6B) ana risk — ekran ayrı sürece taşınmalı.
-- **OBS-014 (açık):** BUG-012 uçtan uca testinde yeni helper kapılı agent'ta bir kez kendiliğinden yeniden bağlandı (5 tekrardan 1'i; yeniden çalıştırma PASS). Kök neden bilinmiyor; test kopma nedenini kaydetmiyor. [docs/solutions.md](docs/solutions.md).
+- **E.6B.0 açık riskler:** gözetmen ve ekran süreci **birlikte** donarsa pencere kalır (garanti yok). Gözetmen UI yaşı için ekran sürecinin bildirimine güvenir. Agent çalışmıyorken aynı kullanıcının bir programı boru adını alıp sahte `RESTRICTED` verebilir (helper sunucuyu doğrulamıyor) — tam ekrandan önce karar gerekir. Üst süreç doğrulaması aynı kullanıcıya karşı güvenlik sınırı değildir.
+- **OBS-014 (düzeltildi):** Windows boru taşıması okuma zaman aşımı anında gelen baytları atıyordu → `MessageTooLarge` + kendiliğinden yeniden bağlanma. Kanıt ve sınırlar: [docs/solutions.md](docs/solutions.md). Düzeltme sonrası ≥ 1 saatlik çalıştırma yapılmadı.
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. Kullanıcı onayıyla **E.6B — tam ekran davranışı**, [ADR-0016 §18.10](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) planıyla: önce ekranı ayrı sürece taşı ve kurtarma yollarını kanıtla; tam ekran ve `TOPMOST` en son. Taslak kabul testleri §18.9.
-2. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a` duruyor; silinmesi kullanıcı kararı.
+1. Kullanıcı onayıyla **E.6B.1** — tek monitörde, en üstte olmayan tam boyutlu pencere; önce kurtarma yolları kanıtı. Kabul kriterleri: [ADR-0016 §19.11](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md). Öncesinde iki karar: birlikte donma riski ve agent kimliği doğrulaması.
+2. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0` duruyor; silinmesi kullanıcı kararı.
 
 ## İlgili belgeler
 

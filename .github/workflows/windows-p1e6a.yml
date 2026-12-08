@@ -2,7 +2,8 @@
 # gerçek NT AUTHORITY\LocalService agent servisi ve gerçek arka plan helper'ı.
 # Pencere normal boyutlu bir tanılama penceresidir: tam ekran değildir, en üstte
 # durmaz, odak almaz, girdi engellemez ve kapatılabilir. Tam ekran davranışı
-# (E.6B) bu iş akışında YOKTUR. Tam regresyon windows-p1a/b/c/d,
+# (E.6B.1+) bu iş akışında YOKTUR. P1E.6B.0'dan beri pencere ayrı bir süreçtedir
+# (süreç modeli: windows-p1e6b0); buradaki yaşam döngüsü senaryoları aynıdır. Tam regresyon windows-p1a/b/c/d,
 # p1e1/p1e3/p1e4/p1e5a/p1e5b ve bug012 iş akışlarındadır.
 
 name: windows-p1e6a

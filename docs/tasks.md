@@ -68,6 +68,9 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - **E.5A CI kabulü (2026-12-08):** `936a16d` commit'ine bağlı dokuz Windows iş akışının hepsi `main` üzerinde `success` (bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; gerçek Lenovo kabulü veya üretim yayını değildir (ikisi de NOT RUN / yok).
   - **E.5B salt okunur IPC kodlandı ve test edildi** (2026-12-08): `GET_RESTRICTION`, beş durumlu yanıt modeli, köprü anlık görüntüsü; macOS ve Windows CI sonuçları aşağıda. Lenovo NOT RUN.
   - **E.6A kısıtlama ekranı yaşam döngüsü ve fail-open güvenliği kodlandı ve test edildi** (2026-12-08): normal boyutlu tanılama penceresi (tam ekran değil, en üstte değil, odak almaz, kapatılabilir), yalnız `--dev-restriction-surface` ile. **Kullanım kısıtlaması değildir; tam ekran kısıtlamanın güvenli olduğunun kanıtı da değildir.** E.6B (tam ekran) başlamadı ve ayrı onay gerektirir.
+    - **E.6A CI kabulü (2026-12-08):** `1f6890b` commit'ine bağlı on bir Windows iş akışının hepsi `main` üzerinde `success` (bağımsız doğrulandı; bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; Lenovo kabulü ve tam ekran güvenlik doğrulaması **yapılmadı**.
+  - **E.6B.0 ayrı ekran süreci ve dış gözetmen kodlandı ve test edildi** (2026-12-08): `activity` pencere oluşturmaz; `kindora-helper surface` sürecini başlatır, izler ve gerektiğinde sonlandırır. Pencere hâlâ normal boyutlu tanılama penceresidir. **Tam ekran, `TOPMOST` ve kullanımı engelleyen davranış yok;** E.6B.1+ başlamadı ve ayrı onay gerektirir.
+  - **OBS-014 kök nedeni kanıtlandı ve düzeltildi** (2026-12-08): Windows boru taşıması, okuma zaman aşımı anında gelen baytları atıyordu; düzeltme kullanıcı onayıyla ayrı commit olarak uygulandı. Ayrıntı: [docs/solutions.md](solutions.md).
   - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
   - ADR-0001 Kindora kısıtlamasının yerel, geri alınabilir ve ölçülebilir ilk sürümü.
@@ -114,7 +117,14 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Görünürlük yalnız taze (≤ 4 sn) ve doğrulanmış `RESTRICTED` kanıtına dayanır; kalan süreyi helper üretmez.
     - IPC ayrı iş parçacığında (1 sn); UI kanıt yaşını kendisi de denetler; kilitsiz watchdog 5,5 sn'de kapatma iletisi, 7 sn'de süreç sonlandırma. Kabul sınırı 10 sn.
     - Pencerenin kapanması (kullanıcı dahil) agent'ın durumunu değiştirmez.
-  - [ ] **E.6B Tam ekran davranışı** (çoklu monitör, üstte kalma, odak, kullanıcı kurtarma) — **başlamadı; ayrı onay.** Taslak kabul testleri ve önerilen plan: ADR-0016 §18.9–18.10.
+  - [x] **E.6B.0 Ayrı ekran süreci ve dış gözetmen** — `crates/windows-session/src/surface/{supervisor,process}.rs`. Tasarım: [ADR-0016 §19](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - `activity` (gözetmen): tek raporlayıcı kalır; pencere oluşturmaz; kendi salt okunur sorgusuyla `RESTRICTED` görünce `kindora-helper surface` başlatır; kalp atışıyla izler.
+    - `surface` (ekran süreci): yalnız agent'ı okur, bir tanılama penceresi gösterir, pencere kapanınca çıkar. Rapor göndermez; SQLite ve DEV dosyasına dokunmaz.
+    - Sahiplik süreç tanıtıcısı + `KILL_ON_JOB_CLOSE` Job Object; ekran süreci üstünü (exe yolu, oturum, oluşturulma zamanı) doğrular; oturum başına tek ekran süreci.
+    - Dış watchdog: kanıt kaybı 5 sn, kalp atışı 3 sn, UI takılması 3 sn → süreç sonlandırılır. Gözetmen susarsa ekran süreci 5 sn'de kendiliğinden çıkar.
+    - Denetim kanalında pencereyi gösteren veya açık tutan komut yoktur.
+  - [ ] **E.6B.1 Tek monitörde, en üstte olmayan tam boyutlu pencere + kurtarma yolları** — **başlamadı; ayrı onay.** Kabul kriterleri: ADR-0016 §19.11.
+  - [ ] **E.6B.2 Çoklu monitör ve ölçek**, **E.6B.3 `TOPMOST` ve odak** — **başlamadı; her biri ayrı onay.** Taslak testler: ADR-0016 §18.9.
   - [ ] E.7…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
 - **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `ci/p1e5a-agent-restriction.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `.github/workflows/windows-p1e5a.yml`, `crates/windows-agent/src/restriction.rs`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
@@ -274,6 +284,51 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
     - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.6B.0 ve OBS-014, 2026-12-08):**
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS (235 test; 18'i yeni). Gerçek süreç, pencere, Job Object ve taşıma yarışı testleri macOS'ta çalışmaz.
+  - **OBS-014 (ayrı iş paketi):**
+    - Taşıma yarışı yeniden üretildi ve doğal bir olay yakalandı: [48080236741](https://github.com/mehmetakarim/Kindora/actions/runs/48080236741) (dal `wp-obs014`; ham boruda baytların ≈ %14'ü kayıp; 420 tekrarda 1 başarısızlık, `outcome=MessageTooLarge`).
+    - Düzeltmeyle: [48080907144](https://github.com/mehmetakarim/Kindora/actions/runs/48080907144) (dal `wp-obs014-fix`; kayıp 0; 5 000 / 5 000 istek; 420 / 420 tekrar).
+    - Kontrollü durumlar (`screen_time_e2e.rs`): agent kapatması → `TooManyErrors` (≈ 16,3 sn); helper zaman aşımı → `response timeout`; ikisi de doğru sınıflandırıldı (12 çalıştırmada 12).
+    - Ayrıntı ve sınırlar: [docs/solutions.md](solutions.md) OBS-014.
+  - **E.6B.0 senaryo eşlemesi** (`K` = `windows-session/tests/surface_supervisor.rs` karar mantığı ve denetim kanalı, `S` = aynı dosyada sahte ekran süreciyle süreç işlemleri (yalnız Unix), `W` = `ci/p1e6b0-surface-process.ps1` gerçek LocalService agent'ı + gerçek helper + gerçek ayrı süreç (Windows CI)):
+
+    | # | Senaryo | Test | Sonuç |
+    |---|---|---|---|
+    | 1 | `activity` çalışırken ayrı ekran süreci başlar | S, W (üst süreç = helper; pencere sahibi ≠ helper; aynı oturum, oturum 0 değil) | PASS |
+    | 2 | Başlangıçta `RESTRICTED` yoksa ekran oluşturulmaz | K, S, W (5 sn: süreç yok, pencere yok) | PASS |
+    | 3 | Geçerli kısıtlamada ekran görünür | W (693–1 140 ms; 520×300, en üstte değil, odak almadı) | PASS |
+    | 4 | Kısıtlama kalkınca ekran süreci kapanır | W (çıkış kodu 0) | PASS |
+    | 5 | Ekran UI iş parçacığı donarsa dış watchdog kaldırır | K, W (3 280–3 341 ms, `ui_stalled`) | PASS |
+    | 6 | Ekran sürecinin tamamı askıya alınırsa dış watchdog sonlandırır | K, S, W (`NtSuspendProcess`; 2 803–2 848 ms, `heartbeat_lost`) | PASS |
+    | 7 | Ekran çökerse `activity` çalışmaya devam eder | S, W | PASS |
+    | 8 | Ekran sonlandırıldığında kullanım süresi artmaya devam eder | W (benzetilmiş girdiyle etkin süre 0 → 26 sn / 28 sn; kiralama hiç kaybolmadı) | PASS |
+    | 9 | `activity` sonlanır/donarsa ekran yetim kalmaz | W (öldürüldü + ekran askıda → 31–32 ms, Job Object; donduruldu → 4 769–4 839 ms, ekran kendisi çıktı) | PASS |
+    | 10 | Agent durduğunda ekran ≤ 10 sn'de kalkar | K, S, W (762–991 ms) | PASS |
+    | 11 | Agent yeniden başlayınca eski kanıt kullanılmaz | K, W (8 sn: süreç yok, pencere yok) | PASS |
+    | 12 | İkinci ekran başlatma girişimi reddedilir | W (çıkış kodu 24; ikinci `activity` hemen çıkar) | PASS |
+    | 13 | Yetkisiz kontrol kanalı girişimi reddedilir | K (sahte/yeniden oynatılmış kalp atışı; "göster" satırı yok), S, W (biçimi doğru el sıkışma verilen yetkisiz süreç: çıkış kodu 23, pencere yok) | PASS |
+    | 14 | Eski agent / yeni helper uyumluluğu | W (yayımlanmış P1D agent'ı: `UNSUPPORTED`, ekran süreci yok, raporlama çalışıyor) | PASS |
+    | 15 | Tek raporlayıcı ilkesi bozulmaz | W (kiralama ve rakip rapor sayısı değişmedi; ekran süreci tek salt okunur bağlantı) | PASS |
+    | 16 | Helper yeniden başlatma ve zamanlanmış görev davranışı | W (konsol kapanışı → temiz çıkış, iz dosyası silindi; yeni helper ekranı geri getirdi), zamanlanmış görev: `windows-p1d` regresyonu | PASS |
+    | 17 | Bellek, CPU ve süreç sayısı | W (120 sn + 4 döngü ≈ 4 dk örnek; saatlerce çalıştırma **NOT RUN**) | PASS |
+    | 18 | Test başarısız olduğunda bütün süreçler temizlenir | W (`-InjectFailure`: helper, ekran süreci ve pencere canlıyken bilerek başarısızlık → hiçbir şey kalmadı) | PASS |
+    | — | Yeniden başlatma fırtınası yok | K (10 dk benzetim), S | PASS |
+    | — | Kullanıcı kapatır; aynı kısıtlama için yeniden açılmaz; agent değişmez | K, S, W (çıkış kodu 20) | PASS |
+
+  - **Windows CI `windows-p1e6b0`** (doğrulama dalı `wp-e6b0`): [48088392286](https://github.com/mehmetakarim/Kindora/actions/runs/48088392286) (`eea29bf`) ve [48090382392](https://github.com/mehmetakarim/Kindora/actions/runs/48090382392) (`173e013`) PASS. Ölçümler: [ADR-0016 §19.9](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - Önceki turlar: [48084746344](https://github.com/mehmetakarim/Kindora/actions/runs/48084746344) (test dosyasında Windows clippy uyarısı), [48085132056](https://github.com/mehmetakarim/Kindora/actions/runs/48085132056) (iş akışı adımının çıkış kodu; ürün ve betik doğru çalıştı), [48087208539](https://github.com/mehmetakarim/Kindora/actions/runs/48087208539) (betik kusurları: etkin kısıtlama varken yeni istek; girdi olmadan süre artışı beklentisi).
+    - **[48085786249](https://github.com/mehmetakarim/Kindora/actions/runs/48085786249) FAIL — ürün kusuru (OBS-014):** taşıma düzeltmesi olmadan, 60 sn içinde iki bağlantı `MessageTooLarge` ile koptu; ekran süreci penceresini kapatıp çıktı (fail-open doğru çalıştı), test bu yüzden düştü. Düzeltmeyle sonraki çalıştırmalarda görülmedi.
+  - **`windows-p1e6a`** betiği yeni süreç modeline uyarlandı (senaryolar aynı; 16. senaryoda pencereyi artık dış watchdog kaldırıyor ve helper çalışmaya devam ediyor): [48085131895](https://github.com/mehmetakarim/Kindora/actions/runs/48085131895), [48088392100](https://github.com/mehmetakarim/Kindora/actions/runs/48088392100), [48090382258](https://github.com/mehmetakarim/Kindora/actions/runs/48090382258) PASS.
+  - **Regresyon (Windows CI), doğrulama dalı `wp-e6b0`, `173e013` — on iki iş akışının hepsi PASS:** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48090393116), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48090403766), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48090414309), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48090423954), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48090435725), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48090445784), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48090455157), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48090465751), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48090474322), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48090382258), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/48090382392), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48090483027).
+  - **`main`:** push sonrası on iki iş akışının sonuçları ayrıca kaydedilir (**beklemede**; tamamlanmadan PASS sayılmaz).
+  - **NOT RUN:**
+    - Lenovo; gerçek konsol oturumu; Zamanlanmış Görev ile başlatılan helper'da ekran süreci (yalnız elle ve `conhost` ile başlatıldı); Windows Home; ayrı standart hesap (CI'da helper yükseltilmiş çalıştı).
+    - Gözetmen ve ekran sürecinin **birlikte** donması (pencere kalır; garanti verilmez).
+    - Oturum kilidi, uyku/uyanma, hızlı kullanıcı değiştirme, RDP ve UAC güvenli masaüstü sırasında ekran süreci.
+    - Saatler süren çalıştırma; ölçümlerin dağılımı (değerler iki çalıştırmadandır).
+    - Sahte agent (boru adını ele geçiren kullanıcı süreci) senaryosu.
+    - Tam ekran, çoklu monitör, `TOPMOST`, odak ve kurtarma yolları — E.6B.1+ (başlamadı).
 - **Doğrulama sonucu (E.6A, 2026-12-08):**
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session` dahil), `cargo test --workspace` PASS (217 test; 10'u yeni). Gerçek pencere testleri macOS'ta çalışmaz (yalnız Windows).
   - **Senaryo eşlemesi** (`M` = `windows-session/tests/surface_model.rs` saf model, `P` = `windows-session/tests/surface_window.rs` gerçek Win32 penceresi + betikli durum kaynağı (yalnız Windows CI), `W` = `ci/p1e6a-restriction-surface.ps1` gerçek LocalService agent'ı + gerçek helper):
@@ -313,6 +368,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Düzeltmeden sonra, dal `wp-e6a`: [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48047882117) (`7617176`) ve [p1e6a (5 tekrar)](https://github.com/mehmetakarim/Kindora/actions/runs/48047957237) (`e9bfc8a`) PASS; [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48047895952) PASS; p1d: [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48047888922) PASS.
     - **`windows-bug012`: [48047901475](https://github.com/mehmetakarim/Kindora/actions/runs/48047901475) FAIL, yeniden çalıştırma [48049744695](https://github.com/mehmetakarim/Kindora/actions/runs/48049744695) PASS.** Düşen, E.6A ile ilgisi gösterilemeyen **önceden var olan** BUG-012 uçtan uca testidir: yeni helper kapılı agent'ta bir kez kendiliğinden yeniden bağlandı. Kök neden bilinmiyor; [OBS-014](solutions.md) olarak **açık**. Kararsız iş akışı PASS sayılmadı.
   - **Düzeltmeyi içeren `main`, `81d3b8f` — on bir iş akışının hepsi PASS:** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48051443950), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48051443972), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48051444140), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48051444157), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48051444061), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48051444096), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48051444073), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48051443945), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48051444134), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48051443994), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48051444004). Geliştirme/CI kabulüdür; Lenovo kabulü değildir. OBS-014 açık kaldığı için `windows-bug012` kararsızlık riski sürüyor. Bu sonuçları kaydeden commit yalnız belge değiştirir; onun çalıştırmaları ayrıca izlenir.
+  - **E.6A CI kabulü — `main`, `1f6890b` — on bir iş akışının hepsi PASS (2026-12-08, bağımsız doğrulandı):** [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48055000372), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48055000387), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48055000532), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48055000437), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48055000326), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48055000557), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48055000497), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48055000484), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48055000570), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48055000411), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48055000425). Lenovo kabulü ve tam ekran güvenlik doğrulaması yapılmadı.
   - **NOT RUN:**
     - Lenovo; gerçek konsol oturumu; çoklu monitör; %125/%150 ölçek; Windows Home; ayrı standart hesap.
     - Sürecin tamamının donması (bütün iş parçacıkları askıda) — watchdog bu durumu kapsamaz ([ADR-0016 §18.5](decisions/0016-yerel-kindora-kisitlamasi-poc.md)).

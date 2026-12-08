@@ -717,6 +717,8 @@ Kullanıcı onayı: "P1.E.6A geliştirmesine onay veriyorum. E.6B tam ekran davr
 
 > **E.6A'nın tamamlanması, tam ekran kullanım kısıtlamasının güvenli olduğunun kanıtı değildir.** Burada doğrulanan pencere normal boyutlu bir tanılama penceresidir. Tam ekran, çoklu monitör, odak ve kullanıcı kurtarma davranışı E.6B'de ayrı onay ve ayrı kabul ile ele alınır (§18.9).
 
+> **P1.E.6B.0'dan beri (§19)** pencere `activity` sürecinde değil, onun başlattığı ve gözettiği ayrı `kindora-helper surface` sürecinde yaşar. Bu bölümdeki durumlar, fail-open kuralları ve süreç içi watchdog aynen geçerlidir (ekran sürecinin içinde); §18.5'teki "süreç sonlandırma ölçümü de durdurur" ve "süreç tamamen donarsa pencere kalır" sınırları §19 ile değişti.
+
 ### 18.1 Kapsam ve sınır
 
 - Pencere: normal boyut (520×300), başlık çubuğu ve kapatma düğmesi var. Tam ekran değil, en üstte değil (`WS_EX_TOPMOST` yok), odak almaz (`WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`).
@@ -849,3 +851,163 @@ E.6B, bu pencerenin tam ekran ve en üstte bir sürümünü ele alır. Aşağıd
 4. **Fail-open sürelerini yeniden ölç:** tam ekran pencerede 10 sn sınırı çok uzun olabilir; süreç dışı gözetimle hedef sınır yeniden belirlenir.
 5. **Agent tarafında değişiklik gerekirse ayrı karar:** ör. helper'ın ekranı gösterdiğini agent'a bildirmesi (yazma yönü) bu ADR'nin "IPC'de yalnız okuma" kararını değiştirir.
 6. **Lenovo'ya ancak** CI kabulünden ve kullanıcı onayından sonra, geri alma adımları belgelenmiş olarak.
+
+## 19. P1.E.6B.0 — Ayrı ekran süreci ve dış gözetmen (2026-12-08)
+
+**Durum:** kodlandı ve Windows CI'da test edildi. Lenovo NOT RUN. Tam ekran, `TOPMOST` ve kullanımı fiilen engelleyen hiçbir davranış **yoktur**; bunlar ayrı kabul kapılarıdır (§19.11).
+
+Bu bölüm §18.10 planının 1. adımını uygular. §18'deki yaşam döngüsü ve fail-open kuralları değişmedi; değişen, pencerenin **hangi süreçte** yaşadığı ve **kimin** gözettiğidir.
+
+### 19.1 Kapsam ve sınır
+
+- Pencere hâlâ §18'deki tanılama penceresidir: 520×300, başlık çubuğu ve kapatma düğmesi var; tam ekran değil, en üstte değil, odak almaz; kanca, girdi engelleme, program sonlandırma, oturum kilidi yok. **Kullanım kısıtlaması sağlamaz.**
+- Yalnız açık DEV/CI bayrağıyla çalışır: `kindora-helper activity --dev-restriction-surface`. Bayraksız helper gözetmen başlatmaz, ekran süreci başlatmaz (P1.D davranışı).
+- Agent, IPC protokolü, helper yetkilendirmesi, pipe güvenliği ve kurulum betikleri **değişmedi**. Yeni IPC komutu yok.
+
+### 19.2 Süreç mimarisi
+
+```
+kindora-agent (LocalService, oturum 0)   ── yetkili durum; pencere/süreç başlatmaz
+      ▲ GET_RESTRICTION (salt okunur)            ▲ GET_RESTRICTION (salt okunur)
+      │ REPORT_ACTIVITY                          │
+kindora-helper activity  ──── başlatır, izler, sonlandırır ───▶  kindora-helper surface
+ (kullanıcı oturumu; pencere yok)                                 (kullanıcı oturumu; bir pencere)
+```
+
+| | `activity` (gözetmen) | `surface` (ekran süreci) |
+|---|---|---|
+| Etkinlik raporu | **Tek raporlayıcı** (P1.D kiralaması aynen) | Göndermez |
+| Pencere | **Oluşturmaz** | Bir tanılama penceresi |
+| Agent bağlantısı | Rapor bağlantısı + gözetmenin salt okunur bağlantısı | Kendi salt okunur bağlantısı |
+| Kısıtlama uygulama / kaldırma | Yok | Yok |
+| SQLite, DEV dosyası | Dokunmaz | Dokunmaz |
+| Ömür | Oturum boyunca | **Bir pencere ömrü**: kısıtlama görünürken yaşar, pencere kapanınca çıkar |
+
+- Yeni EXE yoktur: ekran süreci aynı `kindora-helper.exe`'nin `surface` alt komutudur. Agent'ın helper politikası (etkileşimli oturum + agent klasöründeki `kindora-helper.exe`) **aynen** uygulanır; gevşetilmedi. CI'da agent, ekran sürecinin bağlantısını aynı politikayla kabul etti.
+- Ekran süreci yalnız `RESTRICTED` varken vardır. Başlangıçta ve `FREE` / `DISABLED` / güvenilmeyen durumda ne süreç ne pencere bulunur.
+- **İki bağımsız kanıt:** gözetmen kendi agent sorgusuyla taze `RESTRICTED` görürse süreç başlatır; ekran süreci pencereyi **kendi** agent sorgusuyla taze `RESTRICTED` görürse gösterir. Biri diğerine durum aktarmaz.
+- Süreç içi watchdog (§18.5) ekran sürecinde ikinci katman olarak durur.
+
+### 19.3 Süreç sahipliği ve güvenlik modeli
+
+- **Sahiplik tanıtıcıyladır, PID ile değil.** Gözetmen yalnız kendi başlattığı sürecin tanıtıcısını tutar; sonlandırma bu tanıtıcıyla yapılır. PID ile süreç aranmaz; başka süreç sonlandırılmaz.
+- **Job Object:** ekran süreci başlatılır başlatılmaz adsız, devralınmayan, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ayarlı bir Job Object'e bağlanır. Tanıtıcı yalnız gözetmendedir; gözetmen süreci hangi yolla biterse bitsin (çökme, sonlandırılma) işletim sistemi ekran sürecini sonlandırır. Bağlanamayan süreç çalıştırılmaz.
+- **Ekran süreci üstünü doğrular** (başlangıçta, pencere oluşturmadan önce):
+  - Üst süreç kimliği işletim sisteminden okunur (argümandan değil); tanıtıcısı açılır.
+  - Üst sürecin exe yolu ekran sürecininkiyle **aynı** olmalı; aynı oturumda olmalı; ekran sürecinden önce oluşturulmuş olmalı (PID yeniden kullanımına karşı); yaşıyor olmalı.
+  - Oturum 0'da çalışmaz.
+  - Aksi halde pencere oluşturmadan ve agent'a sormadan çıkar (kod 23).
+- **Oturum başına tek ekran süreci:** `Local\Kindora.SessionHelper.Surface` adlı mutex (kod 24). İkinci `activity` zaten P1.D mutex'iyle reddedilir; ikinci gözetmen oluşmaz.
+- **Yetki:** ekran süreci gözetmenin belirtecini devralır; daha fazlasını kazanmaz (CI'da ikisinin yükseltme düzeyi eşit ölçüldü). LocalService agent pencere veya süreç oluşturmaz; oturum 0 ayrımı korunur.
+- **Sınır (ADR-0012):** aynı kullanıcı adına çalışan bir program bu denetimleri aşabilir (aynı kullanıcının süreçleri birbirine tam erişir; üst süreç bilgisi taklit edilebilir). Bunlar yanlışlıkla ve basit yolla kötüye kullanıma karşı önlemdir, **güvenlik sınırı değildir**. Yönetici hesap her şeyi değiştirebilir.
+
+### 19.4 Denetim kanalı
+
+- Kanal, ekran sürecinin `stdin` ve `stdout` borularıdır (adsız; yalnız süreci başlatan gözetmende öbür uçlar var). Adlandırılmış nesne yoktur; başka süreç bağlanamaz.
+- **Gözetmen → ekran:** `hello <32 onaltılık>` (bir kez) ve saniyede bir `ping <değer> <sıra>`. Anlamı yalnız "gözetmen yaşıyor"dur.
+- **Ekran → gözetmen:** 500 ms'de bir `hb <değer> <sıra> <görünür> <UI yaşı> <kanıt yaşı>`. Yalnız kilitsiz okunan değerler; UI veya sorgu iş parçacığı takılsa da gönderilir.
+- **Kanalda pencereyi gösteren, açık tutan veya durum bildiren satır türü yoktur.** Bilinmeyen satır reddedilir. Bu yüzden kanal üzerinden sahte `RESTRICTED` üretilemez ve pencere açık tutulamaz: gösterme kararının tek kaynağı ekran sürecinin kendi agent sorgusudur.
+- Gözetmen, el sıkışma değeri eşleşmeyen, biçimi bozuk veya sırası geri giden kalp atışını reddeder ve süreci sonlandırır.
+
+### 19.5 Dış watchdog
+
+Gözetmen 100 ms adımla karar verir; IPC ayrı iş parçacığındadır (agent sorgusu takılsa da ekran süreci izlenir).
+
+| Koşul | Eşik | Eylem |
+|---|---|---|
+| Gözetmenin son doğrulanmış `RESTRICTED` kanıtı eskidi | 5 sn | Süreci sonlandır (`proof_lost`) |
+| Kalp atışı gelmiyor (süreç tamamen donmuş olabilir) | 3 sn | Süreci sonlandır (`heartbeat_lost`) |
+| Pencere görünür, UI iş parçacığı yanıt vermiyor | 3 sn | Süreci sonlandır (`ui_stalled`) |
+| Kalp atışı bozuk / sahte / sırası geri gitti | hemen | Süreci sonlandır (`bad_heartbeat`) |
+| Süreç hiç kalp atışı göndermedi | 5 sn | Süreci sonlandır (`never_started`) |
+| Agent dönemi değişti (yeniden başladı) | hemen | Süreci sonlandır (`epoch_changed`) |
+
+- Sağlıklı ekran süreci bunlardan önce kendiliğinden kapanır: kendi kanıtı kaybolunca pencereyi hemen, kanıt 4 sn eskiyince en geç o anda kapatır ve çıkar.
+- Sonlandırma **yalnız ekran sürecini** etkiler; `activity` raporlamayı sürdürür (E.6A'daki "watchdog ölçümü de durdurur" bedeli kalktı).
+- Güvenilmeyen tek gözlem gözetmenin kanıtını hemen siler; önceki `RESTRICTED` bilgisi yeni kanıt olmadan süreç başlatmak veya yaşatmak için kullanılmaz.
+
+**Ters yön — gözetmenin kendisi sorunluysa:**
+
+| Durum | Ne olur | Mekanizma |
+|---|---|---|
+| Gözetmen süreci öldü | Ekran süreci hemen sonlanır (donmuş olsa bile) | Job Object |
+| Gözetmen kanalı kapattı (normal kapanış) | Ekran süreci çıkar (kod 22) | `stdin` sonu |
+| Gözetmen süreci **dondu** (yaşıyor ama çalışmıyor) | Ekran süreci 5 sn sessizlikten sonra kendiliğinden çıkar (kod 22) | `ping` yokluğu |
+| Gözetmen **ve** ekran süreci aynı anda dondu | **Pencere kalır.** Hiçbir süreç içi mekanizma çalışamaz | — (sağlanmayan garanti) |
+
+### 19.6 Fail-open kuralları
+
+§18.4 aynen geçerlidir ve artık iki bağımsız yerde uygulanır (ekran sürecinin kendi kararı + gözetmenin sonlandırması): `FREE`, `DISABLED`, `UNAVAILABLE`, `UNSUPPORTED`, bağlantı yok, bayat anlık görüntü, bozuk yanıt, agent yeniden başlatması, süre dolması, DEV `release`, DEV dosyasının kaldırılması. Ekran sürecinin sonlanması, çökmesi veya kullanıcının pencereyi kapatması agent'ın durumunu **değiştirmez**.
+
+Kullanıcı pencereyi kapatırsa (kod 20) aynı kısıtlama için yeni süreç başlatılmaz; kısıtlama bitince bu kayıt silinir.
+
+### 19.7 Yeniden başlatma sınırı
+
+- İki başlatma arası en az 2 sn. 10 sn'den kısa yaşayıp düzensiz biten süreçten sonra bekleme iki katına çıkar (üst sınır 30 sn).
+- Her 60 sn'de en çok 6 başlatma. Sürekli hemen çöken süreç yoğun döngüye yol açmaz (benzetimde 10 dakikada ≤ 26 başlatma).
+
+### 19.8 Oturum değişikliği ve helper yeniden başlaması
+
+- Ekran süreci gözetmenin oturumunda doğar; mutex ve Job Object oturuma özgüdür.
+- Helper yeniden başlarsa önceki örneğin ekran süreci Job Object ile zaten sonlanmıştır; yeni örnek sıfırdan gözetir. Önceki örnekten kalmış bir süreç olsa bile 5 sn sessizlikten sonra kendiliğinden çıkar; o ana kadar yeni süreç mutex nedeniyle başlamaz.
+- Normal kapanışta (`WM_ENDSESSION`, konsol kapanışı) gözetmen kanalı kapatır, 1,5 sn bekler, gerekirse sonlandırır.
+- **Sınanmadı:** oturum kilidi, hızlı kullanıcı değiştirme, RDP, uyku/uyanma sırasında ekran süreci.
+
+### 19.9 Ölçümler (Windows CI, tek çalıştırma; dağılım ölçülmedi)
+
+Kaynak: `windows-p1e6b0` [48088392286](https://github.com/mehmetakarim/Kindora/actions/runs/48088392286) ve [48090382392](https://github.com/mehmetakarim/Kindora/actions/runs/48090382392) (iki çalıştırmanın değerleri).
+
+| Ölçüm | Değer | Kim kaldırdı |
+|---|---|---|
+| Açılma (agent uyguladı → pencere; süreç başlatma dahil) | 693–1 140 ms | — |
+| Kapanma (DEV `release` → pencere) / süreç çıkışı | 737–785 ms / +206–268 ms | ekran süreci (kod 0) |
+| Agent durdu → pencere yok | 762–991 ms | ekran süreci (kod 0) |
+| UI iş parçacığı dondu → pencere yok | 3 280–3 341 ms | **dış watchdog** (`ui_stalled`) |
+| Ekran sürecinin **tamamı** askıda → süreç sonlandı | 2 803–2 848 ms | **dış watchdog** (`heartbeat_lost`) |
+| Helper öldürüldü, ekran süreci **askıdayken** → pencere yok | 31–32 ms | **Job Object** |
+| Helper süreci dondu → pencere yok | 4 769–4 839 ms | ekran süreci (kod 22, `supervisor_silent`) |
+| Helper olağan kapandı → pencere yok | 58–63 ms | gözetmen (kanal kapatma) |
+| Yetkisiz başlatma / ikinci ekran süreci | çıkış kodu 23 / 24, pencere yok | ekran süreci |
+| CPU, pencere açıkken 10 sn (helper + ekran süreci) | ≤ %0,16 (ölçüm çözünürlüğü düzeyinde) | — |
+| Kullanım süresi, ekran süreci öldürülürken (benzetilmiş girdi) | etkin süre 28 sn'de 0 → 26 sn | — |
+| 120 sn sabit + 4 uygula/kaldır döngüsü | helper özel bellek 1 456 → 1 392 KB; tanıtıcı 148 → 149; iş parçacığı 8 → 5; süreç sayısı hep 2; toplam 5 süreç başlatıldı | — |
+
+- Hepsi 10 sn kabul sınırının altındadır. En uzun yol gözetmenin donmasıdır (≈ 4,8 sn).
+- Bellek ve tanıtıcı ölçümü ≈ 4 dakikalık bir örnektir; saatler süren çalıştırma **yapılmadı**.
+- Ekran sürecinin kendi kararıyla kapandığı yollar E.6A ile aynıdır (§18.6); süreç başlatma açılışa ≈ 0,2–0,5 sn ekler.
+
+### 19.10 Açık riskler ve sağlanmayan garantiler
+
+- **Gözetmen ve ekran süreci birlikte donarsa pencere kalır.** Yalnız biri donarsa kalkar (ölçüldü). Koşulsuz garanti verilmez; işletim sistemi düzeyinde üçüncü bir gözetmen yoktur.
+- **Gözetmen ekran sürecinin bildirdiği UI yaşına güvenir.** Kalp atışı düzgün ama içeriği yanlış olan (hatalı ama canlı) bir süreç UI takılmasını gizleyebilir. Kanıt kaybı ise gözetmenin **kendi** sorgusuyla ölçülür; buna bağlı değildir.
+- **Sahte agent:** agent çalışmıyorken aynı kullanıcı adına çalışan bir program aynı adla boru açıp sahte `RESTRICTED` yanıtı verebilir (helper sunucunun kimliğini doğrulamıyor; E.5B'den beri geçerli). Bu pencere için zararsız; tam ekrandan önce ele alınmalı (§19.11).
+- **Aynı kullanıcı / yönetici** süreçleri, bayrağı ve dosyaları değiştirebilir (ADR-0012).
+- **Taşıma kusuru (OBS-014)** bu aşamada düzeltildi. Düzeltmesiz sürümde saniyede bir sorgulayan bağlantılar ara sıra kopuyor, ekran süreci bunu güvenilmeyen durum sayıp pencereyi kapatıyordu (fail-open doğru çalışıyordu, ama pencere titriyordu). Düzeltme sonrası uzun süreli (≥ 1 saat) çalıştırma yapılmadı. [docs/solutions.md](../solutions.md).
+- **Açılış gecikmesi** artık süreç başlatmayı içerir; ardışık iki kısıtlama arasında en az 2 sn bekleme vardır.
+- Kullanıcı kapattıktan sonra aynı dönemde **yeni istekle** gelen kısıtlamanın yeniden gösterilmesi yalnız model testinde sınandı (agent etkin kısıtlama varken yeni isteği reddeder).
+
+### 19.11 Sonraki kabul kapıları (her biri ayrı onay; hiçbiri başlamadı)
+
+| Kapı | İçerik | Ön koşul |
+|---|---|---|
+| **E.6B.0** (bu bölüm) | Ayrı süreç, dış watchdog, Job Object; normal pencere | — |
+| **E.6B.1** | Tek monitörde, en üstte **olmayan** tam boyutlu pencere; kurtarma yolları kanıtı | E.6B.0 kabulü; agent kimliği doğrulaması kararı |
+| **E.6B.2** | Çoklu monitör, ölçek (%100/%125/%150), monitör tak/çıkar | E.6B.1 |
+| **E.6B.3** | `WS_EX_TOPMOST`, odak davranışı | E.6B.2 |
+| **Lenovo** | Gerçek cihaz, gerçek konsol oturumu | CI kabulü + kullanıcı onayı |
+
+E.6B.1 için önerilen kabul kriterleri:
+
+1. Pencere tek (birincil) monitörün çalışma alanını kaplar; `TOPMOST` **değildir**; odak çalmaz; kanca ve girdi engelleme yoktur.
+2. **Kurtarma yolları pencere tam boyuttayken kanıtlanır** (her biri ölçümle): Ctrl+Alt+Del ekranı ve Görev Yöneticisi açılır ve öne gelir; Alt+Tab ile başka pencereye geçilir; oturum kapatma çalışır; yönetici DEV `release` ile ≤ 10 sn'de kaldırır. Biri engelleniyorsa tasarım değiştirilir.
+3. §19.5 tablosundaki her satır tam boyutlu pencereyle yeniden ölçülür; hedef sınır yeniden belirlenir (10 sn tam ekranda uzun olabilir).
+4. Gözetmen ve ekran sürecinin birlikte donması için karar: ya kabul edilen ve belgelenen risk, ya da üçüncü bir bağımsız mekanizma (ör. Zamanlanmış Görev denetimi). Kanıtsız garanti yazılmaz.
+5. Helper'ın bağlandığı sunucunun gerçekten agent olduğunu doğrulaması (boru sunucusu süreç kimliği) ya uygulanır ya da riski açıkça kabul edilir.
+6. OBS-014 düzeltmesi yerinde; uzun süreli çalıştırmada (≥ 1 saat) kendiliğinden kopma ve pencere titremesi yok.
+7. Kaydedilmemiş iş açıkken kısıtlama başlar ve biter; hiçbir uygulama kapatılmaz, hiçbir girdi yutulmaz.
+8. Çocuk deneyimi metni cezalandırıcı değildir; danger rengi yoktur; azaltılmış hareket desteklenir (nihai Filiz tasarımı ayrı iştir).
+9. Varsayılan kapalı kalır; Lenovo'ya kurulum ayrı onaydır.
+
+### 19.12 Doğrulama
+
+Test ortamları ve sonuçlar [docs/tasks.md](../tasks.md) TASK-010 içindedir (macOS: karar mantığı, denetim kanalı ve sahte süreçle süreç işlemleri; Windows CI: gerçek LocalService agent'ı, gerçek helper, gerçek ayrı süreç ve pencere; 18 senaryo).

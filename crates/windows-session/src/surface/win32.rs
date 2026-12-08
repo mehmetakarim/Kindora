@@ -446,6 +446,37 @@ fn terminate_process() {
     unsafe { TerminateProcess(GetCurrentProcess(), WATCHDOG_EXIT_CODE) };
 }
 
+/// Ekranın kilitsiz okunan anlık durumu (dış gözetmenin kalp atışı için).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beat {
+    /// İşletim sistemine göre pencere görünür mü.
+    pub visible: bool,
+    /// UI iş parçacığının son adımından beri geçen süre.
+    pub ui_age_ms: u64,
+    /// Kanıtın yaşı; kanıt yoksa `None`.
+    pub proof_age_ms: Option<u64>,
+}
+
+/// [`Beat`] üreten, başka iş parçacığına taşınabilen tutamak. Yalnız atomikleri
+/// ve işletim sisteminin pencere durumunu okur; hiçbir kilidi beklemez.
+#[derive(Clone)]
+pub struct BeatSource(Arc<Inner>);
+
+impl BeatSource {
+    pub fn beat(&self) -> Beat {
+        let now = self.0.ms();
+        let hwnd = self.0.hwnd.load(Ordering::SeqCst);
+        // SAFETY: yalnız durum sorgusu; ileti göndermez, bloke olmaz.
+        let visible = hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0;
+        let proof = self.0.proof_ms.load(Ordering::SeqCst);
+        Beat {
+            visible,
+            ui_age_ms: now.saturating_sub(self.0.ui_beat_ms.load(Ordering::SeqCst)),
+            proof_age_ms: (proof != 0).then(|| now.saturating_sub(proof - 1)),
+        }
+    }
+}
+
 /// Çalışan ekran. Düşerken iş parçacıklarını durdurur ve pencereyi kapatır.
 pub struct SurfaceHandle {
     inner: Arc<Inner>,
@@ -468,6 +499,11 @@ impl SurfaceHandle {
             .lock()
             .map(|c| c.stats)
             .unwrap_or_default()
+    }
+
+    /// Kilitsiz durum okuyucusu (kalp atışı iş parçacığı için).
+    pub fn beat_source(&self) -> BeatSource {
+        BeatSource(self.inner.clone())
     }
 
     /// Watchdog'un "sonlandır" kararı kaç kez verildi (testler).
