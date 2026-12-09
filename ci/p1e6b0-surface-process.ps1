@@ -364,7 +364,7 @@ try {
     Assert-True ($LASTEXITCODE -eq 0) 'sc.exe create'
 
     if (-not $InjectFailure) {
-        Write-Host '== 14. PUBLISHED P1D agent (old protocol) + new helper with the surface flag: no surface, reporting works =='
+        Write-Host '== 14. PUBLISHED P1D agent (old protocol, console process) + new helper with the surface flag: no surface, reporting works =='
         $zip = Join-Path $work $zipName
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -Uri "https://github.com/mehmetakarim/Kindora/releases/download/$tag/$zipName" -OutFile $zip -UseBasicParsing
@@ -382,7 +382,12 @@ try {
         Use-Logs 'old'
         $oh = Start-Process -FilePath $oldHelper -ArgumentList 'activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"", '--dev-restriction-surface' -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work 'old.stderr.txt')
         $started.Add($oh)
-        $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=untrusted:unsupported').Count -ge 1 } 20000 'supervisor classified the old agent as UNSUPPORTED'
+        # Since P1E.6B.0A the surface roles only trust the Kindora agent SERVICE.
+        # This old agent is a console process of the user, so the supervisor
+        # does not even ask it (the UNSUPPORTED path with the old agent
+        # installed as the service is covered by ci/p1e6b0a-agent-identity.ps1).
+        $null = Wait-Until { @(Get-Sup 'agent_server_rejected' 'reason=owner_not_local_service').Count -ge 1 } 20000 'supervisor rejected the console agent of the user (not the LocalService service)'
+        $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=untrusted:agent_unverified').Count -ge 1 } 20000 'supervisor verdict is untrusted:agent_unverified'
         $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 1 } 30000 'new helper is the active usage reporter of the old agent'
         Start-Sleep -Seconds 5
         Assert-True (-not [KdSurface]::Exists($windowClass)) 'old agent: no surface window'

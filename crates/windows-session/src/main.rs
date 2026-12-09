@@ -170,8 +170,11 @@ fn activity(
         use windows_session::surface::{process::HelperLauncher, supervisor, AgentSource};
         let surface_log = log_file.as_ref().map(|p| p.with_extension("surface.log"));
         let started = HelperLauncher::new(&opts, surface_log).and_then(|launcher| {
+            // Ekran kararı yalnız kimliği doğrulanmış agent'a dayanır.
+            let mut source_cfg = cfg.clone();
+            source_cfg.verify_agent_server = true;
             supervisor::start(
-                Box::new(AgentSource::new(cfg.clone())),
+                Box::new(AgentSource::new(source_cfg)),
                 Box::new(launcher),
                 Box::new(supervisor::os_nonce),
             )

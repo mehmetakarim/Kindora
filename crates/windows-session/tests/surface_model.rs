@@ -459,3 +459,72 @@ fn agent_source_reports_disconnected_and_does_not_retry_in_a_tight_loop() {
     c.observe(&source.poll(), Instant::now(), WALL);
     assert_eq!(c.state(Instant::now()), SurfaceState::Unavailable);
 }
+
+/// Kimlik doğrulaması istenen kaynak (ekran rolleri), kimliği doğrulanamayan
+/// sunucuya hiçbir şey göndermez ve yanıtını kullanmaz: sonuç her zaman
+/// "bağlantı yok"tur (fail-open). Unix geliştirme taşımasında doğrulama
+/// yapılamadığı için her sunucu reddedilir.
+#[cfg(unix)]
+#[test]
+fn a_source_that_requires_a_verified_agent_never_talks_to_an_unverified_server() {
+    use ipc_protocol::transport::unix_dev::DevListener;
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use windows_session::surface::{AgentSource, StatusSource};
+    use windows_session::HelperConfig;
+
+    // Dinleyici klasörünü sahibine özel yapar: kendi alt klasörü gerekir.
+    let dir = std::env::temp_dir().join(format!("kindora-e6b0a-fake-{}", std::process::id()));
+    let path = dir.join("agent.sock");
+    let listener = DevListener::bind(&path).unwrap();
+    let (accepted, received) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = {
+        let (accepted, received, stop) = (accepted.clone(), received.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                if let Ok(Some((mut stream, _))) = listener.accept(Duration::from_millis(50)) {
+                    accepted.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 256];
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        received.fetch_add(n, Ordering::SeqCst);
+                    }
+                }
+            }
+        })
+    };
+
+    let cfg = HelperConfig {
+        socket_path: path.clone(),
+        verify_agent_server: true,
+        ..Default::default()
+    };
+    let mut source = AgentSource::new(cfg);
+    assert_eq!(
+        source.poll(),
+        Observation::Disconnected("agent_unverified:unsupported_platform".into())
+    );
+    // Bekleme dolmadan yeniden bağlanmaz.
+    for _ in 0..100 {
+        assert_eq!(
+            source.poll(),
+            Observation::Disconnected("retry_pending".into())
+        );
+    }
+    let mut c = Controller::new();
+    c.observe(&source.poll(), Instant::now(), WALL);
+    assert_eq!(c.state(Instant::now()), SurfaceState::Unavailable);
+
+    // Sunucu tek bayt almadı: sorgu gönderilmedi. (İstemci bağlantıyı hemen
+    // bıraktığı için sunucunun onu kabul etmiş olması beklenmez.)
+    std::thread::sleep(Duration::from_millis(200));
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    assert!(accepted.load(Ordering::SeqCst) <= 1);
+    assert_eq!(received.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

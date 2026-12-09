@@ -24,6 +24,8 @@ pub struct PeerIdentity {
     pub diagnostics: Vec<String>,
 }
 
+pub mod server_identity;
+
 #[cfg(unix)]
 pub mod unix_dev;
 

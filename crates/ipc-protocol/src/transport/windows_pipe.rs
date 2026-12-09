@@ -68,7 +68,7 @@ pub const PIPE_NAME: &str = r"\\.\pipe\kindora-agent-v1";
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x0012008B;;;IU)";
 
 /// `NT AUTHORITY\LocalService` — P1.A servisinin hesabı (ADR-0006).
-pub const LOCAL_SERVICE_SID: &str = "S-1-5-19";
+pub const LOCAL_SERVICE_SID: &str = super::server_identity::LOCAL_SERVICE_SID;
 
 const BUFFER_BYTES: u32 = (crate::MAX_MESSAGE_BYTES as u32) + 4;
 const MAX_INSTANCES: u32 = 8;
@@ -536,6 +536,167 @@ pub fn current_process_dacl_sddl() -> io::Result<String> {
     let units = unsafe { std::slice::from_raw_parts(text.0 as *const u16, len as usize) };
     let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
     Ok(String::from_utf16_lossy(&units[..end]))
+}
+
+/// SCM tanıtıcısı (`CloseServiceHandle` ile bırakılır).
+struct ScHandle(windows_sys::Win32::System::Services::SC_HANDLE);
+impl Drop for ScHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: OpenSCManagerW / OpenServiceW ile alınmış tanıtıcı.
+            unsafe { windows_sys::Win32::System::Services::CloseServiceHandle(self.0) };
+        }
+    }
+}
+
+/// Null ile biten UTF-16 dizeyi okur (en çok `max` birim).
+///
+/// # Safety
+/// `p` null ya da null ile biten, okunabilir bir UTF-16 dizeyi göstermelidir.
+unsafe fn wide_to_string(p: *const u16, max: usize) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < max && *p.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
+
+impl PipeStream {
+    /// Pipe nesnesinin sahibi (SID dizesi). Bağlı tanıtıcının güvenlik
+    /// tanımlayıcısından okunur; PID'e veya ada dayanmaz. `READ_CONTROL`
+    /// gerekir (istemci `FILE_GENERIC_READ` ile açar).
+    pub fn owner_sid(&self) -> io::Result<String> {
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+        let mut owner: PSID = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: geçerli pipe tanıtıcısı ve çıktı işaretçileri; sahip `sd` içinde yaşar.
+        let err = unsafe {
+            GetSecurityInfo(
+                self.handle.0,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            )
+        };
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        let _sd = LocalMem(sd);
+        if owner.is_null() {
+            return Err(io::Error::other("no owner"));
+        }
+        let mut text: *mut u16 = null_mut();
+        // SAFETY: geçerli SID ve çıktı işaretçisi.
+        if unsafe { ConvertSidToStringSidW(owner, &mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let text = LocalMem(text as _);
+        // SAFETY: API null ile biten dize döndürdü.
+        Ok(unsafe { wide_to_string(text.0 as *const u16, 256) })
+    }
+}
+
+/// SCM'den servis kaydını okur (yalnız sorgu hakları; yönetici gerekmez).
+pub fn query_service_facts(
+    service_name: &str,
+) -> Result<super::server_identity::ServiceFacts, String> {
+    use windows_sys::Win32::System::Services::{
+        OpenSCManagerW, OpenServiceW, QueryServiceConfigW, QueryServiceStatusEx,
+        QUERY_SERVICE_CONFIGW, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_CONFIG,
+        SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS_PROCESS, SERVICE_WIN32_OWN_PROCESS,
+    };
+    // SAFETY: yerel SCM, varsayılan veritabanı.
+    let scm = unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) };
+    if scm.is_null() {
+        return Err(format!("OpenSCManagerW={}", last_error()));
+    }
+    let scm = ScHandle(scm);
+    let name = wide(service_name);
+    // SAFETY: geçerli SCM tanıtıcısı ve ad.
+    let svc = unsafe {
+        OpenServiceW(
+            scm.0,
+            name.as_ptr(),
+            SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG,
+        )
+    };
+    if svc.is_null() {
+        return Err(format!("OpenServiceW={}", last_error()));
+    }
+    let svc = ScHandle(svc);
+
+    // SAFETY: sıfırlanmış düz veri yapısı.
+    let mut status: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };
+    let mut needed = 0u32;
+    // SAFETY: arabellek yapının boyutundadır.
+    let ok = unsafe {
+        QueryServiceStatusEx(
+            svc.0,
+            SC_STATUS_PROCESS_INFO,
+            &mut status as *mut _ as *mut u8,
+            std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(format!("QueryServiceStatusEx={}", last_error()));
+    }
+
+    // Belgelenmiş üst sınır 8 KB; u64 dizisi hizalamayı sağlar.
+    let mut buf = vec![0u64; 1024];
+    let mut needed = 0u32;
+    // SAFETY: arabellek 8192 bayt ve QUERY_SERVICE_CONFIGW için hizalı.
+    let ok = unsafe {
+        QueryServiceConfigW(
+            svc.0,
+            buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW,
+            (buf.len() * 8) as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(format!("QueryServiceConfigW={}", last_error()));
+    }
+    // SAFETY: çağrı başarılı; yapı ve gösterdiği dizeler `buf` içinde yaşar.
+    let (service_type, account, binary_path) = unsafe {
+        let cfg = &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
+        (
+            cfg.dwServiceType,
+            wide_to_string(cfg.lpServiceStartName, 512),
+            wide_to_string(cfg.lpBinaryPathName, 4096),
+        )
+    };
+    Ok(super::server_identity::ServiceFacts {
+        running: status.dwCurrentState == SERVICE_RUNNING,
+        pid: status.dwProcessId,
+        own_process: service_type & SERVICE_WIN32_OWN_PROCESS != 0,
+        account,
+        binary_path,
+    })
+}
+
+/// Bağlı pipe için sunucu kimliği olgularını toplar (karar:
+/// [`super::server_identity::judge`]).
+pub fn collect_server_facts(
+    stream: &PipeStream,
+    service_name: &str,
+) -> super::server_identity::ServerFacts {
+    super::server_identity::ServerFacts {
+        pipe_owner_sid: stream.owner_sid().map_err(|e| {
+            e.raw_os_error()
+                .map_or_else(|| e.to_string(), |c| c.to_string())
+        }),
+        server_pid: stream.server_process_id(),
+        service: query_service_facts(service_name),
+    }
 }
 
 /// Helper tarafı: üretim pipe'ına bağlanır; meşgulse `connect_timeout` süresince bekler.
