@@ -363,3 +363,19 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Kanıtlanmayan:** ilk olayın (48047901475) nedeni doğrudan kanıtlanamaz (kayıt yok). Aynı test, aynı belirti ve yakalanan olayın imzası bu kusuru gösteriyor; başka bir neden görülmedi.
 - **Sınanmayan:** aynı yarışın helper'ın 3 sn'lik yanıt okumasında (yanıt tam 3. saniyede gelirse) oluşması — aynı kod yolu, ayrıca ölçülmedi.
 - **İlgili görev, dosya veya commit:** TASK-011, TASK-010; `crates/ipc-protocol/src/transport/windows_pipe.rs`, `crates/windows-agent/tests/screen_time_e2e.rs`, `crates/ipc-protocol/tests/windows_pipe_timeout_race.rs`, `crates/windows-agent/tests/windows_pipe_timeout_race.rs`.
+
+### BUG-014 — `single_reporter_lifecycle_and_no_double_counting` motor geç başlayınca başarısız (`windows-p1e5a`; test kusuru, düzeltildi 2026-12-09)
+
+- **Belirti:** yalnız belge değiştiren `0f5ce3e` commit'inde `windows-p1e5a` ([48116610653](https://github.com/mehmetakarim/Kindora/actions/runs/48116610653)) "Agent birim ve çalışma zamanı testleri" adımında düştü: `screen_time::tests::single_reporter_lifecycle_and_no_double_counting`, `crates\windows-agent\src\screen_time.rs:850` — `reporter=bg` beklemesi 5 sn'de dolmadı. Aynı çalıştırmadaki diğer 11 iş akışı PASS; aynı kod bir önceki commit'te (`f77dd32`, [48112024841](https://github.com/mehmetakarim/Kindora/actions/runs/48112024841)) PASS.
+- **Kök neden (test kusuru):** test, `start()` döner dönmez raporları gönderip raporlayıcının durumda görünmesini bekliyordu ve `report_fresh_for` değerini 600 ms'ye indiriyordu. Motor iş parçacığı ilk adımını atmadan önce veri klasörünü hazırlar ve SQLite dosyasını açar. Bu açılış 600 ms'den uzun sürerse ilk adımın `housekeeping` çağrısı, **o ana dek tazeliğini yitirmiş** raporu görür ve yeri `stale` diye boşaltır; test bir daha rapor göndermediği için bekleme dolar.
+- **Kanıt:**
+  - Başarısız çalıştırma: klasör adı `…379996` (test başlangıcı), ilk olay kaydı `…383210` — motor **3 214 ms** sonra ilk adımını attı ve aynı milisaniyede `REPORTER_ACQUIRED`, `REPORTER_TAKEOVER`, `REPORTER_RELEASED reason=stale` yazdı.
+  - Başarılı çalıştırmalar (48112024841, 48090465751): aynı fark **66–82 ms**; `stale` yok.
+  - Deterministik yeniden üretim: eski test, motor başlangıcı `start_gate` ile 1 sn geciktirilince yerelde **aynı olay dizisi ve aynı panik** ile düşüyor (3 olay aynı milisaniyede, `reporter=bg`, 5,02 sn).
+  - Kalıcı test: `a_report_older_than_freshness_at_engine_start_is_released` — motor kapısı açılmadan gönderilen rapor tazeliğini yitirince ilk adımda yer boşalır, sonraki rapor yeri yeniden alır.
+- **Ürün etkisi yok:** eski raporu ölçüm saymamak doğru davranıştır ([ADR-0014](decisions/0014-yerel-kullanim-suresi-motoru.md)). Üretimde tazelik 15 sn'dir ve helper sürekli rapor gönderir; boşalan yer bir sonraki raporla geri alınır. Ürün kodu değişmedi.
+- **Uygulanan çözüm (yalnız test):** test, ilk raporu göndermeden önce motorun ilk adımını (yayımlanmış durum) en çok 30 sn bekler; beklerken gerçek helper gibi raporlamayı sürdürür (yenileme olay üretmez, sayım beklentileri değişmedi).
+- **Kanıtlanmayan:** SQLite açılışının o çalıştırmada neden 3,2 sn sürdüğü (runner G/Ç yükü varsayımı; ölçülmedi). [BUG-006](#bug-006--runtime_persists_and_reports_only_from_console_session-windows-cida-zamanlamaya-bağlı-başarısız) aynı gecikmenin başka bir testteki belirtisiydi.
+- **Kalan zamanlama varsayımı:** test iş parçacığı beklerken 600 ms'den uzun durdurulursa (motor çalışırken) yer yine `stale` olur ve olay sayımı tutmaz; bu durumda hata iletisi sayımı gösterir. Görülmedi.
+- **Doğrulama yöntemi:** yerelde eski testin geciktirilmiş başlangıçla düşmesi ve yeni testlerin geçmesi; Windows CI sonuçları [TASK-010](tasks.md) içinde. Tekrar çalıştırmanın geçmesi kök neden kanıtı sayılmadı.
+- **İlgili görev, dosya veya commit:** TASK-010 (P1.E.6B.0A); `crates/windows-agent/src/screen_time.rs`.

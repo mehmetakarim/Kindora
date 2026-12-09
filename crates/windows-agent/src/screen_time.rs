@@ -852,6 +852,15 @@ mod tests {
             }
         };
 
+        // Motor ilk adımını atmadan rapor gönderilmez: SQLite açılışı yavaş bir
+        // makinede 600 ms'lik tazeliği aşarsa ilk adım yeri `stale` diye boşaltır
+        // (bkz. `a_report_older_than_freshness_at_engine_start_is_released`).
+        let t = Instant::now();
+        while rt.status().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(30), "engine start");
+            thread::sleep(Duration::from_millis(20));
+        }
+
         // Köprü yer alır; arka plan helper'ı onun yerini alır; köprü artık reddedilir.
         let bridge = client(1, Some(1));
         let bg = client(2, Some(1));
@@ -860,7 +869,9 @@ mod tests {
         assert!(!rt.report_activity(&bridge, rep(ReporterKind::DesktopBridge)));
         // İkinci bir arka plan helper'ı (ör. eski sürüm) da reddedilir.
         assert!(!rt.report_activity(&client(3, Some(1)), rep(ReporterKind::BackgroundManual)));
+        // Gerçek helper gibi beklerken raporlamayı sürdürür (yenileme olay üretmez).
         wait("reporter=bg", &|| {
+            rt.report_activity(&bg, rep(ReporterKind::BackgroundLogonTask));
             reporter().is_some_and(|r| {
                 r.kind == Some(ReporterKind::BackgroundLogonTask) && r.pid == Some(1002)
             })
@@ -880,6 +891,7 @@ mod tests {
         assert!(reporter_released_now(&rt));
         assert!(rt.report_activity(&bridge, rep(ReporterKind::DesktopBridge)));
         wait("reporter=bridge", &|| {
+            rt.report_activity(&bridge, rep(ReporterKind::DesktopBridge));
             reporter().is_some_and(|r| r.kind == Some(ReporterKind::DesktopBridge))
         });
 
@@ -915,6 +927,50 @@ mod tests {
         assert_eq!(store.count_events("REPORTER_ACQUIRED"), 4);
         assert_eq!(store.count_events("REPORTER_TAKEOVER"), 1);
         assert_eq!(store.count_events("REPORTER_RELEASED"), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `windows-p1e5a` 48116610653'teki hatanın deterministik yeniden üretimi:
+    /// motor geç başlarsa (orada SQLite açılışı ≈ 3,2 sn sürdü) açılıştan önce
+    /// gelen rapor tazeliğini yitirmiş olur ve ilk adım yeri `stale` diye
+    /// boşaltır. Ürün davranışı doğrudur (eski rapor ölçüm sayılmaz); kusur,
+    /// bunu hesaba katmayan testteydi.
+    #[test]
+    fn a_report_older_than_freshness_at_engine_start_is_released() {
+        let dir = std::env::temp_dir().join(format!("kd-gate-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gate = dir.join("go");
+        let mut cfg = ScreenTimeConfig::new(None, None);
+        cfg.tick = Duration::from_millis(100);
+        cfg.report_fresh_for = Duration::from_millis(300);
+        cfg.signals = Arc::new(FakeSignals::default());
+        cfg.start_gate = Some(gate.clone());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (rt, h) = start(cfg, shutdown.clone());
+        let bg = client(2, Some(1));
+        let rep = ActivityReport {
+            idle_ms: Some(0),
+            kind: Some(ReporterKind::BackgroundLogonTask),
+        };
+        assert!(rt.report_activity(&bg, rep));
+        assert!(!reporter_released_now(&rt));
+        thread::sleep(Duration::from_millis(500));
+        assert!(rt.status().is_none(), "motor kapı açılmadan başladı");
+        std::fs::write(&gate, b"").unwrap();
+        let t = Instant::now();
+        while rt.status().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(30), "engine start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let s = rt.status().unwrap();
+        assert!(s.measurement.reporter.is_none(), "{:?}", s.measurement);
+        assert_ne!(s.state, UsageState::Active);
+        assert!(reporter_released_now(&rt));
+        // Sonraki rapor yeri yeniden alır: kalıcı bir kayıp değildir.
+        assert!(rt.report_activity(&bg, rep));
+        assert!(!reporter_released_now(&rt));
+        shutdown.store(true, Ordering::SeqCst);
+        h.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
