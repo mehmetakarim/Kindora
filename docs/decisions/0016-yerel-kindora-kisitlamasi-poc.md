@@ -978,11 +978,12 @@ Kaynak: `windows-p1e6b0` [48088392286](https://github.com/mehmetakarim/Kindora/a
 
 ### 19.10 Açık riskler ve sağlanmayan garantiler
 
-- **Gözetmen ve ekran süreci birlikte donarsa pencere kalır.** Yalnız biri donarsa kalkar (ölçüldü). Koşulsuz garanti verilmez; işletim sistemi düzeyinde üçüncü bir gözetmen yoktur.
+- **Gözetmen ve ekran süreci birlikte donarsa pencere kalır.** Yalnız biri donarsa kalkar (ölçüldü). Koşulsuz garanti verilmez; işletim sistemi düzeyinde üçüncü bir gözetmen yoktur. Değerlendirme ve karar önerisi: §21.
 - **Gözetmen ekran sürecinin bildirdiği UI yaşına güvenir.** Kalp atışı düzgün ama içeriği yanlış olan (hatalı ama canlı) bir süreç UI takılmasını gizleyebilir. Kanıt kaybı ise gözetmenin **kendi** sorgusuyla ölçülür; buna bağlı değildir.
-- **Sahte agent:** agent çalışmıyorken aynı kullanıcı adına çalışan bir program aynı adla boru açıp sahte `RESTRICTED` yanıtı verebilir (helper sunucunun kimliğini doğrulamıyor; E.5B'den beri geçerli). Bu pencere için zararsız; tam ekrandan önce ele alınmalı (§19.11).
+- **Sahte agent:** agent çalışmıyorken aynı kullanıcı adına çalışan bir program aynı adla boru açıp sahte `RESTRICTED` yanıtı verebilir (helper sunucunun kimliğini doğrulamıyor; E.5B'den beri geçerli). Bu pencere için zararsız; tam ekrandan önce ele alınmalı (§19.11). **E.6B.0A'da ele alındı: §20.**
 - **Aynı kullanıcı / yönetici** süreçleri, bayrağı ve dosyaları değiştirebilir (ADR-0012).
 - **Taşıma kusuru (OBS-014)** bu aşamada düzeltildi. Düzeltmesiz sürümde saniyede bir sorgulayan bağlantılar ara sıra kopuyor, ekran süreci bunu güvenilmeyen durum sayıp pencereyi kapatıyordu (fail-open doğru çalışıyordu, ama pencere titriyordu). Düzeltme sonrası uzun süreli (≥ 1 saat) çalıştırma yapılmadı. [docs/solutions.md](../solutions.md).
+- **Watchdog'un açıklanmamış tek öldürmesi ([OBS-016](../solutions.md), E.6B.0A):** 60 dakikalık ilk çalıştırmada dış watchdog, enjekte edilmiş bir takılma yokken bir ekran sürecini `ui_stalled` ile sonlandırdı (pencere ≈ 2 sn kayboldu, geri geldi). Tanılamalı ikinci çalıştırmada tekrarlanmadı; **kök neden bilinmiyor**. 3 sn'lik eşik değiştirilmedi. Tam boyutlu pencereden önce açıklanmalı veya etkisi açıkça kabul edilmelidir (§19.11).
 - **Açılış gecikmesi** artık süreç başlatmayı içerir; ardışık iki kısıtlama arasında en az 2 sn bekleme vardır.
 - Kullanıcı kapattıktan sonra aynı dönemde **yeni istekle** gelen kısıtlamanın yeniden gösterilmesi yalnız model testinde sınandı (agent etkin kısıtlama varken yeni isteği reddeder).
 
@@ -991,9 +992,10 @@ Kaynak: `windows-p1e6b0` [48088392286](https://github.com/mehmetakarim/Kindora/a
 | Kapı | İçerik | Ön koşul |
 |---|---|---|
 | **E.6B.0** (bu bölüm) | Ayrı süreç, dış watchdog, Job Object; normal pencere | — |
-| **E.6B.1** | Tek monitörde, en üstte **olmayan** tam boyutlu pencere; kurtarma yolları kanıtı | E.6B.0 kabulü; agent kimliği doğrulaması kararı |
+| **E.6B.0A** (§20–§21) | Agent sunucu kimliği doğrulaması; birlikte donma kararı; 60 dk dayanıklılık | E.6B.0 |
+| **E.6B.1** | Tek monitörde, en üstte **olmayan** tam boyutlu pencere; kurtarma yolları kanıtı (iki süreç donmuşken de, §21.4) | E.6B.0A kabulü; §21 kararının onayı; OBS-016 için karar (neden bulunur ya da risk açıkça kabul edilir) |
 | **E.6B.2** | Çoklu monitör, ölçek (%100/%125/%150), monitör tak/çıkar | E.6B.1 |
-| **E.6B.3** | `WS_EX_TOPMOST`, odak davranışı | E.6B.2 |
+| **E.6B.3** | `WS_EX_TOPMOST`, odak davranışı | E.6B.2; birlikte donma için üçüncü mekanizma (§21.4) |
 | **Lenovo** | Gerçek cihaz, gerçek konsol oturumu | CI kabulü + kullanıcı onayı |
 
 E.6B.1 için önerilen kabul kriterleri:
@@ -1002,8 +1004,8 @@ E.6B.1 için önerilen kabul kriterleri:
 2. **Kurtarma yolları pencere tam boyuttayken kanıtlanır** (her biri ölçümle): Ctrl+Alt+Del ekranı ve Görev Yöneticisi açılır ve öne gelir; Alt+Tab ile başka pencereye geçilir; oturum kapatma çalışır; yönetici DEV `release` ile ≤ 10 sn'de kaldırır. Biri engelleniyorsa tasarım değiştirilir.
 3. §19.5 tablosundaki her satır tam boyutlu pencereyle yeniden ölçülür; hedef sınır yeniden belirlenir (10 sn tam ekranda uzun olabilir).
 4. Gözetmen ve ekran sürecinin birlikte donması için karar: ya kabul edilen ve belgelenen risk, ya da üçüncü bir bağımsız mekanizma (ör. Zamanlanmış Görev denetimi). Kanıtsız garanti yazılmaz.
-5. Helper'ın bağlandığı sunucunun gerçekten agent olduğunu doğrulaması (boru sunucusu süreç kimliği) ya uygulanır ya da riski açıkça kabul edilir.
-6. OBS-014 düzeltmesi yerinde; uzun süreli çalıştırmada (≥ 1 saat) kendiliğinden kopma ve pencere titremesi yok.
+5. Helper'ın bağlandığı sunucunun gerçekten agent olduğunu doğrulaması (boru sunucusu süreç kimliği) ya uygulanır ya da riski açıkça kabul edilir. **Uygulandı: §20 (E.6B.0A).**
+6. OBS-014 düzeltmesi yerinde; uzun süreli çalıştırmada (≥ 1 saat) kendiliğinden kopma ve pencere titremesi yok. **E.6B.0A: iki 60 dakikalık çalıştırmada kendiliğinden kopma ve protokol hatası yok; ancak ilkinde watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı (pencere ≈ 2 sn kayboldu; OBS-016). Bu kriter karşılanmış sayılmaz.**
 7. Kaydedilmemiş iş açıkken kısıtlama başlar ve biter; hiçbir uygulama kapatılmaz, hiçbir girdi yutulmaz.
 8. Çocuk deneyimi metni cezalandırıcı değildir; danger rengi yoktur; azaltılmış hareket desteklenir (nihai Filiz tasarımı ayrı iştir).
 9. Varsayılan kapalı kalır; Lenovo'ya kurulum ayrı onaydır.
@@ -1011,3 +1013,98 @@ E.6B.1 için önerilen kabul kriterleri:
 ### 19.12 Doğrulama
 
 Test ortamları ve sonuçlar [docs/tasks.md](../tasks.md) TASK-010 içindedir (macOS: karar mantığı, denetim kanalı ve sahte süreçle süreç işlemleri; Windows CI: gerçek LocalService agent'ı, gerçek helper, gerçek ayrı süreç ve pencere; 18 senaryo).
+
+## 20. P1.E.6B.0A — Agent sunucu kimliğinin doğrulanması (2026-12-09)
+
+**Durum:** Kodlandı; Windows CI sonuçları [docs/tasks.md](../tasks.md) TASK-010 içinde. Lenovo'da ve standart (yükseltilmemiş) hesapta doğrulanmadı. E.6B.1 **başlamadı**.
+
+### 20.1 Tehdit
+
+Agent çalışmıyorken (durmuş, çökmüş, henüz başlamamış) aynı oturumdaki başka bir süreç `\\.\pipe\kindora-agent-v1` adını alıp her `GET_RESTRICTION` sorgusuna taze `RESTRICTED` yanıtı verebilir. E.6B.0'a kadar helper sunucuyu doğrulamıyordu; ekran bu yanıtla açılırdı. Normal boyutlu tanılama penceresinde zararsızdır; tam boyutlu veya `TOPMOST` pencerede aynı kullanıcının bir programı ekranı istediği kadar açık tutabilirdi.
+
+Var olan korumalar bu tehdidi kapatmaz: boru DACL'i ve `FILE_FLAG_FIRST_PIPE_INSTANCE` yalnız agent **çalışırken** ikinci sunucuyu engeller; `SECURITY_IDENTIFICATION` yalnız sahte sunucunun helper'ı taklit etmesini engeller.
+
+### 20.2 Değerlendirilen yöntemler
+
+| Yöntem | Sonuç |
+|---|---|
+| Yalnız `GetNamedPipeServerProcessId` + exe adı/yolu | **Yetersiz.** Standart kullanıcı LocalService sürecini açıp yolunu okuyamaz (agent'ın süreç DACL'ini gevşetmek gerekirdi); yol tek başına kimlik değildir; PID yeniden kullanılabilir. |
+| Sunucu süreç belirtecinin okunması | Helper'ın agent sürecini açması gerekir → agent'ın ayrıcalık/DACL modeli değişir. Seçilmedi. |
+| **Boru nesnesinin sahibi** (bağlı tanıtıcının güvenlik tanımlayıcısı) | **Seçildi (1. katman).** PID'e dayanmaz, yarış penceresi yoktur; standart kullanıcı sahibi başka bir SID yapamaz (`SeRestorePrivilege`). |
+| **Servis Denetim Yöneticisi (SCM) kaydı** + sunucu PID'i | **Seçildi (2. ve 3. katman).** "LocalService olarak çalışan herhangi bir süreç"i "Kindora servisinin süreci"ne daraltır. Servis kaydını yalnız yönetici değiştirir; sorgu yönetici gerektirmez. |
+| Servis SID'i (`NT SERVICE\KindoraAgentDev`) ile boru sahipliği / DACL | En güçlüsü, ama servis kurulumunu (`sidtype`) ve boru DACL'ini değiştirir → **uygulanmadı**; ayrı ADR değişikliği ve onay gerekir (§20.6). |
+
+### 20.3 Tasarım
+
+Karar saf bir işlevdir (`ipc_protocol::transport::server_identity::judge`); işletim sistemi olguları bağlantı kurulur kurulmaz **aynı tanıtıcı üzerinden** toplanır. Hepsi sağlanmalıdır:
+
+1. **Boru sahibi `S-1-5-19` (LocalService).** `GetSecurityInfo(OWNER_SECURITY_INFORMATION)`; okunamıyorsa ret.
+2. **SCM'de `KindoraAgentDev` servisi:** `SERVICE_RUNNING`, kendi sürecinde (`SERVICE_WIN32_OWN_PROCESS`), hesabı `NT AUTHORITY\LocalService`, yürütülebilir dosyası **helper'ın kendi klasöründeki** `kindora-agent.exe` (tırnaksız, boşluklu yol belirsiz sayılır ve reddedilir).
+3. **Borunun bildirdiği sunucu PID'i = SCM'nin bildirdiği servis PID'i.**
+
+- Yalnız ekran rolleri doğrular: gözetmen (`activity --dev-restriction-surface`) **ve** ekran süreci (`surface`), birbirinden bağımsız. Doğrulanamayan sunucuya **tek bayt gönderilmez**; bağlantı bırakılır, 5 sn sonra yeniden denenir; karar `untrusted:agent_unverified` → ekran yok (**fail-open**).
+- Doğrulama **bağlantı başınadır**. Agent yeniden başlayınca eski bağlantı kopar; yeni bağlantı yeniden doğrulanır (önceki sonuç kullanılmaz).
+- Agent, IPC protokolü, boru DACL'i, servis kurulumu, helper yetkilendirmesi ve ayrıcalıklar **değişmedi**. Helper yalnız okur (boru sahibi, servis durumu ve yapılandırması).
+- Etkinlik raporlaması, köprü ve tek seferlik tanılama komutları (`kindora-helper restriction` vb.) doğrulama **yapmaz**: ekran açamazlar. Sahte bir sunucu bu bağlantılardan yalnız "son girdiden bu yana geçen süre" değerini görür.
+
+### 20.4 Yarışlar ve PID yeniden kullanımı
+
+- **Sahte sunucu yarışı / ad alma:** adı önce sahte süreç alırsa gerçek agent başlamaz (`FILE_FLAG_FIRST_PIPE_INSTANCE`); helper sahte sunucuyu sahiplikten reddeder. Ekran açılmaz; agent çalışmadığı için kısıtlama da yoktur.
+- **TOCTOU:** sahiplik bağlı tanıtıcının nesnesinden okunur; doğrulamadan sonra aynı tanıtıcı kullanılır. Sunucu süreci ölürse tanıtıcı kopar ve yeni bağlantı yeniden doğrulanır.
+- **PID yeniden kullanımı:** SCM, çalışan servisin sürecini tutar; `RUNNING` bildirilen PID o sırada başka sürece ait olamaz. Sahte sunucunun ayrıca LocalService sahipli bir boru açmış olması gerekir.
+
+### 20.5 Sağlanmayan garantiler
+
+- **Yönetici / SYSTEM:** servis kaydını, dosyaları ve boru sahipliğini değiştirebilir; agent'ın yerine geçebilir. Engellenmez (ADR-0012).
+- **LocalService olarak kod çalıştırabilen saldırgan:** 1. katmanı geçer. 2.–3. katman, Kindora servisi çalışmıyorken ve PID uyuşmuyorken reddeder (CI'da sınandı). `GetNamedPipeServerProcessId` değerinin böyle bir saldırgan tarafından yanıltılamayacağı **kanıtlanmadı**; kesin ayrım servis SID'i gerektirir (§20.6).
+- **Standart (yükseltilmemiş) hesapta** SCM sorgu hakları ve boru sahibinin okunması CI'da sınanmadı (CI helper'ı yükseltilmiş çalışır). Varsayılan servis güvenlik tanımlayıcısı etkileşimli kullanıcıya sorgu hakkı verir; sorgu başarısız olursa sonuç **ekran yok**tur (güvenli yön).
+- Doğrulama, agent'ın **doğru** yanıt verdiğini değil, yanıtı **Kindora servisinin** verdiğini gösterir.
+
+### 20.6 Ertelenen sağlamlaştırma (ayrı onay gerekir)
+
+Servisi `sc sidtype KindoraAgentDev unrestricted` ile kurmak ve boruyu servis SID'ine sahiplendirmek, "başka LocalService süreci" sınıfını PID'e dayanmadan kapatır. Kurulum betiklerini, servis kimliğini ve boru DACL'ini değiştirdiği için bu aşamada **yapılmadı**.
+
+## 21. P1.E.6B.0A — Birlikte donma: risk değerlendirmesi ve karar önerisi (2026-12-09)
+
+**Durum:** Yalnız karar belgesi. Yeni servis, Zamanlanmış Görev veya süreç **eklenmedi**. Karar kullanıcınındır.
+
+### 21.1 Senaryo
+
+Activity Helper (gözetmen) çalışmayı durdurdu **ve** ekran sürecinin bütün iş parçacıkları durdu; agent kısıtlamayı kaldırdı; pencere kendiliğinden kapanamıyor.
+
+### 21.2 Mevcut mekanizmalar neden yetmez
+
+| Mekanizma | Neye bağlı | Bu senaryoda |
+|---|---|---|
+| Job Object (`KILL_ON_JOB_CLOSE`) | Gözetmen sürecinin **sonlanmasına** (son tanıtıcının kapanması) | Donmuş süreç tanıtıcıyı tutar; tetiklenmez |
+| Dış watchdog (kalp atışı 3 sn, kanıt 5 sn) | Gözetmenin iş parçacıklarının çalışmasına | Gözetmen donuk; karar veremez |
+| Ekran sürecinin gözetmeni izlemesi (5 sn) | Ekran sürecinin iş parçacıklarına | Ekran süreci donuk |
+| Süreç içi watchdog (E.6A) | Aynı sürecin başka bir iş parçacığına | Bütün süreç donuk |
+| Agent | — | Oturum 0, LocalService: kullanıcı sürecini sonlandıramaz; sonlandırma yetkisi verilmesi en az ayrıcalık ilkesini bozar |
+
+İki süreç birbirini izler; üçüncü bir gözlemci yoktur. Ortak nedenler mümkündür: aynı ikili, aynı oturum, bellek baskısı, güvenlik yazılımı, süreç ağacını askıya alan bir araç.
+
+### 21.3 Seçenekler
+
+- **A — Yalnız kullanıcı kurtarma yolları ve belgelenmiş sınırlama.** Ctrl+Alt+Del (güvenli masaüstü), Görev Yöneticisi, Alt+Tab, oturum kapatma; ayrıca Windows'un yanıt vermeyen pencereyi "hayalet pencere" ile değiştirip kapatılabilir kılması.
+- **B — Bağımsız, düşük yetkili üçüncü gözetim.** Kullanıcı oturumunda ayrı bir süreç veya dakikalık Zamanlanmış Görev; ekran sürecinin kalp atışı bayatsa onu sonlandırır.
+- **C — İşletim sistemi yaşam döngüsüyle daha güçlü sonlandırma.** İncelenenler: Job Object süre sınırları (yalnız **CPU** süresi sayar; donmuş süreç CPU harcamaz → işe yaramaz); agent'a sonlandırma yetkisi (ayrıcalık yükseltir → reddedildi); ayrı masaüstü (donarsa kullanıcı o masaüstünde kalır → daha kötü); süreç içi zamanlayıcılar (donmuş süreçte çalışmaz). **Sonuç:** canlı bir gözlemci olmadan "yenilenmezse sonlandır" diyen bir Windows ilkesi bulunamadı. İşletim sisteminin kendiliğinden sağladığı yalnız iki şey vardır: hayalet pencere (kullanıcı başlatır) ve oturum kapanışı.
+
+| Ölçüt | A | B | C |
+|---|---|---|---|
+| Güvenlik | Yeni saldırı yüzeyi yok | Yeni süreç + sonlandırma yetkisi; hedefi PID'siz tanımlamak gerekir | Uygulanabilir güvenli biçimi yok |
+| Güvenilirlik | Kullanıcının yolu bilmesine bağlı | Ortak nedenli donmada (aynı oturum) o da donabilir; garanti koşulsuz olmaz | — |
+| Karmaşıklık | Yok | Yüksek: yaşam döngüsü, tek örnek, yeniden başlatma fırtınası, yanlış sonlandırma | — |
+| Bakım yükü | Belge + test | Kurulum betikleri, görev tanımı, ek CI | — |
+| Tek hata noktası | Kullanıcı | Görev Zamanlayıcı veya üçüncü süreç | — |
+| Oturum geçişleri | Etkilenmez | Kullanıcı başına görev; kullanıcı değiştirme ve kilitte ayrı sınama | — |
+| Standart kullanıcı | Çalışır | Çalışır (kendi sürecini sonlandırır) | Yönetici/SYSTEM gerektirir |
+| Ekranın açık kalma riski | Kullanıcı müdahalesine kadar | Görev aralığıyla sınırlı (≥ 1 dk), koşulsuz değil | — |
+
+### 21.4 Öneri
+
+- **E.6B.1 (tek monitör, `TOPMOST` olmayan tam boyut) öncesi kabul edilebilir risk:** birlikte donma, **A seçeneğiyle** — pencere en üstte olmadığı için kullanıcı başka pencereye geçebilir. Koşul: kurtarma yolları **iki süreç de donmuşken** ölçümle kanıtlanır (E.6B.1 kabul kriteri): Alt+Tab, Görev Yöneticisi, Ctrl+Alt+Del, oturum kapatma ve hayalet pencere üzerinden kapatma. Pencere kapatma olanağını korur; hayalet pencere davranışı kapatılmaz.
+- **E.6B.1 öncesi teknik olarak giderilmesi gerekenler:** sahte agent (§20) ve `windows-p1e5a` hatasının kök nedeni bu aşamada giderildi. Uzun süreli çalıştırma yapıldı, ama **yeni bir açık gözlem** çıkardı: watchdog'un nedeni bilinmeyen tek öldürmesi ([OBS-016](../solutions.md)). E.6B.1'den önce nedeni bulunmalı ya da etkisi (tam boyutlu pencerenin ≈ 2 sn kaybolması) kullanıcı tarafından açıkça kabul edilmelidir.
+- **E.6B.3 (`TOPMOST`) öncesi kabul edilemez:** birlikte donmanın yalnız A ile bırakılması. O kapıdan önce B için ayrı ADR, uygulama ve "iki süreç donmuş, üçüncü mekanizma kaldırıyor" kanıtı gerekir; aksi hâlde `TOPMOST` uygulanmaz.
+- **C** önerilmez.
+- Hayalet pencere davranışı bu depoda **ölçülmedi**; E.6B.1 PoC'sinde doğrulanmadan güvence sayılmaz.

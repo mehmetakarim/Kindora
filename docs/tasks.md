@@ -70,6 +70,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - **E.6A kısıtlama ekranı yaşam döngüsü ve fail-open güvenliği kodlandı ve test edildi** (2026-12-08): normal boyutlu tanılama penceresi (tam ekran değil, en üstte değil, odak almaz, kapatılabilir), yalnız `--dev-restriction-surface` ile. **Kullanım kısıtlaması değildir; tam ekran kısıtlamanın güvenli olduğunun kanıtı da değildir.** E.6B (tam ekran) başlamadı ve ayrı onay gerektirir.
     - **E.6A CI kabulü (2026-12-08):** `1f6890b` commit'ine bağlı on bir Windows iş akışının hepsi `main` üzerinde `success` (bağımsız doğrulandı; bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; Lenovo kabulü ve tam ekran güvenlik doğrulaması **yapılmadı**.
   - **E.6B.0 ayrı ekran süreci ve dış gözetmen kodlandı ve test edildi** (2026-12-08): `activity` pencere oluşturmaz; `kindora-helper surface` sürecini başlatır, izler ve gerektiğinde sonlandırır. Pencere hâlâ normal boyutlu tanılama penceresidir. **Tam ekran, `TOPMOST` ve kullanımı engelleyen davranış yok;** E.6B.1+ başlamadı ve ayrı onay gerektirir.
+  - **E.6B.0A sağlamlaştırma kodlandı ve test edildi** (2026-12-09): helper'ın ekran rolleri agent sunucusunun kimliğini doğrular (sahte agent ekran açamaz); `windows-p1e5a` hatasının kök nedeni kanıtlandı (test kusuru, BUG-014); birlikte donma için karar belgesi; 60 dakikalık dayanıklılık çalıştırması. Sonuçlar aşağıda **E.6B.0'dan ayrı** tutulur. **Açık gözlem:** ilk 60 dakikalık çalıştırma FAIL — dış watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı ([OBS-016](solutions.md)); ikinci çalıştırma PASS. **Tam boyutlu pencere, `TOPMOST` yok; E.6B.1 başlamadı (öneri: NO-GO).**
   - **OBS-014 kök nedeni kanıtlandı ve düzeltildi** (2026-12-08): Windows boru taşıması, okuma zaman aşımı anında gelen baytları atıyordu; düzeltme kullanıcı onayıyla ayrı commit olarak uygulandı. Ayrıntı: [docs/solutions.md](solutions.md).
   - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
@@ -123,6 +124,11 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Sahiplik süreç tanıtıcısı + `KILL_ON_JOB_CLOSE` Job Object; ekran süreci üstünü (exe yolu, oturum, oluşturulma zamanı) doğrular; oturum başına tek ekran süreci.
     - Dış watchdog: kanıt kaybı 5 sn, kalp atışı 3 sn, UI takılması 3 sn → süreç sonlandırılır. Gözetmen susarsa ekran süreci 5 sn'de kendiliğinden çıkar.
     - Denetim kanalında pencereyi gösteren veya açık tutan komut yoktur.
+  - [x] **E.6B.0A Agent sunucu kimliği, birlikte donma kararı, dayanıklılık** — tasarım: [ADR-0016 §20–§21](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - Kimlik: boru sahibi `LocalService` + SCM'de çalışan Kindora servisi (hesap, kendi süreci, helper klasöründeki agent dosyası) + sunucu PID'i = servis PID'i. Karar saf işlev: `crates/ipc-protocol/src/transport/server_identity.rs`.
+    - Yalnız ekran rolleri (gözetmen ve ekran süreci) doğrular; doğrulanamayan sunucuya sorgu gönderilmez → ekran yok. Agent, protokol, boru DACL'i, servis kurulumu ve helper politikası değişmedi.
+    - Birlikte donma: yalnız karar belgesi (§21); yeni süreç, servis veya görev eklenmedi.
+    - Dayanıklılık: `windows-p1e6b0a-soak` (yalnız elle tetiklenir, varsayılan 60 dk).
   - [ ] **E.6B.1 Tek monitörde, en üstte olmayan tam boyutlu pencere + kurtarma yolları** — **başlamadı; ayrı onay.** Kabul kriterleri: ADR-0016 §19.11.
   - [ ] **E.6B.2 Çoklu monitör ve ölçek**, **E.6B.3 `TOPMOST` ve odak** — **başlamadı; her biri ayrı onay.** Taslak testler: ADR-0016 §18.9.
   - [ ] E.7…E.10 (plan §8) — başlamadı.
@@ -284,6 +290,63 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
     - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.6B.0A, 2026-12-09)** — E.6B.0 sonuçlarından ayrıdır:
+  - **`main` `0f5ce3e` (yalnız belge değişikliği): 11 PASS, 1 FAIL.** FAIL: [windows-p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48116610653) — test kusuru, [BUG-014](solutions.md). `f77dd32` sonucu (12/12 PASS) bundan bağımsızdır ve değişmedi.
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS.
+    - Yeni: kimlik kararı 6 test (`server_identity`), doğrulanamayan sunucuya bayt gönderilmediği 1 test (`surface_model`), BUG-014 yeniden üretimi 1 test, OBS-015 sınırı 1 test.
+  - **İş Paketi A — `windows-p1e5a`:** kök neden ve kanıt [BUG-014](solutions.md). Düzeltmeyle [48258914424](https://github.com/mehmetakarim/Kindora/actions/runs/48258914424) (`a275e42`) PASS. Tekrar çalıştırmanın geçmesi kanıt sayılmadı; kanıt, eski testin geciktirilmiş motor başlangıcıyla yerelde aynı biçimde düşmesidir.
+  - **İş Paketi B — `windows-p1e6b0a`** (gerçek LocalService servisi; `ci/p1e6b0a-agent-identity.ps1`): [48260426341](https://github.com/mehmetakarim/Kindora/actions/runs/48260426341) (`05a148f`), [48261947186](https://github.com/mehmetakarim/Kindora/actions/runs/48261947186) (`829a0bf`), [48262938156](https://github.com/mehmetakarim/Kindora/actions/runs/48262938156) (`01046d1`) PASS.
+
+    | # | Senaryo | Sonuç |
+    |---|---|---|
+    | I1 | Gerçek LocalService servisi | Doğrulandı (`agent_server_verified`), pencere açıldı; ekran süreci de kendisi doğruladı |
+    | I2 | Agent yeniden başladı | Yeni PID yeniden doğrulandı; eski doğrulama kullanılmadı |
+    | I3 | Servis klasörü dışındaki helper | Ret `service_binary_mismatch`; agent `RESTRICTED` iken pencere yok |
+    | I4 | Aynı kullanıcının sahte agent'ı (agent durmuş) | Ret `owner_not_local_service` (sahip `S-1-5-32-544`); 20 sn pencere ve ekran süreci yok; sahte sunucuya gözetmenden **0** sorgu |
+    | I5 | Sahte süreç adı tutarken gerçek agent | Agent başlamadı (`Access is denied`); pencere yok |
+    | I6 | **LocalService olarak** çalışan sahte agent (servis değil) | Sahip `S-1-5-19` (1. katmanı geçer); ret `service_not_running`; 20 sn pencere yok; 0 sorgu |
+    | I7 | Gerçek agent geri geldi | Yeniden doğrulandı, pencere açıldı |
+    | I8 | Yayımlanmış P1D agent'ı servis olarak | Doğrulandı, `UNSUPPORTED`, pencere yok |
+
+    - Kontrol: her sahte agent, doğrulama yapmayan tanılama sorgusuna (`kindora-helper restriction`) `RESTRICTED` yanıtı verdi — doğrulama olmasaydı ekran açılırdı.
+    - Yalnız birim testiyle sınananlar: sunucu PID'i ≠ servis PID'i, servis hesabı/türü uyuşmazlığı, sahibin okunamaması.
+  - **Regresyon (Windows CI), doğrulama dalı `wp-e6b0a`:**
+    - `829a0bf`: [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48262015513), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48262021059), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48262027661), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48262033492), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48262039840), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48262045865), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48262050512), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48262057591), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48262070620), [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/48261947186) PASS.
+    - `05a148f` (ürün kodu aynı): [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48260474958), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/48260481172) PASS. `p1e6b0` 14. senaryo güncellendi: kullanıcının konsol sürecinde çalışan eski agent artık `owner_not_local_service` ile reddedilir (ekran yine yok); eski agent'ın servis olarak `UNSUPPORTED` yolu I8'de.
+    - **[p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48262063159) FAIL** — bu aşamayla ilgisiz: süre vaktinde bitti, neden etiketi `hard_deadline` oldu ([OBS-015](solutions.md)). Test beklentisi daraltılarak düzeltildi; `b18c8e9`'da [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48265026448) ve [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48265032707) PASS.
+    - **Son seri (ana dala gönderilen kodla aynı ağaç), dal `wp-e6b0a-final` `8e723bf`: 12 / 12 PASS** — [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48285249509), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48285255972), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48285262192), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48285267787), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48285274342), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48285280981), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48285288965), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48285297005), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48285302385), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48285310373), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/48285315847), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48285322094). Aynı ürün koduyla (`bd9d9af`, yalnız iş akışı tetikleyicileri farklı): [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/48274121276) PASS ve 60 dakikalık ikinci dayanıklılık çalıştırması PASS. Tanılama eklenmeden önceki seri `8272042`'de de 12 / 12 PASS idi.
+    - Önceki tur: [48260426298](https://github.com/mehmetakarim/Kindora/actions/runs/48260426298) (dayanıklılık betiği kusuru: raporlayıcı agent'ta yayımlanmadan sorgulandı; ürünle ilgisiz).
+  - **Dayanıklılık — `windows-p1e6b0a-soak`** (her biri ≈ 62 dk; 12 kısıtlama: 240 sn kısıtlı + 60 sn serbest; 30 sn'de bir örnek; normal boyutlu tanılama penceresi):
+
+    | Ölçüm | 1. çalıştırma [48262938232](https://github.com/mehmetakarim/Kindora/actions/runs/48262938232) (`01046d1`) — **FAIL** | 2. çalıştırma [48274121272](https://github.com/mehmetakarim/Kindora/actions/runs/48274121272) (`bd9d9af`, tanılamalı) — PASS |
+    |---|---|---|
+    | Helper → agent bağlantısı | 2 (raporlayıcı + gözetmen); kopma yok | 2; kopma yok |
+    | Agent bağlantısı (toplam; kalanı betiğin tek seferlik sorguları) | 117 | 116 |
+    | `MessageTooLarge` / protokol hatası | betik durduğu için değerlendirilmedi | 0 |
+    | Ekran süreci / kısıtlama | **13 / 12** | 12 / 12 |
+    | Dış watchdog öldürmesi | **1 (`ui_stalled`)** — yanlış pozitif mi gerçek takılma mı bilinmiyor ([OBS-016](solutions.md)) | 0 |
+    | 1 sn'yi aşan UI gecikmesi (`surface_ui_gap`) | ölçülmüyordu | 0 |
+    | Örneklerde beklenmeyen pencere durumu | 0 | 0 |
+    | Açılma gecikmesi (en az / ortanca / en çok) | 359 / ≈ 630–780 / 1078 ms | 303 / 992 / 1322 ms |
+    | Kullanım süresi (etkin / toplam / duvar saati) | 3722 / 3726 / 3727 sn | 3725 / 3729 / 3730 sn |
+    | CPU (agent / helper) | 0,36 sn / 0,22 sn | 0,50 sn (%0,013) / 1,48 sn (%0,04) |
+    | Agent özel bellek (başlangıç → son; en yüksek) | 2224 → 2524 KB; 2764 KB | 2364 → 2400 KB; 2676 KB |
+    | Helper özel bellek (başlangıç → son; en yüksek) | 1456 → 1456 KB; 1540 KB | 1492 → 1452 KB; 1496 KB |
+    | Tanıtıcı (agent / helper) | 171 → 172 / 149 → 154 | 174 → 172 / 159 → 154 |
+    | İş parçacığı (agent / helper) | 8 → 7 / 7 → 4 | 9 → 7 / 6 → 4 |
+    | Temizlik (servis, klasör, pencere, süreç) | temiz | temiz |
+
+    - 1. çalıştırmada betik ilk düşen denetimde durdu; kalan denetimler **değerlendirilmedi** (PASS sayılmaz). Betik artık bütün denetimleri ve ölçümleri yazar.
+    - 2. çalıştırmanın geçmesi 1. çalıştırmadaki öldürmenin nedenini **açıklamaz**: 24 kısıtlamada 1 olay; kök neden bilinmiyor.
+    - İki çalıştırma arasındaki helper CPU farkı (0,22 → 1,48 sn) açıklanmadı; ikisi de eşiğin (%2) çok altında.
+    - Kısa çalıştırmalar (4 dk): [48261947179](https://github.com/mehmetakarim/Kindora/actions/runs/48261947179) PASS.
+  - **NOT RUN:**
+    - Lenovo; standart (yükseltilmemiş) hesapta kimlik doğrulaması (SCM sorgusu ve boru sahibinin okunması) — CI helper'ı yükseltilmiş çalışır.
+    - Gerçek servis çalışırken borunun başka bir LocalService sürecince tutulması (agent adı alamazsa durur; PID uyuşmazlığı yalnız birim testinde).
+    - Yönetici yetkili saldırgan (sağlanmayan garanti).
+    - Birlikte donma (yalnız karar belgesi); hayalet pencere davranışı.
+    - 60 dakikadan uzun çalıştırma; uyku/kilit/kullanıcı değiştirme sırasında dayanıklılık.
+    - Tam boyutlu pencere, `TOPMOST`, çoklu monitör — E.6B.1+ (başlamadı).
 - **Doğrulama sonucu (E.6B.0 ve OBS-014, 2026-12-08):**
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS (235 test; 18'i yeni). Gerçek süreç, pencere, Job Object ve taşıma yarışı testleri macOS'ta çalışmaz.
   - **OBS-014 (ayrı iş paketi):**
