@@ -21,8 +21,9 @@ use windows_session::surface::{
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-    IsWindowVisible, PostMessageW, GWL_EXSTYLE, GWL_STYLE, SM_CXSCREEN, SM_CYSCREEN, WM_CLOSE,
-    WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_MAXIMIZE, WS_POPUP, WS_SYSMENU,
+    IsWindowVisible, PostMessageW, SendMessageTimeoutW, GWL_EXSTYLE, GWL_STYLE, SMTO_ABORTIFHUNG,
+    SM_CXSCREEN, SM_CYSCREEN, WM_CLOSE, WM_NULL, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    WS_MAXIMIZE, WS_POPUP, WS_SYSMENU,
 };
 
 /// Süreçte tek ekran olabilir: testler sırayla çalışır.
@@ -122,6 +123,8 @@ struct Rig {
     visible_at_termination: Arc<AtomicBool>,
     base: Instant,
     stall: PathBuf,
+    /// Varken takılma bayraklarını izleyen tanılama iş parçacığı takılır.
+    diag: PathBuf,
 }
 
 impl Rig {
@@ -132,9 +135,13 @@ impl Rig {
         let stall =
             std::env::temp_dir().join(format!("kindora-e6a-{}-{name}.stall", std::process::id()));
         let _ = std::fs::remove_file(&stall);
+        let diag =
+            std::env::temp_dir().join(format!("kindora-e6a-{}-{name}.diag", std::process::id()));
+        let _ = std::fs::remove_file(&diag);
         let opts = SurfaceOptions {
             stall_ui: stall_ui.then(|| stall.clone()),
             stall_query: stall_query.then(|| stall.clone()),
+            stall_diag: (stall_ui || stall_query).then(|| diag.clone()),
         };
         let base = Instant::now();
         let terminated_at = Arc::new(AtomicU64::new(0));
@@ -160,6 +167,7 @@ impl Rig {
             visible_at_termination,
             base,
             stall,
+            diag,
         }
     }
 
@@ -191,6 +199,7 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.stall);
+        let _ = std::fs::remove_file(&self.diag);
         // Başarısız testte de iş parçacıkları durur ve pencere kapanır.
         self.handle.take();
     }
@@ -389,4 +398,132 @@ fn stalled_ui_thread_is_caught_by_the_watchdog_within_the_deadline() {
         find_window().is_none()
     });
     assert!(rig.handle().terminations() >= 1);
+}
+
+/// Pencerenin ileti döngüsü `timeout` içinde yanıt veriyor mu (işletim
+/// sisteminin gözünden; sürecin kendi bildirimine güvenmez).
+fn responds(hwnd: HWND, timeout: Duration) -> bool {
+    let mut result = 0usize;
+    // SAFETY: kendi penceremiz; çağrı en çok `timeout` kadar bekler.
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            timeout.as_millis() as u32,
+            &mut result,
+        ) != 0
+    }
+}
+
+/// OBS-016 — yanlış pozitif: tanılama (bayrak dosyası) iş parçacığı takılır,
+/// UI ileti döngüsü sağlıklı kalır. Pencere aynı kalır, UI yaşı büyümez.
+#[test]
+fn a_stalled_diagnostics_thread_does_not_stall_the_ui() {
+    let _serial = serial();
+    let rig = Rig::start("diag", true, false);
+    rig.show(42);
+    let hwnd = find_window().expect("pencere");
+    let beats = rig.handle().beat_source();
+    // Tanılama iş parçacığı 5 sn takılır (yavaş dosya sistemi benzetimi).
+    std::fs::write(&rig.diag, b"stall").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    // Takılıyken UI takılma bayrağı da konur: izleyen iş parçacığı donmuş
+    // olduğundan UI bunu görmemelidir.
+    std::fs::write(&rig.stall, b"stall").unwrap();
+    let started = Instant::now();
+    let mut worst_age = 0u64;
+    let mut worst_reply = Duration::ZERO;
+    while started.elapsed() < Duration::from_secs(5) {
+        let b = beats.beat();
+        worst_age = worst_age.max(b.ui_age_ms);
+        assert!(b.visible, "pencere kayboldu");
+        assert!(b.ui_age_ms < 1_000, "UI yaşı büyüdü: {} ms", b.ui_age_ms);
+        let asked = Instant::now();
+        assert!(
+            responds(hwnd, Duration::from_millis(1_000)),
+            "ileti döngüsü yanıt vermedi"
+        );
+        worst_reply = worst_reply.max(asked.elapsed());
+        assert_eq!(find_window(), Some(hwnd), "pencere yeniden oluşturuldu");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let m = rig.handle().ui_metrics();
+    println!(
+        "tanılama takılı 5 sn: en yüksek UI yaşı {worst_age} ms, en yavaş ileti yanıtı {worst_reply:?}, ölçümler {m:?}"
+    );
+    assert_eq!(m.injected_stalls, 0, "UI bayrağı görmemeliydi");
+    assert!(m.gap_max_ms < 1_000, "{m:?}");
+    assert_eq!(rig.handle().terminations(), 0);
+    assert_eq!(rig.handle().stats().windows_created, 1);
+    // Tanılama iş parçacığı toparlanır: bekleyen UI takılma bayrağını şimdi
+    // görür ve UI **gerçekten** takılır (denetim: aşağıdaki test).
+    std::fs::remove_file(&rig.diag).unwrap();
+    wait("UI takılmadı", Duration::from_secs(5), || {
+        beats.beat().ui_age_ms > 1_000
+    });
+    std::fs::remove_file(&rig.stall).unwrap();
+    wait("UI toparlanmadı", Duration::from_secs(5), || {
+        beats.beat().ui_age_ms < 500
+    });
+    assert_eq!(rig.handle().ui_metrics().injected_stalls, 1);
+}
+
+/// OBS-016 — gerçek pozitif: UI ileti döngüsü 4 sn gerçekten takılır. UI yaşı
+/// 3 sn eşiğini aşar ve işletim sistemi de pencereyi yanıtsız görür. (Dış
+/// gözetmenin bu değerle süreci sonlandırması: `surface_supervisor.rs` ve
+/// `ci/p1e6b0b-watchdog.ps1`.)
+#[test]
+fn a_really_stalled_ui_loop_is_reported_as_stalled() {
+    let _serial = serial();
+    let rig = Rig::start("realstall", true, false);
+    rig.show(42);
+    let hwnd = find_window().expect("pencere");
+    let beats = rig.handle().beat_source();
+    assert!(responds(hwnd, Duration::from_millis(1_000)));
+    std::fs::write(&rig.stall, b"stall").unwrap();
+    let started = Instant::now();
+    let over = wait("UI yaşı eşiği aşmadı", Duration::from_secs(6), || {
+        beats.beat().ui_age_ms > 3_000
+    });
+    assert!(
+        !responds(hwnd, Duration::from_millis(300)),
+        "takılı döngü yanıt verdi"
+    );
+    assert!(beats.beat().visible, "pencere takılıyken görünür kalır");
+    while started.elapsed() < Duration::from_secs(4) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&rig.stall).unwrap();
+    wait("UI toparlanmadı", Duration::from_secs(5), || {
+        beats.beat().ui_age_ms < 500
+    });
+    println!("gerçek takılma: UI yaşı 3 sn eşiğini {over:?} sonra aştı");
+    assert!(over >= Duration::from_millis(2_800), "{over:?}");
+    assert!(over < Duration::from_millis(4_000), "{over:?}");
+    assert!(responds(hwnd, Duration::from_millis(1_000)));
+    let m = rig.handle().ui_metrics();
+    assert_eq!(m.injected_stalls, 1);
+    assert!(
+        m.gap_max_ms < 1_000,
+        "bilerek takılma dağılıma katılmaz: {m:?}"
+    );
+}
+
+/// Takılma bayrağı verilmediğinde UI adımları düzenlidir ve hiçbir tanılama
+/// iş parçacığı dosya yoklamaz.
+#[test]
+fn a_healthy_ui_loop_keeps_ticking_without_gaps() {
+    let _serial = serial();
+    let rig = Rig::start("healthy", false, false);
+    rig.show(42);
+    std::thread::sleep(Duration::from_secs(3));
+    let m = rig.handle().ui_metrics();
+    println!("sağlıklı döngü 3 sn: {m:?}");
+    assert!(m.ticks >= 10, "{m:?}");
+    assert!(m.gap_max_ms < 1_000, "{m:?}");
+    assert_eq!(m.injected_stalls, 0);
+    assert_eq!(m.gap_buckets[3] + m.gap_buckets[4], 0, "{m:?}");
 }

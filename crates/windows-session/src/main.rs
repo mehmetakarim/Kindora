@@ -80,12 +80,17 @@ fn parse(args: &[String], surface_role: bool) -> Result<Args, String> {
             // Yalnız test: dosya varken ilgili iş parçacığı takılır.
             "--dev-surface-stall-ui" => surface.stall_ui = Some(PathBuf::from(value()?)),
             "--dev-surface-stall-query" => surface.stall_query = Some(PathBuf::from(value()?)),
+            "--dev-surface-stall-diag" => surface.stall_diag = Some(PathBuf::from(value()?)),
             #[cfg(unix)]
             "--socket" => cfg.socket_path = value()?.into(),
             other => return Err(format!("bilinmeyen argüman: {other}")),
         }
     }
-    if !surface_enabled && (surface.stall_ui.is_some() || surface.stall_query.is_some()) {
+    if !surface_enabled
+        && (surface.stall_ui.is_some()
+            || surface.stall_query.is_some()
+            || surface.stall_diag.is_some())
+    {
         return Err("--dev-surface-stall-* yalnız --dev-restriction-surface ile kullanılır".into());
     }
     Ok(Args {
