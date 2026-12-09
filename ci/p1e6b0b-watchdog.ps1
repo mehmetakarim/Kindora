@@ -85,6 +85,16 @@ try {
     $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=free').Count -ge 1 } 20000 'supervisor saw FREE'
     $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 1 } 20000 'helper is the active usage reporter'
     $null = Wait-Until { (Get-ScreenTime).measurement.reporter.pid -eq $script:hp.Id } 15000 'the agent shows the helper as its reporter' 250
+    # Usage time is classified from user input (time after the last input stays
+    # pending until the next input or the idle threshold). CI has no keyboard or
+    # mouse: a separate process moves the pointer one pixel and back every 2 s
+    # for the whole run, as the other scripts do inline.
+    $pump = 'Add-Type -Namespace KdCi -Name Pump -MemberDefinition ''[DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, System.UIntPtr e);''; while ($true) { [KdCi.Pump]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); [KdCi.Pump]::mouse_event(1, -1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Seconds 2 }'
+    $pumpFile = Join-Path $work 'input-pump.ps1'
+    Set-Content -Path $pumpFile -Value $pump -Encoding ASCII
+    $pumpProc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$pumpFile`"" -PassThru -WindowStyle Hidden
+    $started.Add($pumpProc)
+    Start-Sleep -Seconds 5
     $st0 = Assert-Reporting 'at the start'
 
     Write-Host '== 1. FALSE POSITIVE: DEV file system access delayed for 5 s, UI healthy -> nothing happens to the window =='
