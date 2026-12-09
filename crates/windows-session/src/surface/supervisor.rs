@@ -266,6 +266,12 @@ pub struct SupervisorStats {
     pub kills: u64,
     pub heartbeats: u64,
     pub rejected_heartbeats: u64,
+    /// Aynı sürecin ardışık iki kalp atışı arasındaki en uzun süre (ms).
+    pub hb_gap_max_ms: u64,
+    /// 1 sn'yi aşan kalp atışı aralığı sayısı (beklenen aralık 500 ms).
+    pub hb_gaps_over_1s: u64,
+    /// Pencere görünürken bildirilen en yüksek UI yaşı (ms).
+    pub ui_age_max_ms: u64,
 }
 
 /// Gözetmenin karar mantığı. Süreç işlemi yapmaz.
@@ -357,6 +363,16 @@ impl Policy {
                     .as_ref()
                     .is_none_or(|(_, last)| hb.seq > last.seq) =>
             {
+                if let Some((at, _)) = &child.last_hb {
+                    let gap = now.saturating_duration_since(*at).as_millis() as u64;
+                    self.stats.hb_gap_max_ms = self.stats.hb_gap_max_ms.max(gap);
+                    if gap > 1_000 {
+                        self.stats.hb_gaps_over_1s += 1;
+                    }
+                }
+                if hb.visible {
+                    self.stats.ui_age_max_ms = self.stats.ui_age_max_ms.max(hb.ui_age_ms);
+                }
                 child.last_hb = Some((now, hb));
                 self.stats.heartbeats += 1;
             }
@@ -846,6 +862,9 @@ fn log_stats(policy: &Policy, started: Instant) {
             ("kills", s.kills.to_string()),
             ("heartbeats", s.heartbeats.to_string()),
             ("rejected_heartbeats", s.rejected_heartbeats.to_string()),
+            ("hb_gap_max_ms", s.hb_gap_max_ms.to_string()),
+            ("hb_gaps_over_1s", s.hb_gaps_over_1s.to_string()),
+            ("ui_age_max_ms", s.ui_age_max_ms.to_string()),
             ("uptime_ms", started.elapsed().as_millis().to_string()),
         ],
     );

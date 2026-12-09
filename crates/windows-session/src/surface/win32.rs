@@ -15,6 +15,7 @@ use super::{
 use crate::log_event;
 use ipc_protocol::now_ms;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -58,6 +59,67 @@ struct Inner {
     hwnd: AtomicIsize,
     shutdown: Arc<AtomicBool>,
     terminations: AtomicU64,
+    /// DEV takılma bayrakları. Dosyaları yalnız `surface-dev-flags` iş
+    /// parçacığı okur; UI ve sorgu iş parçacıkları yalnız bu atomikleri okur
+    /// (dosya sistemi gecikmesi onları bloke edemez; OBS-016).
+    stall_ui: AtomicBool,
+    stall_query: AtomicBool,
+    ui: UiCounters,
+}
+
+/// UI adım aralığı dağılımının üst sınırları (ms); son kova "daha uzun".
+pub const UI_GAP_BUCKETS_MS: [u64; 4] = [250, 500, 1000, 3000];
+
+/// UI iş parçacığının kilitsiz sayaçları (enjekte edilmiş takılmalar hariç).
+#[derive(Default)]
+struct UiCounters {
+    ticks: AtomicU64,
+    gap_buckets: [AtomicU64; 5],
+    gap_max_ms: AtomicU64,
+    step_max_us: AtomicU64,
+    injected_stalls: AtomicU64,
+}
+
+/// [`UiCounters`] anlık görüntüsü.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UiMetrics {
+    /// Zamanlayıcı adımı sayısı.
+    pub ticks: u64,
+    /// İki adım arasındaki süre: ≤ 250, ≤ 500, ≤ 1000, ≤ 3000, > 3000 ms.
+    pub gap_buckets: [u64; 5],
+    pub gap_max_ms: u64,
+    /// Bir adımın kendi süresinin en yükseği (µs).
+    pub step_max_us: u64,
+    /// Test bayrağıyla bilerek takılan adım sayısı (dağılıma katılmaz).
+    pub injected_stalls: u64,
+}
+
+impl UiCounters {
+    fn snapshot(&self) -> UiMetrics {
+        let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        UiMetrics {
+            ticks: l(&self.ticks),
+            gap_buckets: [
+                l(&self.gap_buckets[0]),
+                l(&self.gap_buckets[1]),
+                l(&self.gap_buckets[2]),
+                l(&self.gap_buckets[3]),
+                l(&self.gap_buckets[4]),
+            ],
+            gap_max_ms: l(&self.gap_max_ms),
+            step_max_us: l(&self.step_max_us),
+            injected_stalls: l(&self.injected_stalls),
+        }
+    }
+}
+
+/// UI iş parçacığının kaydetmek istediği, 1 sn'yi aşan adım boşluğu. Kaydı
+/// sorgu iş parçacığı yazar: UI iş parçacığı bunun için dosyaya dokunmaz.
+struct UiGap {
+    at_ms: u64,
+    gap_ms: u64,
+    step_us: u64,
+    lock_us: u64,
 }
 
 impl Inner {
@@ -191,63 +253,111 @@ fn show_window(hwnd: HWND) {
     unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
 }
 
-fn stalled(path: &Option<std::path::PathBuf>, shutdown: &AtomicBool) -> bool {
-    let Some(path) = path else { return false };
+/// Bayrak kalktığında (veya süre dolduğunda) döner; bayrak hiç yoksa hemen.
+/// Yalnız bir atomik okur: dosya sistemine dokunmaz.
+fn stalled(flag: &AtomicBool, shutdown: &AtomicBool) -> bool {
     let started = Instant::now();
     let mut any = false;
-    while path.exists() && started.elapsed() < MAX_STALL && !shutdown.load(Ordering::SeqCst) {
+    while flag.load(Ordering::SeqCst)
+        && started.elapsed() < MAX_STALL
+        && !shutdown.load(Ordering::SeqCst)
+    {
         any = true;
         thread::sleep(Duration::from_millis(50));
     }
     any
 }
 
+/// DEV takılma bayraklarının okunma aralığı.
+const DEV_FLAG_POLL: Duration = Duration::from_millis(50);
+
+/// Yalnız DEV/CI: takılma işaret dosyalarını izler ve atomiklere yansıtır.
+/// Hiçbir bayrak verilmemişse bu iş parçacığı **başlatılmaz**.
+///
+/// `stall_diag` dosyası varken bu iş parçacığının kendisi takılır (yavaş veya
+/// donmuş dosya sistemi / tanılama benzetimi): atomikler güncellenmez, UI ve
+/// sorgu iş parçacıkları bundan etkilenmemelidir.
+fn dev_flags_thread(inner: Arc<Inner>, opts: SurfaceOptions) {
+    let exists = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| p.exists());
+    while !inner.shutdown.load(Ordering::SeqCst) {
+        if exists(&opts.stall_diag) {
+            log_event("surface_diag_stall_started", &[]);
+            let started = Instant::now();
+            while exists(&opts.stall_diag)
+                && started.elapsed() < MAX_STALL
+                && !inner.shutdown.load(Ordering::SeqCst)
+            {
+                thread::sleep(DEV_FLAG_POLL);
+            }
+            log_event(
+                "surface_diag_stall_ended",
+                &[("stalled_ms", started.elapsed().as_millis().to_string())],
+            );
+        }
+        inner
+            .stall_ui
+            .store(exists(&opts.stall_ui), Ordering::SeqCst);
+        inner
+            .stall_query
+            .store(exists(&opts.stall_query), Ordering::SeqCst);
+        thread::sleep(DEV_FLAG_POLL);
+    }
+}
+
 /// UI adımları arasındaki bu süreyi aşan boşluk tanılama için kaydedilir.
 const UI_GAP_LOG_MS: u64 = 1000;
 
 /// UI iş parçacığının bir adımı: kararı uygular.
-fn ui_tick(inner: &Inner, opts: &SurfaceOptions, hwnd: &mut HWND) {
-    // Tanılama: iki adım arasındaki boşluk ve bu adımın nerede beklediği.
-    let prev_beat = inner.ui_beat_ms.load(Ordering::SeqCst);
+///
+/// Bu adımda dosya sistemi çağrısı ve kayıt yazımı **yoktur** (yalnız pencere
+/// durumu değiştiğinde bir satır yazılır). `last_tick`: önceki adımın anı.
+fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sender<UiGap>) {
     let entered = inner.ms();
-    let injected = stalled(&opts.stall_ui, &inner.shutdown);
+    let step_started = Instant::now();
+    let injected = stalled(&inner.stall_ui, &inner.shutdown);
     if injected {
+        inner.ui.injected_stalls.fetch_add(1, Ordering::Relaxed);
         log_event("surface_ui_stall_ended", &[]);
     }
-    let after_stall_check = inner.ms();
-    inner.ui_beat_ms.store(after_stall_check, Ordering::SeqCst);
+    inner.ui_beat_ms.store(inner.ms(), Ordering::SeqCst);
     // Pencere, pencere yordamında (kullanıcı / watchdog) yok edilmiş olabilir.
     if inner.hwnd.load(Ordering::SeqCst) == 0 {
         *hwnd = std::ptr::null_mut();
     }
     let now = Instant::now();
+    let lock_started = Instant::now();
     let desired = match inner.controller.lock() {
         Ok(c) => c.desired(now),
         Err(_) => Desired::Hide("internal_error".into()),
     };
-    let after_lock = inner.ms();
-    // Bilerek takılma (test) dışında 1 sn'yi aşan boşluk kaydedilir: zamanlayıcı
-    // iletisi mi gecikti, takılma dosyası denetimi mi, kilit mi?
-    let gap = after_lock.saturating_sub(prev_beat);
-    if prev_beat != 0 && !injected && gap > UI_GAP_LOG_MS {
-        log_event(
-            "surface_ui_gap",
-            &[
-                ("gap_ms", gap.to_string()),
-                (
-                    "since_prev_tick_ms",
-                    entered.saturating_sub(prev_beat).to_string(),
-                ),
-                (
-                    "stall_check_ms",
-                    after_stall_check.saturating_sub(entered).to_string(),
-                ),
-                (
-                    "lock_ms",
-                    after_lock.saturating_sub(after_stall_check).to_string(),
-                ),
-            ],
-        );
+    let lock_us = lock_started.elapsed().as_micros() as u64;
+    // Ölçüm: adım aralığı ve adımın buraya kadarki süresi (yalnız atomikler).
+    let prev = std::mem::replace(last_tick, entered);
+    if injected {
+        // Bilerek takılan adım ve ondan sonraki aralık dağılıma katılmaz.
+        *last_tick = inner.ms();
+    } else {
+        let step_us = step_started.elapsed().as_micros() as u64;
+        inner.ui.ticks.fetch_add(1, Ordering::Relaxed);
+        inner.ui.step_max_us.fetch_max(step_us, Ordering::Relaxed);
+        if prev != 0 {
+            let gap = entered.saturating_sub(prev);
+            let bucket = UI_GAP_BUCKETS_MS
+                .iter()
+                .position(|&limit| gap <= limit)
+                .unwrap_or(UI_GAP_BUCKETS_MS.len());
+            inner.ui.gap_buckets[bucket].fetch_add(1, Ordering::Relaxed);
+            inner.ui.gap_max_ms.fetch_max(gap, Ordering::Relaxed);
+            if gap > UI_GAP_LOG_MS {
+                // Kaydı sorgu iş parçacığı yazar; gönderme bloke olmaz.
+                let _ = gaps.send(UiGap {
+                    at_ms: now_ms(),
+                    gap_ms: gap,
+                    step_us,
+                    lock_us,
+                });
+            }
+        }
     }
     match desired {
         Desired::Show(view) => {
@@ -298,20 +408,25 @@ fn ui_tick(inner: &Inner, opts: &SurfaceOptions, hwnd: &mut HWND) {
     }
 }
 
-fn ui_thread(inner: Arc<Inner>, opts: SurfaceOptions) {
+fn ui_thread(inner: Arc<Inner>, gaps: mpsc::Sender<UiGap>) {
     register_class();
     let mut hwnd: HWND = std::ptr::null_mut();
+    let mut last_tick = 0u64;
     // SAFETY: iş parçacığı zamanlayıcısı (pencere yok) ve standart ileti döngüsü.
     unsafe {
         let timer = SetTimer(std::ptr::null_mut(), 0, UI_TICK.as_millis() as u32, None);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            // "UI yaşı" ileti döngüsünün canlılığıdır: döngü herhangi bir ileti
+            // aldıysa yanıt veriyordur. Zamanlayıcı iletisi düşük önceliklidir;
+            // başka iletiler işlenirken gecikmesi takılma sayılmaz.
+            inner.ui_beat_ms.store(inner.ms(), Ordering::SeqCst);
             if msg.hwnd.is_null() && msg.message == WM_TIMER {
                 if inner.shutdown.load(Ordering::SeqCst) {
                     PostQuitMessage(0);
                     continue;
                 }
-                ui_tick(&inner, &opts, &mut hwnd);
+                ui_tick(&inner, &mut hwnd, &mut last_tick, &gaps);
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -327,12 +442,26 @@ fn ui_thread(inner: Arc<Inner>, opts: SurfaceOptions) {
     }
 }
 
-fn query_thread(inner: Arc<Inner>, opts: SurfaceOptions, mut source: Box<dyn StatusSource>) {
+fn log_ui_gaps(gaps: &mpsc::Receiver<UiGap>) {
+    while let Ok(g) = gaps.try_recv() {
+        log_event(
+            "surface_ui_gap",
+            &[
+                ("at_ms", g.at_ms.to_string()),
+                ("gap_ms", g.gap_ms.to_string()),
+                ("step_us", g.step_us.to_string()),
+                ("lock_us", g.lock_us.to_string()),
+            ],
+        );
+    }
+}
+
+fn query_thread(inner: Arc<Inner>, mut source: Box<dyn StatusSource>, gaps: mpsc::Receiver<UiGap>) {
     let mut last_verdict = String::new();
     let mut last_stats = Instant::now();
     while !inner.shutdown.load(Ordering::SeqCst) {
         let started = Instant::now();
-        if stalled(&opts.stall_query, &inner.shutdown) {
+        if stalled(&inner.stall_query, &inner.shutdown) {
             log_event("surface_query_stall_ended", &[]);
         }
         let obs = source.poll();
@@ -381,29 +510,45 @@ fn query_thread(inner: Arc<Inner>, opts: SurfaceOptions, mut source: Box<dyn Sta
         let wait = POLL_INTERVAL.saturating_sub(started.elapsed());
         let end = Instant::now() + wait.max(Duration::from_millis(100));
         while Instant::now() < end && !inner.shutdown.load(Ordering::SeqCst) {
+            log_ui_gaps(&gaps);
             thread::sleep(Duration::from_millis(25));
         }
     }
+    log_ui_gaps(&gaps);
 }
 
 fn log_stats(inner: &Inner) {
-    if let Ok(c) = inner.controller.lock() {
-        let s = c.stats;
-        let avg = s.rtt_total_us.checked_div(s.status_replies).unwrap_or(0);
-        log_event(
-            "surface_stats",
-            &[
-                ("polls", s.polls.to_string()),
-                ("replies", s.status_replies.to_string()),
-                ("rtt_avg_us", avg.to_string()),
-                ("rtt_max_us", s.rtt_max_us.to_string()),
-                ("windows_created", s.windows_created.to_string()),
-                ("windows_closed", s.windows_closed.to_string()),
-                ("dismissed", s.dismissed_by_user.to_string()),
-                ("uptime_ms", inner.ms().to_string()),
-            ],
-        );
-    }
+    // Kilit yalnız kopyalamak için tutulur; kayıt yazılırken **bırakılmıştır**
+    // (yavaş bir dosya yazımı UI iş parçacığını kilitte bekletmesin).
+    let Ok(s) = inner.controller.lock().map(|c| c.stats) else {
+        return;
+    };
+    let ui = inner.ui.snapshot();
+    let avg = s.rtt_total_us.checked_div(s.status_replies).unwrap_or(0);
+    let gaps = ui
+        .gap_buckets
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join("/");
+    log_event(
+        "surface_stats",
+        &[
+            ("polls", s.polls.to_string()),
+            ("replies", s.status_replies.to_string()),
+            ("rtt_avg_us", avg.to_string()),
+            ("rtt_max_us", s.rtt_max_us.to_string()),
+            ("windows_created", s.windows_created.to_string()),
+            ("windows_closed", s.windows_closed.to_string()),
+            ("dismissed", s.dismissed_by_user.to_string()),
+            ("uptime_ms", inner.ms().to_string()),
+            ("ui_ticks", ui.ticks.to_string()),
+            ("ui_gaps_le250_le500_le1000_le3000_gt3000", gaps),
+            ("ui_gap_max_ms", ui.gap_max_ms.to_string()),
+            ("ui_step_max_us", ui.step_max_us.to_string()),
+            ("ui_injected_stalls", ui.injected_stalls.to_string()),
+        ],
+    );
 }
 
 /// Watchdog. Kilit almaz: UI veya sorgu iş parçacığı bir kilidi tutarak
@@ -533,6 +678,11 @@ impl SurfaceHandle {
             .unwrap_or_default()
     }
 
+    /// UI iş parçacığının adım ölçümleri (kilitsiz).
+    pub fn ui_metrics(&self) -> UiMetrics {
+        self.inner.ui.snapshot()
+    }
+
     /// Kilitsiz durum okuyucusu (kalp atışı iş parçacığı için).
     pub fn beat_source(&self) -> BeatSource {
         BeatSource(self.inner.clone())
@@ -600,6 +750,9 @@ pub fn start_with(
         hwnd: AtomicIsize::new(0),
         shutdown: Arc::new(AtomicBool::new(false)),
         terminations: AtomicU64::new(0),
+        stall_ui: AtomicBool::new(false),
+        stall_query: AtomicBool::new(false),
+        ui: UiCounters::default(),
     });
     {
         let mut current = CURRENT
@@ -626,17 +779,27 @@ pub fn start_with(
         ],
     );
     let mut threads = Vec::new();
-    let (i, o) = (inner.clone(), opts.clone());
+    // Yalnız DEV/CI bayrağı verildiyse: dosyaları izleyen ayrı iş parçacığı.
+    if opts.stall_ui.is_some() || opts.stall_query.is_some() || opts.stall_diag.is_some() {
+        let (i, o) = (inner.clone(), opts);
+        threads.push(
+            thread::Builder::new()
+                .name("surface-dev-flags".into())
+                .spawn(move || dev_flags_thread(i, o))?,
+        );
+    }
+    let (gap_tx, gap_rx) = mpsc::channel();
+    let i = inner.clone();
     threads.push(
         thread::Builder::new()
             .name("surface-ui".into())
-            .spawn(move || ui_thread(i, o))?,
+            .spawn(move || ui_thread(i, gap_tx))?,
     );
-    let (i, o) = (inner.clone(), opts);
+    let i = inner.clone();
     threads.push(
         thread::Builder::new()
             .name("surface-query".into())
-            .spawn(move || query_thread(i, o, source))?,
+            .spawn(move || query_thread(i, source, gap_rx))?,
     );
     let i = inner.clone();
     threads.push(

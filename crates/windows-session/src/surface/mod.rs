@@ -460,6 +460,10 @@ pub struct SurfaceOptions {
     pub stall_ui: Option<PathBuf>,
     /// Yalnız test: bu dosya varken sorgu iş parçacığı sorgu yapmaz.
     pub stall_query: Option<PathBuf>,
+    /// Yalnız test: bu dosya varken takılma bayraklarını izleyen tanılama iş
+    /// parçacığı takılır (yavaş / donmuş dosya sistemi benzetimi). UI ve sorgu
+    /// iş parçacıkları bundan etkilenmemelidir (OBS-016).
+    pub stall_diag: Option<PathBuf>,
 }
 
 /// Bağlantı hatasından sonra yeniden bağlanma beklemesi (alt / üst sınır).

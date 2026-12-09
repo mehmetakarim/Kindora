@@ -273,6 +273,31 @@ fn a_stalled_ui_thread_gets_the_process_killed() {
     assert_eq!(p.decide(t0 + ms(300)), Action::Kill(KillReason::UiStalled));
 }
 
+/// OBS-016 — yanlış pozitif olmamalı: UI yaşı eşiğin altında kaldıkça süreç,
+/// kalp atışları gecikse de (zaman aşımının altında) sonlandırılmaz; sayaçlar
+/// en uzun kalp atışı aralığını ve en yüksek UI yaşını tutar.
+#[test]
+fn a_healthy_ui_is_never_killed_and_the_worst_values_are_recorded() {
+    let t0 = Instant::now();
+    let mut p = Policy::new();
+    p.observe(&restricted("aaaaaaaa", 1), t0);
+    p.child_spawned(t0);
+    let limit = UI_STALL_KILL_AFTER.as_millis() as u64;
+    let mut at = t0;
+    for seq in 1..=600u64 {
+        // Çoğu aralık 500 ms; arada bir 2,5 sn (zaman aşımı 3 sn'nin altında).
+        at += ms(if seq % 100 == 0 { 2_500 } else { 500 });
+        p.observe(&restricted("aaaaaaaa", 1), at);
+        let ui_age = if seq % 50 == 0 { limit - 1 } else { 180 };
+        p.heartbeat(hb(seq, true, ui_age), at);
+        assert_eq!(p.decide(at), Action::None, "seq {seq}");
+    }
+    assert_eq!(p.stats.heartbeats, 600);
+    assert_eq!(p.stats.hb_gap_max_ms, 2_500);
+    assert_eq!(p.stats.hb_gaps_over_1s, 6);
+    assert_eq!(p.stats.ui_age_max_ms, limit - 1);
+}
+
 #[test]
 fn a_forged_or_replayed_heartbeat_gets_the_process_killed() {
     let t0 = Instant::now();
