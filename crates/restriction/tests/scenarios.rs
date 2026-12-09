@@ -326,6 +326,32 @@ fn s06_wall_clock_thirty_seconds_ahead_continues_and_only_shortens() {
     assert_eq!((101 + secs, why), (570, ReleaseReason::HardDeadlineReached));
 }
 
+/// OBS-015 (`windows-p1e5b` 48262063159): son tarih `uygulama anı + süre`dir;
+/// tüketim monoton saatle, son tarih duvar saatiyle ölçülür. İki saat aynı ana
+/// 1 ms farkla ulaşırsa (ms'ye yuvarlama) süre **tam vaktinde** biter, ama
+/// neden `expired` yerine `hard_deadline` olur. Zamanlama doğrudur; yalnız
+/// etiket farklıdır.
+#[test]
+fn s06b_a_mono_clock_one_ms_behind_at_the_deadline_releases_as_hard_deadline() {
+    let c = SimClock::new();
+    let mut m = applied(&c, Some(40));
+    c.run(39);
+    assert_eq!(m.tick_from(&c).outcome, TransitionOutcome::Continued);
+    // Son adım: duvar saati 1000 ms, monoton saat 999 ms ilerledi.
+    c.wall.set(c.wall.get() + 1000);
+    c.mono.set(c.mono.get() + 999);
+    assert_eq!(c.wall.get(), restricted(&m).hard_deadline_wall_ms());
+    let t = m.tick_from(&c);
+    assert_eq!(released(&t), ReleaseReason::HardDeadlineReached);
+    assert!(!m.is_restricted());
+
+    // Aynı anda iki koşul da sağlanırsa neden `expired` olur.
+    let c = SimClock::new();
+    let mut m = applied(&c, Some(40));
+    c.run(40);
+    assert_eq!(released(&m.tick_from(&c)), ReleaseReason::Expired);
+}
+
 #[test]
 fn s07_wall_clock_sixty_one_seconds_ahead_releases() {
     let c = SimClock::new();

@@ -194,7 +194,9 @@ try {
     Write-Host '== Valid secure request: LocalService reads it, restriction applies and expires =='
     Write-Control (Apply-Json 42 15)
     $null = Wait-Event 'RESTRICTION_APPLIED' 'request_id=42 secs=15' 20000
-    $null = Wait-Event 'RESTRICTION_RELEASED' 'reason=expired' 40000
+    # "hard_deadline" with (almost) the whole 15 s consumed is the same on-time
+    # end: the two clocks reached the deadline 1 ms apart (OBS-015).
+    $null = Wait-Event 'RESTRICTION_RELEASED' 'reason=(expired|hard_deadline consumed_ms=14[5-9]\d\d\D)' 40000
     Write-Host '== Replay: the unchanged file must not restart the restriction =='
     $null = Wait-Event 'RESTRICTION_REQUEST_REPLAYED' 'request_id=42 last_request_id=42' 20000
     Start-Sleep -Seconds 12
