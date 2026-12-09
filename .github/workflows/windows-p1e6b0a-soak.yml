@@ -28,7 +28,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.94.0"
-  SOAK_MINUTES: ${{ inputs.minutes || '4' }}
+  SOAK_MINUTES: ${{ inputs.minutes || '60' }}
 
 jobs:
   endurance:
