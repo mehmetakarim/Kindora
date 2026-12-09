@@ -95,6 +95,12 @@ function Hold([string]$phase, [bool]$wantWindow, [int]$secs) {
     }
 }
 
+# Result checks do not stop at the first failure: every measurement is printed.
+$script:checkFailures = New-Object System.Collections.Generic.List[string]
+function Check($cond, [string]$msg) {
+    if ($cond) { Write-Host "OK: $msg" } else { Write-Host "CHECK FAILED: $msg"; $script:checkFailures.Add($msg) }
+}
+
 $sw = [Diagnostics.Stopwatch]::StartNew()
 try {
     Write-Host "== Install (planned: $Minutes min = $cycles cycles of $restrictedSecs s restricted + $freeSecs s free) =="
@@ -143,15 +149,15 @@ try {
     $withErrors = @($log | Where-Object { $_ -match 'event=client_disconnected ' -and $_ -notmatch ' errors=0 ' })
     $childVerified = @(Get-Surface 'agent_server_verified').Count
     Measure-Note "agent connections: $connAll in total; from the helper process $connHelper (reporter + supervisor), from surface processes $childVerified (one each), the rest are the script's own one-shot queries"
-    Assert-True ($connHelper -eq 2) "the helper connected exactly twice in $elapsed s (reporter + supervisor): no reconnect"
-    Assert-True ($discHelper -eq 0) 'the agent never closed or lost a helper connection'
-    Assert-True (@(Get-HelperLog | Where-Object { $_ -match 'event=connection_lost' }).Count -eq 0) 'helper: the reporting connection was never lost'
-    Assert-True (@(Get-HelperLog | Where-Object { $_ -match 'event=connected ' }).Count -eq 1) 'helper: the reporter connected once'
-    Assert-True (@(Get-Sup 'agent_server_verified').Count -eq 1 -and @(Get-Sup 'agent_server_rejected').Count -eq 0) 'supervisor: one verified connection, no rejection'
-    Assert-True ($childVerified -eq $cycles -and @(Get-Surface 'agent_server_rejected').Count -eq 0) "surface processes: one verified connection each ($childVerified), no rejection"
-    Assert-True ($badOutcome.Count -eq 0) 'no connection ended with MessageTooLarge or TooManyErrors'
-    Assert-True ($withErrors.Count -eq 0) 'no connection had a protocol error (errors=0 on every connection)'
-    Assert-True (@(Get-HelperLog | Where-Object { $_ -match 'protocol' }).Count -eq 0 -and @(Get-ChildLog | Where-Object { $_ -match 'protocol' }).Count -eq 0) 'no protocol error in the helper or surface logs'
+    Check ($connHelper -eq 2) "the helper connected exactly twice in $elapsed s (reporter + supervisor): no reconnect"
+    Check ($discHelper -eq 0) 'the agent never closed or lost a helper connection'
+    Check (@(Get-HelperLog | Where-Object { $_ -match 'event=connection_lost' }).Count -eq 0) 'helper: the reporting connection was never lost'
+    Check (@(Get-HelperLog | Where-Object { $_ -match 'event=connected ' }).Count -eq 1) 'helper: the reporter connected once'
+    Check (@(Get-Sup 'agent_server_verified').Count -eq 1 -and @(Get-Sup 'agent_server_rejected').Count -eq 0) 'supervisor: one verified connection, no rejection'
+    Check ($childVerified -eq @(Get-Sup 'surface_process_started').Count -and @(Get-Surface 'agent_server_rejected').Count -eq 0) "surface processes: one verified connection per process ($childVerified), no rejection or reconnect"
+    Check ($badOutcome.Count -eq 0) 'no connection ended with MessageTooLarge or TooManyErrors'
+    Check ($withErrors.Count -eq 0) 'no connection had a protocol error (errors=0 on every connection)'
+    Check (@(Get-HelperLog | Where-Object { $_ -match 'protocol' }).Count -eq 0 -and @(Get-ChildLog | Where-Object { $_ -match 'protocol' }).Count -eq 0) 'no protocol error in the helper or surface logs'
 
     # --- window and surface processes --------------------------------------
     $startedCount = @(Get-Sup 'surface_process_started').Count
@@ -161,25 +167,25 @@ try {
     $watchdog = @(Get-Surface 'surface_watchdog').Count
     $silent = @(Get-Surface 'supervisor_silent').Count
     Measure-Note "surface: $startedCount processes started for $cycles restrictions, $exitedClean exited by themselves with code 0, $killed killed by the outer watchdog, $shown times shown, in-process watchdog events $watchdog, unexpected window states at samples $($script:wrongWindow)"
-    Assert-True ($startedCount -eq $cycles -and $shown -eq $cycles) 'one surface process and one window per restriction: nothing opened or closed needlessly'
-    Assert-True ($exitedClean -eq $cycles) 'every surface process exited by itself with code 0 (restriction ended)'
-    Assert-True ($killed -eq 0 -and $watchdog -eq 0 -and $silent -eq 0) 'no watchdog fired (no false positive)'
-    Assert-True (@(Get-Sup 'surface_process_start_failed').Count -eq 0) 'no surface process failed to start'
-    Assert-True ($script:wrongWindow -eq 0) 'the window state was as expected at every sample'
+    Check ($startedCount -eq $cycles -and $shown -eq $cycles) 'one surface process and one window per restriction: nothing opened or closed needlessly'
+    Check ($exitedClean -eq $cycles) 'every surface process exited by itself with code 0 (restriction ended)'
+    Check ($killed -eq 0 -and $watchdog -eq 0 -and $silent -eq 0) 'no watchdog fired (no false positive)'
+    Check (@(Get-Sup 'surface_process_start_failed').Count -eq 0) 'no surface process failed to start'
+    Check ($script:wrongWindow -eq 0) 'the window state was as expected at every sample'
     $sorted = @($openDelays | Sort-Object)
     Measure-Note "open delay over $($sorted.Count) restrictions: min $($sorted[0]) ms, median $($sorted[[int]($sorted.Count / 2)]) ms, max $($sorted[-1]) ms"
 
     # --- usage time ---------------------------------------------------------
     $acq = @(Get-Events 'REPORTER_ACQUIRED').Count; $rel = @(Get-Events 'REPORTER_RELEASED').Count; $tak = @(Get-Events 'REPORTER_TAKEOVER').Count
-    Assert-True ($acq -eq 1 -and $rel -eq 0 -and $tak -eq 0) "single reporter the whole time (acquired $acq, released $rel, takeover $tak)"
-    Assert-True ($stEnd.measurement.reporter.since_ms -eq $st0.measurement.reporter.since_ms) 'the reporter lease was never lost (same lease since the start)'
-    Assert-True ($script:gaps -eq 0) 'usage time grew with the clock between all samples (no gap, no double counting)'
-    Assert-True ($script:dayResets -le 1) "at most one day change during the run ($($script:dayResets))"
+    Check ($acq -eq 1 -and $rel -eq 0 -and $tak -eq 0) "single reporter the whole time (acquired $acq, released $rel, takeover $tak)"
+    Check ($stEnd.measurement.reporter.since_ms -eq $st0.measurement.reporter.since_ms) 'the reporter lease was never lost (same lease since the start)'
+    Check ($script:gaps -eq 0) 'usage time grew with the clock between all samples (no gap, no double counting)'
+    Check ($script:dayResets -le 1) "at most one day change during the run ($($script:dayResets))"
     if ($script:dayResets -eq 0) {
         $activeGrew = $last.ActiveSecs - $first.ActiveSecs; $totalGrew = $last.TotalSecs - $first.TotalSecs
         Measure-Note "usage time: active +$activeGrew s, all states +$totalGrew s in $elapsed s"
-        Assert-True ([Math]::Abs($totalGrew - $elapsed) -le 10) "measured time matches the clock ($totalGrew s of $elapsed s)"
-        Assert-True ($activeGrew -ge [int]($elapsed * 0.9)) "active usage kept growing ($activeGrew s of $elapsed s)"
+        Check ([Math]::Abs($totalGrew - $elapsed) -le 10) "measured time matches the clock ($totalGrew s of $elapsed s)"
+        Check ($activeGrew -ge [int]($elapsed * 0.9)) "active usage kept growing ($activeGrew s of $elapsed s)"
     }
     else { Measure-Note 'usage time: the local day changed during the run; per-sample growth was checked instead of the total' }
 
@@ -191,12 +197,31 @@ try {
     Measure-Note "helper (baseline t=$($base.Sec)s -> end): private $($base.HelperPrivKb) -> $($last.HelperPrivKb) KB, handles $($base.HelperHandles) -> $($last.HelperHandles), threads $($base.HelperThreads) -> $($last.HelperThreads)"
     $maxAgent = ($rows | Measure-Object -Property AgentPrivKb -Maximum).Maximum; $maxHelper = ($rows | Measure-Object -Property HelperPrivKb -Maximum).Maximum
     Measure-Note "peak private memory: agent $maxAgent KB, helper $maxHelper KB; samples $($rows.Count)"
-    Assert-True ($agentCpuPct -lt 2 -and $helperCpuPct -lt 2) 'agent and helper each used less than 2 % of one core'
-    Assert-True (($last.AgentPrivKb - $base.AgentPrivKb) -lt 8192) 'agent private memory did not grow by 8 MB or more'
-    Assert-True (($last.HelperPrivKb - $base.HelperPrivKb) -lt 4096) 'helper private memory did not grow by 4 MB or more'
-    Assert-True (($last.AgentHandles - $base.AgentHandles) -lt 40 -and ($last.HelperHandles - $base.HelperHandles) -lt 40) 'handle counts stay bounded'
-    Assert-True (($last.AgentThreads - $base.AgentThreads) -le 3 -and ($last.HelperThreads - $base.HelperThreads) -le 3) 'thread counts stay bounded'
-    Assert-True ((Get-AgentPid) -eq $agentPid) 'the agent is the same process as at the start'
+    Check ($agentCpuPct -lt 2 -and $helperCpuPct -lt 2) 'agent and helper each used less than 2 % of one core'
+    Check (($last.AgentPrivKb - $base.AgentPrivKb) -lt 8192) 'agent private memory did not grow by 8 MB or more'
+    Check (($last.HelperPrivKb - $base.HelperPrivKb) -lt 4096) 'helper private memory did not grow by 4 MB or more'
+    Check (($last.AgentHandles - $base.AgentHandles) -lt 40 -and ($last.HelperHandles - $base.HelperHandles) -lt 40) 'handle counts stay bounded'
+    Check (($last.AgentThreads - $base.AgentThreads) -le 3 -and ($last.HelperThreads - $base.HelperThreads) -le 3) 'thread counts stay bounded'
+    Check ((Get-AgentPid) -eq $agentPid) 'the agent is the same process as at the start'
+
+    # --- every watchdog kill and UI gap, with the surface log around it ------
+    $kills = @(Get-Sup 'surface_process_killed')
+    $gapsUi = @(Get-Surface 'surface_ui_gap')
+    Measure-Note "watchdog kills: $($kills.Count); UI gaps over 1 s logged by surface processes: $($gapsUi.Count)"
+    $gapsUi | ForEach-Object { Write-Host "  $_" }
+    foreach ($k in $kills) {
+        Write-Host "  KILL: $k"
+        $at = Ts $k
+        Write-Host '  -- surface log, 15 s before the kill --'
+        Get-ChildLog | Where-Object { $t = Ts $_; $t -ge ($at - 15000) -and $t -le ($at + 3000) } | ForEach-Object { Write-Host "     $_" }
+        Write-Host '  -- helper log, 15 s before the kill --'
+        Get-HelperLog | Where-Object { $t = Ts $_; $t -ge ($at - 15000) -and $t -le ($at + 3000) } | ForEach-Object { Write-Host "     $_" }
+    }
+    if ($script:checkFailures.Count -gt 0) {
+        Write-Host '== measurements =='
+        $measures | ForEach-Object { Write-Host $_ }
+        throw ("FAILED: {0} check(s): {1}" -f $script:checkFailures.Count, ($script:checkFailures -join ' | '))
+    }
 
     Write-Host '== Final state =='
     Stop-Process -Id $script:hp.Id -Force

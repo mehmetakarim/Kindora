@@ -376,6 +376,21 @@ impl Policy {
         self.child.as_ref().and_then(|c| c.bad)
     }
 
+    /// Son kalp atışının özeti (kayıt için): sonlandırma kararının hangi
+    /// değerlere dayandığı sonradan görülebilsin.
+    pub fn last_heartbeat_summary(&self, now: Instant) -> Option<String> {
+        let (at, hb) = self.child.as_ref()?.last_hb.as_ref()?;
+        Some(format!(
+            "seq={} hb_age_ms={} visible={} ui_age_ms={} proof_age_ms={}",
+            hb.seq,
+            now.saturating_duration_since(*at).as_millis(),
+            hb.visible,
+            hb.ui_age_ms,
+            hb.proof_age_ms
+                .map_or_else(|| "-".into(), |v| v.to_string()),
+        ))
+    }
+
     /// Ekran süreci bitti (kendiliğinden veya sonlandırılarak).
     pub fn child_exited(&mut self, code: Option<i32>, now: Instant) {
         let Some(child) = self.child.take() else {
@@ -728,6 +743,7 @@ fn run(
             Action::Kill(reason) => {
                 if let Some(mut r) = running.take() {
                     let pid = r.child.id();
+                    let last_hb = policy.last_heartbeat_summary(now);
                     // Önce sonlandır: süreç yanıt vermiyor olabilir; kanalın
                     // kapanmasını fark etmesi beklenmez.
                     let code = kill_and_reap(&mut r.child);
@@ -743,6 +759,9 @@ fn run(
                     ];
                     if let Some(bad) = policy.bad_heartbeat() {
                         fields.push(("detail", bad.to_string()));
+                    }
+                    if let Some(hb) = last_hb {
+                        fields.push(("last_heartbeat", hb));
                     }
                     log_event("surface_process_killed", &fields);
                     policy.child_exited(code, Instant::now());

@@ -202,12 +202,20 @@ fn stalled(path: &Option<std::path::PathBuf>, shutdown: &AtomicBool) -> bool {
     any
 }
 
+/// UI adımları arasındaki bu süreyi aşan boşluk tanılama için kaydedilir.
+const UI_GAP_LOG_MS: u64 = 1000;
+
 /// UI iş parçacığının bir adımı: kararı uygular.
 fn ui_tick(inner: &Inner, opts: &SurfaceOptions, hwnd: &mut HWND) {
-    if stalled(&opts.stall_ui, &inner.shutdown) {
+    // Tanılama: iki adım arasındaki boşluk ve bu adımın nerede beklediği.
+    let prev_beat = inner.ui_beat_ms.load(Ordering::SeqCst);
+    let entered = inner.ms();
+    let injected = stalled(&opts.stall_ui, &inner.shutdown);
+    if injected {
         log_event("surface_ui_stall_ended", &[]);
     }
-    inner.ui_beat_ms.store(inner.ms(), Ordering::SeqCst);
+    let after_stall_check = inner.ms();
+    inner.ui_beat_ms.store(after_stall_check, Ordering::SeqCst);
     // Pencere, pencere yordamında (kullanıcı / watchdog) yok edilmiş olabilir.
     if inner.hwnd.load(Ordering::SeqCst) == 0 {
         *hwnd = std::ptr::null_mut();
@@ -217,6 +225,30 @@ fn ui_tick(inner: &Inner, opts: &SurfaceOptions, hwnd: &mut HWND) {
         Ok(c) => c.desired(now),
         Err(_) => Desired::Hide("internal_error".into()),
     };
+    let after_lock = inner.ms();
+    // Bilerek takılma (test) dışında 1 sn'yi aşan boşluk kaydedilir: zamanlayıcı
+    // iletisi mi gecikti, takılma dosyası denetimi mi, kilit mi?
+    let gap = after_lock.saturating_sub(prev_beat);
+    if prev_beat != 0 && !injected && gap > UI_GAP_LOG_MS {
+        log_event(
+            "surface_ui_gap",
+            &[
+                ("gap_ms", gap.to_string()),
+                (
+                    "since_prev_tick_ms",
+                    entered.saturating_sub(prev_beat).to_string(),
+                ),
+                (
+                    "stall_check_ms",
+                    after_stall_check.saturating_sub(entered).to_string(),
+                ),
+                (
+                    "lock_ms",
+                    after_lock.saturating_sub(after_stall_check).to_string(),
+                ),
+            ],
+        );
+    }
     match desired {
         Desired::Show(view) => {
             let text = wide(&render(&view));
