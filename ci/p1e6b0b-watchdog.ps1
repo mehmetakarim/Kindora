@@ -306,7 +306,7 @@ try {
     Assert-True ((Get-RestrictionState) -eq 'RESTRICTED') 'agent is still RESTRICTED (killing the helper changed nothing)'
     Assert-NothingFor 6000 'without a helper'
     $st = Get-ScreenTime
-    Measure-Note "6 (helper terminated): surface process and window gone after $gone ms; without a helper the agent measures from source '$($st.measurement.source)' (no reporter: time is not counted as active)"
+    Measure-Note "6 (helper terminated): surface process and window gone after $gone ms; 6 s later the agent reports source '$($st.measurement.source)', last report $($st.measurement.last_report_age_ms) ms ago"
     Start-SurfaceHelper 'wd2'
     $back = Wait-Window $true 20000 'a new helper shows the still active restriction'
     $null = Wait-Until { (Get-ScreenTime).measurement.reporter.pid -eq $script:hp.Id } 20000 'the agent shows the new helper as its reporter' 250
