@@ -103,7 +103,7 @@ try {
     $hwnd = [KdSurface]::Handle($windowClass)
     Wait-Stable
     $u = Usage-Begin
-    $kills0 = Kill-Count; $starts0 = Start-Count
+    $kills0 = Kill-Count; $spawned0 = Start-Count
     $before = @(Get-Surface 'surface_diag_stall_started').Count
     Set-Content -Path $stallDiag -Value 'stall' -Encoding ASCII
     $null = Wait-Until { @(Get-Surface 'surface_diag_stall_started').Count -gt $before } 3000 'the diagnostics thread is stuck in its file access' 50
@@ -111,7 +111,7 @@ try {
     Remove-Item $stallDiag
     $null = Wait-Until { @(Get-Surface 'surface_diag_stall_ended').Count -gt $before } 3000 'the diagnostics thread continued' 50
     Write-Host "  $(@(Get-Surface 'surface_diag_stall_ended')[-1])"
-    Assert-True ((Kill-Count) -eq $kills0 -and (Start-Count) -eq $starts0) 'the watchdog ended nothing and no surface process was started'
+    Assert-True ((Kill-Count) -eq $kills0 -and (Start-Count) -eq $spawned0) 'the watchdog ended nothing and no surface process was started'
     Assert-True (@(Get-Surface 'surface_ui_gap').Count -eq 0) 'the UI thread logged no step gap over 1 s'
     Measure-Note "false positive 1 (diagnostics access delayed 5 s): window disappeared 0 times, watchdog kills 0, slowest message loop answer $worst1 ms"
     Usage-End $u 'diagnostics delayed 5 s' $true
@@ -132,7 +132,7 @@ try {
     $null = Wait-Until { @(Get-Surface 'surface_diag_stall_ended').Count -gt $before } 3000 'the diagnostics thread continued' 50
     Write-Host "  $(@(Get-Surface 'surface_diag_stall_ended')[-1])"
     $null = Hold-Healthy 3000 $child $hwnd 'after the diagnostics thread continued'
-    Assert-True ((Kill-Count) -eq $kills0 -and (Start-Count) -eq $starts0) 'the watchdog ended nothing and no surface process was started'
+    Assert-True ((Kill-Count) -eq $kills0 -and (Start-Count) -eq $spawned0) 'the watchdog ended nothing and no surface process was started'
     Assert-True (@(Get-Surface 'surface_ui_stall_ended').Count -eq 0) 'the UI thread was never stalled by the request it could not see'
     Assert-True (@(Get-Surface 'surface_ui_gap').Count -eq 0) 'the UI thread logged no step gap over 1 s'
     # The next periodic counters of both sides (every 30 s) cover the two tests.
@@ -209,7 +209,7 @@ try {
     $child = Get-SurfacePid
     Wait-Stable
     $u = Usage-Begin
-    $starts = Start-Count
+    $spawned = Start-Count
     $t0 = Now-Ms
     Write-Control (Release-Json 101)
     $null = Wait-Window $false 20000 'window closes on release'
@@ -220,7 +220,7 @@ try {
     Write-Host "  $(Last-Exit)"
     Assert-True ((Last-Exit) -match 'event=surface_process_exited .*code=0 ') 'the surface process left by itself with code 0'
     Assert-NothingFor 12000 'after the release'
-    Assert-True ((Start-Count) -eq $starts -and (Get-RestrictionState) -eq 'FREE') 'no surface process was started after the release; the agent is FREE'
+    Assert-True ((Start-Count) -eq $spawned -and (Get-RestrictionState) -eq 'FREE') 'no surface process was started after the release; the agent is FREE'
     Measure-Note "10 (released): window gone $gone ms after writing the release file (the agent polls the file every 5 s); not shown again for 12 s"
     Usage-End $u 'release' $true
 
@@ -229,7 +229,7 @@ try {
     $child = Get-SurfacePid
     Wait-Stable
     $u = Usage-Begin
-    $starts = Start-Count
+    $spawned = Start-Count
     $t0 = Now-Ms
     Assert-True ([KdSurface]::PostClose($windowClass)) 'close request sent to the window (what the close button does)'
     $null = Wait-Until { -not [KdSurface]::Exists($windowClass) } 5000 'window gone after the user closed it' 20
@@ -239,7 +239,7 @@ try {
     Write-Host "  $(Last-Exit)"
     Assert-True ((Last-Exit) -match 'event=surface_process_exited .*code=20 by=itself') 'exit code 20 (DISMISSED)'
     Assert-NothingFor 8000 'the dismissed restriction is not shown again'
-    Assert-True ((Start-Count) -eq $starts -and (Get-RestrictionState) -eq 'RESTRICTED') 'no new surface process; the agent is still RESTRICTED'
+    Assert-True ((Start-Count) -eq $spawned -and (Get-RestrictionState) -eq 'RESTRICTED') 'no new surface process; the agent is still RESTRICTED'
     Measure-Note "8 (normal exit, user closed the window): window gone after $gone ms, exit code 20; not shown again for 8 s"
     Usage-End $u 'normal exit' $true
     Write-Control (Release-Json 103)
@@ -262,12 +262,12 @@ try {
     Assert-True ($fromLoss -le $deadlineMs) "window gone within 10 s of losing the agent ($fromLoss ms)"
     Assert-NothingFor 5000 'while the agent is down'
     Assert-True (-not $script:hp.HasExited) 'the helper keeps running while the agent is down'
-    $starts = Start-Count
+    $spawned = Start-Count
     Start-Agent
     $null = Wait-Event 'RESTRICTION_RELEASED' 'reason=epoch_changed' 15000
     $null = Wait-Until { @(Get-Sup 'supervisor_observed')[-1] -match 'verdict=free' } 20000 'supervisor saw FREE from the restarted agent'
     Assert-NothingFor 8000 'the restarted agent does not bring the old window back'
-    Assert-True ((Start-Count) -eq $starts -and (Get-RestrictionState) -eq 'FREE') 'no surface process after the restart; the agent is FREE'
+    Assert-True ((Start-Count) -eq $spawned -and (Get-RestrictionState) -eq 'FREE') 'no surface process after the restart; the agent is FREE'
     $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 2 } 30000 'helper reports to the restarted agent'
     $null = Wait-Until { (Get-ScreenTime).measurement.reporter.pid -eq $script:hp.Id } 15000 'the restarted agent shows the helper as its reporter' 250
     Measure-Note "7 (agent stopped): window gone $fromLoss ms after the agent's AGENT_STOP event ($gone ms after 'sc stop'; limit $deadlineMs ms); after the restart nothing was shown for 8 s"
