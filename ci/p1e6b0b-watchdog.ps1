@@ -41,6 +41,7 @@ function Usage-End($b, [string]$label, [bool]$strict) {
     $wall = [int][Math]::Round(((Now-Ms) - $b.At) / 1000)
     $grew = (Get-TotalSecs $st) - (Get-TotalSecs $b.St)
     $active = [int64]$st.today.active_secs - [int64]$b.St.today.active_secs
+    Write-Host ("  usage before: {0} | after: {1} | measurement: {2}" -f ($b.St.today | ConvertTo-Json -Compress), ($st.today | ConvertTo-Json -Compress), ($st.measurement | ConvertTo-Json -Compress -Depth 4))
     Measure-Note "usage time, ${label}: all states +$grew s (active +$active s) in $wall s of wall time; reporter pid $($st.measurement.reporter.pid), last report $($st.measurement.last_report_age_ms) ms ago"
     if ($strict -and $grew -ge 0) {
         Assert-True ([Math]::Abs($grew - $wall) -le 5) "${label}: accounted time matches the clock ($grew s of $wall s)"
