@@ -983,7 +983,7 @@ Kaynak: `windows-p1e6b0` [48088392286](https://github.com/mehmetakarim/Kindora/a
 - **Sahte agent:** agent çalışmıyorken aynı kullanıcı adına çalışan bir program aynı adla boru açıp sahte `RESTRICTED` yanıtı verebilir (helper sunucunun kimliğini doğrulamıyor; E.5B'den beri geçerli). Bu pencere için zararsız; tam ekrandan önce ele alınmalı (§19.11). **E.6B.0A'da ele alındı: §20.**
 - **Aynı kullanıcı / yönetici** süreçleri, bayrağı ve dosyaları değiştirebilir (ADR-0012).
 - **Taşıma kusuru (OBS-014)** bu aşamada düzeltildi. Düzeltmesiz sürümde saniyede bir sorgulayan bağlantılar ara sıra kopuyor, ekran süreci bunu güvenilmeyen durum sayıp pencereyi kapatıyordu (fail-open doğru çalışıyordu, ama pencere titriyordu). Düzeltme sonrası uzun süreli (≥ 1 saat) çalıştırma yapılmadı. [docs/solutions.md](../solutions.md).
-- **Watchdog'un açıklanmamış tek öldürmesi ([OBS-016](../solutions.md), E.6B.0A):** 60 dakikalık ilk çalıştırmada dış watchdog, enjekte edilmiş bir takılma yokken bir ekran sürecini `ui_stalled` ile sonlandırdı (pencere ≈ 2 sn kayboldu, geri geldi). Tanılamalı ikinci çalıştırmada tekrarlanmadı; **kök neden bilinmiyor**. 3 sn'lik eşik değiştirilmedi. Tam boyutlu pencereden önce açıklanmalı veya etkisi açıkça kabul edilmelidir (§19.11).
+- **Watchdog'un açıklanmamış tek öldürmesi ([OBS-016](../solutions.md), E.6B.0A):** 60 dakikalık ilk çalıştırmada dış watchdog, enjekte edilmiş bir takılma yokken bir ekran sürecini `ui_stalled` ile sonlandırdı (pencere ≈ 2 sn kayboldu, geri geldi). Tanılamalı ikinci çalıştırmada tekrarlanmadı; **kök neden bilinmiyor**. 3 sn'lik eşik değiştirilmedi. **E.6B.0B'de** UI iş parçacığındaki bloklayıcı işlemler kaldırıldı ve üç yeni 60 dakikalık çalıştırma temiz geçti (§22); tarihsel kök neden yine de **kanıtlanmadı**.
 - **Açılış gecikmesi** artık süreç başlatmayı içerir; ardışık iki kısıtlama arasında en az 2 sn bekleme vardır.
 - Kullanıcı kapattıktan sonra aynı dönemde **yeni istekle** gelen kısıtlamanın yeniden gösterilmesi yalnız model testinde sınandı (agent etkin kısıtlama varken yeni isteği reddeder).
 
@@ -993,7 +993,8 @@ Kaynak: `windows-p1e6b0` [48088392286](https://github.com/mehmetakarim/Kindora/a
 |---|---|---|
 | **E.6B.0** (bu bölüm) | Ayrı süreç, dış watchdog, Job Object; normal pencere | — |
 | **E.6B.0A** (§20–§21) | Agent sunucu kimliği doğrulaması; birlikte donma kararı; 60 dk dayanıklılık | E.6B.0 |
-| **E.6B.1** | Tek monitörde, en üstte **olmayan** tam boyutlu pencere; kurtarma yolları kanıtı (iki süreç donmuşken de, §21.4) | E.6B.0A kabulü; §21 kararının onayı; OBS-016 için karar (neden bulunur ya da risk açıkça kabul edilir) |
+| **E.6B.0B** (§22) | Watchdog güvenilirliği: UI iş parçacığından bloklayıcı işlemlerin çıkarılması; gerçek takılma / yanlış pozitif ayrı kanıtı; üç 60 dk çalıştırma | E.6B.0A |
+| **E.6B.1** | Tek monitörde, en üstte **olmayan** tam boyutlu pencere; kurtarma yolları kanıtı (iki süreç donmuşken de, §21.4–§21.5) | E.6B.0B kabulü; kullanıcının ayrı onayı (§21 kararı 2026-12-09'da koşullu onaylandı); OBS-016 kalan riskinin (§22.5) kabulü |
 | **E.6B.2** | Çoklu monitör, ölçek (%100/%125/%150), monitör tak/çıkar | E.6B.1 |
 | **E.6B.3** | `WS_EX_TOPMOST`, odak davranışı | E.6B.2; birlikte donma için üçüncü mekanizma (§21.4) |
 | **Lenovo** | Gerçek cihaz, gerçek konsol oturumu | CI kabulü + kullanıcı onayı |
@@ -1005,7 +1006,7 @@ E.6B.1 için önerilen kabul kriterleri:
 3. §19.5 tablosundaki her satır tam boyutlu pencereyle yeniden ölçülür; hedef sınır yeniden belirlenir (10 sn tam ekranda uzun olabilir).
 4. Gözetmen ve ekran sürecinin birlikte donması için karar: ya kabul edilen ve belgelenen risk, ya da üçüncü bir bağımsız mekanizma (ör. Zamanlanmış Görev denetimi). Kanıtsız garanti yazılmaz.
 5. Helper'ın bağlandığı sunucunun gerçekten agent olduğunu doğrulaması (boru sunucusu süreç kimliği) ya uygulanır ya da riski açıkça kabul edilir. **Uygulandı: §20 (E.6B.0A).**
-6. OBS-014 düzeltmesi yerinde; uzun süreli çalıştırmada (≥ 1 saat) kendiliğinden kopma ve pencere titremesi yok. **E.6B.0A: iki 60 dakikalık çalıştırmada kendiliğinden kopma ve protokol hatası yok; ancak ilkinde watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı (pencere ≈ 2 sn kayboldu; OBS-016). Bu kriter karşılanmış sayılmaz.**
+6. OBS-014 düzeltmesi yerinde; uzun süreli çalıştırmada (≥ 1 saat) kendiliğinden kopma ve pencere titremesi yok. **E.6B.0A: iki 60 dakikalık çalıştırmada kendiliğinden kopma ve protokol hatası yok; ancak ilkinde watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı (pencere ≈ 2 sn kayboldu; OBS-016). E.6B.0A'da bu kriter karşılanmış sayılmadı. E.6B.0B: sağlamlaştırma sonrası üç 60 dakikalık çalıştırmada kopma, protokol hatası, watchdog öldürmesi ve gereksiz pencere yeniden oluşturma yok (§22, tasks.md).**
 7. Kaydedilmemiş iş açıkken kısıtlama başlar ve biter; hiçbir uygulama kapatılmaz, hiçbir girdi yutulmaz.
 8. Çocuk deneyimi metni cezalandırıcı değildir; danger rengi yoktur; azaltılmış hareket desteklenir (nihai Filiz tasarımı ayrı iştir).
 9. Varsayılan kapalı kalır; Lenovo'ya kurulum ayrı onaydır.
@@ -1108,3 +1109,65 @@ Activity Helper (gözetmen) çalışmayı durdurdu **ve** ekran sürecinin büt�
 - **E.6B.3 (`TOPMOST`) öncesi kabul edilemez:** birlikte donmanın yalnız A ile bırakılması. O kapıdan önce B için ayrı ADR, uygulama ve "iki süreç donmuş, üçüncü mekanizma kaldırıyor" kanıtı gerekir; aksi hâlde `TOPMOST` uygulanmaz.
 - **C** önerilmez.
 - Hayalet pencere davranışı bu depoda **ölçülmedi**; E.6B.1 PoC'sinde doğrulanmadan güvence sayılmaz.
+
+### 21.5 Karar (kullanıcı, P1.E.6B.0B yetkilendirmesi, 2026-12-09)
+
+**A seçeneği koşullu onaylandı.** E.6B.1'de birlikte donma sırasında kullanıcı kurtarma yollarının **gerçek kanıtı zorunludur**. Bu karar `TOPMOST` için **geçerli değildir**; E.6B.3 öncesi bağımsız üçüncü gözetim yeniden ele alınacaktır.
+
+Bu karar E.6B.1'i başlatmaz: E.6B.1 ayrı onay ister ve bu aşamada **NO-GO** olarak bırakılmıştır.
+
+## 22. P1.E.6B.0B — Watchdog güvenilirliği sağlamlaştırması (OBS-016, 2026-12-09)
+
+Kapsam: ekran sürecinin UI iş parçacığını, normal çalışmada yanlışlıkla "takıldı" saydırabilecek bloklayıcı işlemlerden arındırmak. **Değişmeyenler:** ekran süreci ayrı; tek raporlayıcı `activity`; dış watchdog; Job Object sahipliği; fail-open; **3 sn'lik UI takılma eşiği**; agent ve IPC güvenliği. Tam boyutlu pencere ve `TOPMOST` yok.
+
+### 22.1 UI iş parçacığındaki işlemlerin sınıflandırması
+
+Kategoriler: **1** kesinlikle kısa ve bloklamayan · **2** işletim sistemi koşullarında bloklayabilen · **3** başka iş parçacığına taşınması gereken · **4** yalnız DEV test modunda kullanılan.
+
+| İşlem (E.6B.0A'daki hâli) | Kategori | E.6B.0B'de |
+|---|---|---|
+| Her 200 ms'de takılma işaret dosyası için `path.exists()` (yalnız `--dev-surface-stall-ui` verildiyse; **bütün CI ve dayanıklılık çalıştırmalarında veriliyordu**) | 2 + 4 → 3 | **Taşındı**: dosyayı yalnız `surface-dev-flags` iş parçacığı okur; UI bir atomik okur. Bayrak verilmezse iş parçacığı hiç başlatılmaz. |
+| Denetleyici kilidi (`Mutex<Controller>`); sorgu iş parçacığı 30 sn'de bir **kilidi tutarken** sayaçları dosyaya yazıyordu | 2 → 3 | **Düzeltildi**: sayaçlar kilit altında kopyalanır, kayıt kilit bırakıldıktan sonra yazılır. Kilidin altında artık yalnız bellek işlemi var. |
+| 1 sn'yi aşan adım boşluğunun UI iş parçacığından dosyaya yazılması (E.6B.0A tanılaması) | 2 → 3 | **Taşındı**: UI kaydı bloklamayan bir kanala bırakır; sorgu iş parçacığı yazar. |
+| Pencere durumu değişince yazılan kayıt satırı (`surface_shown`, `surface_hidden`, `surface_dismissed_by_user`, `surface_window_failed`) | 2 | **Yerinde bırakıldı** (yalnız geçiş anında, sürekli değil). Kalan risk: §22.5. |
+| `text` kilidi (boyama metni), `CURRENT` kilidi | 1 | Değişmedi: yalnız bellek kopyası sırasında tutulur. |
+| Atomik okuma/yazma (`ui_beat_ms`, `hwnd`, bayraklar, sayaçlar) | 1 | — |
+| `CreateWindowExW`, `ShowWindow`, `DestroyWindow`, `InvalidateRect`, `WM_PAINT` içinde GDI (`DrawTextW`) | 2 | Değişmedi: pencere işlemleri UI iş parçacığında yapılmak zorundadır. Ölçülür (`ui_step_max_us`). |
+| `GetMessageW` / `DispatchMessageW`; başka sürecin `SendMessage` iletileri | 2 | Değişmedi; ileti döngüsünün kendisi. |
+| Bloklayıcı IPC veya kanal işlemi | — | **Yok**: agent sorgusu ayrı iş parçacığında (`surface-query`), kalp atışı ayrı iş parçacığında (`surface-heartbeat`, yalnız atomik okur). UI'nin kanala gönderimi bloklamaz. |
+| `WM_TIMER` (200 ms) | 2 | Düşük öncelikli iletidir: kuyrukta başka ileti varken üretilmez. "UI yaşı" artık yalnız zamanlayıcı adımına değil **ileti döngüsünün canlılığına** bağlıdır (§22.2). |
+
+### 22.2 UI yaşının ölçümü
+
+- Önce: `ui_beat_ms` yalnız zamanlayıcı adımında güncelleniyordu; yani "UI yaşı" = "son zamanlayıcı adımından beri geçen süre". Zamanlayıcı iletisinin gecikmesi ile döngünün takılması ayırt edilemiyordu.
+- Şimdi: döngü **herhangi bir** ileti aldığında ve her zamanlayıcı adımında güncellenir. Döngü ileti işliyorsa yanıt veriyordur. Gerçek takılmada (döngü bir çağrıda bekliyor) hiçbir ileti alınmaz; yaş büyür.
+- Zamanlayıcı adımları ayrıca sayılır ve dağılımı kaydedilir (`ui_ticks`, adımlar arası süre kovaları ≤ 250 / ≤ 500 / ≤ 1000 / ≤ 3000 / > 3000 ms, en uzun aralık, en uzun adım süresi). 1 sn'yi aşan her aralık `surface_ui_gap` olarak yazılır: zamanlayıcı gecikmesi artık **gizlenmez**, ama tek başına süreci sonlandırmaz.
+- Eşik (3 sn), kalp atışı aralığı (500 ms) ve zaman aşımı (3 sn) **değişmedi**.
+- Kalan sınır: ileti yağmuru altında zamanlayıcı adımı (kararı uygulayan adım) gecikebilir; pencere o sürede kendiliğinden kapanamaz. Bu durumda gözetmen kendi sorgusuyla kanıt kaybını görür ve süreci 5 sn'de sonlandırır (fail-open korunur).
+
+### 22.3 Gözetmen sayaçları
+
+`supervisor_stats` artık şunları da yazar: aynı sürecin ardışık kalp atışları arasındaki en uzun süre (`hb_gap_max_ms`), 1 sn'yi aşan aralık sayısı (`hb_gaps_over_1s`), pencere görünürken bildirilen en yüksek UI yaşı (`ui_age_max_ms`). Karar mantığı değişmedi.
+
+### 22.4 Eşikler ve ölçülen fail-open süreleri (Windows CI, [48314712502](https://github.com/mehmetakarim/Kindora/actions/runs/48314712502); tek çalıştırma, dağılım değildir)
+
+| Durum | Mekanizma (eşik) | Pencerenin kalkması |
+|---|---|---|
+| UI ileti döngüsü gerçekten takıldı (4 sn) | Dış watchdog, UI yaşı > 3 sn | 3 186 ms (bildirilen UI yaşı 3 016 ms); yeni süreç 1 331 ms sonra |
+| Ekran sürecinin bütün iş parçacıkları dondu | Dış watchdog, kalp atışı 3 sn | 2 838 ms (son kalp atışından 3 025 ms) |
+| Ekran süreci çöktü | İşletim sistemi | < 20 ms; yeni süreç 2 200 ms sonra |
+| Kısıtlama kaldırıldı (DEV dosyası) | Agent yoklaması 5 sn + sorgu 1 sn | 4 969 ms; 12 sn yeniden açılmadı |
+| Kullanıcı pencereyi kapattı | Ekran süreci (kod 20) | < 20 ms; 8 sn yeniden açılmadı |
+| Agent durdu | Bağlantı kaybı | 982 ms; yeniden başlayınca 8 sn açılmadı |
+| `activity` helper'ı dondu | Ekran süreci, gözetmen sessizliği 5 sn | 5 030 ms |
+| `activity` helper'ı sonlandırıldı | Job Object | 47 ms |
+| Tanılama/dosya erişimi 5 sn gecikti, UI sağlıklı | — (hiçbir şey sonlandırılmamalı) | **Kalkmadı**; öldürme 0 |
+| Tanılama iş parçacığı 20 sn dondu, UI sağlıklı | — | **Kalkmadı**; öldürme 0; UI yaşı en çok 201 ms |
+
+### 22.5 Açık riskler ve sağlanmayan garantiler
+
+- **OBS-016'nın tarihsel kök nedeni kanıtlanmadı.** Kaldırılan dosya denetimi olayın gerçekleştiği çalıştırmada UI iş parçacığındaydı; bu onu **aday** yapar, **neden** yapmaz ([OBS-016](../solutions.md)).
+- Pencere durumu değişirken UI iş parçacığı kayıt dosyasına bir satır yazar. Yazım 3 sn'den uzun bloke olursa ve pencere o an görünürse süreç sonlandırılır (pencere kalkar: fail-open yönü; ardından yeniden açılır). Geçiş başına bir kez, sürekli değil. Gidermek için kayıt yazımının tamamen ayrı bir iş parçacığına alınması gerekir (süreç çıkışında kayıt kaybı ve sıralama değişikliği riskleriyle); bu aşamada yapılmadı.
+- GDI ve pencere çağrıları UI iş parçacığında kalır; masaüstü bileşenleri (DWM, oturum geçişi) yanıt vermezse bloke olabilirler. Bu gerçek bir UI takılmasıdır ve watchdog'un görevidir.
+- Gözetmen UI yaşı için ekran sürecinin bildirimine güvenir (§19.10); CI'da işletim sisteminin gözünden de doğrulanır (`SendMessageTimeout`), üretimde değil.
+- Birlikte donma: §21 (A koşullu onaylandı; `TOPMOST` için geçerli değil).

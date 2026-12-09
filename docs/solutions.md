@@ -388,10 +388,17 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Etki:** kısıtlama **vaktinde** kalkar; yalnız tanılama etiketi farklıdır. `hard_deadline` belgelerde fail-open nedeni sayıldığı için normal bir bitiş ara sıra öyle görünür.
 - **Uygulanan çözüm (yalnız test):** `ci/p1e5b-restriction-ipc.ps1` ve `ci/p1e5a-agent-restriction.ps1`, `hard_deadline` etiketini **yalnız** sürenin tamamına yakını tüketilmişse (son 500 ms) kabul eder. Ürün kodu değişmedi.
 - **Açık karar (ürün):** makinenin bu sınırda `expired` demesi istenirse `crates/restriction` durum makinesi değişir (E.2 kapsamı); bu aşamada **yapılmadı**.
+- **Karar notu (E.6B.0B, 2026-12-09) — semantik karşılaştırması; kod değişmedi:**
+  - İstenen semantik: tüketilen süre bitmişse `expired`; **yalnız** mutlak duvar saati üst sınırı nedeniyle kalkıyorsa `hard_deadline`.
+  - Mevcut sözleşme (`crates/restriction/src/machine.rs`, ADR-0016 §3): önce `consumed_ms >= requested_ms` → `Expired`, sonra `wall_ms >= hard_deadline` → `HardDeadlineReached`. Yani sıra zaten "önce tüketim"dir ve iki koşul **kesin** eşiklerle ayrılır. Sorun sırada değil, sınırda: normal bir bitişte iki koşul aynı ana düşer ve tüketim, ayrı saatten milisaniyeye yuvarlandığı için 1 ms eksik kalabilir.
+  - İstenen semantikle fark: "tüketim bitti" ifadesi yuvarlama payını içermiyor. Tüketimin 39 999 / 40 000 ms olduğu bitiş, istenen anlamda `expired`'dır; makine `hard_deadline` der.
+  - **Öneri (ayrı onay; E.2 kapsamı):** duvar saati sınırına ulaşıldığında kalan bütçe küçük bir paydan azsa (`requested_ms − consumed_ms ≤ ε`) neden `expired` olsun; aksi hâlde `hard_deadline`. `ε` için öneri: bir adım aralığından küçük, saat yuvarlamasından büyük sabit bir değer (ör. 50 ms). Değişiklik yalnız **neden etiketini** etkiler: kısıtlamanın kalkma anı, süresi ve fail-open davranışı aynı kalır.
+  - Değerlendirilen diğer yollar: (a) hiçbir şeyi değiştirmemek ve `hard_deadline` + neredeyse tam tüketimin normal bitiş olduğunu belgelemek (bugünkü durum; tanılamayı okuyan yanılabilir); (b) koşulların sırasını değiştirmek (sorunu çözmez; uykudan sonra gerçek `hard_deadline` durumlarını `expired` gösterme riski yok ama kazanç da yok); (c) iki saati tek örneklemeden türetmek (zaman modelinin §3'teki bağımsızlık gerekçesini zayıflatır) — önerilmez.
+  - Kabul edilirse gereken testler: `s06b` beklentisinin `Expired`'a dönmesi; `ε` sınırının iki yanı; uykudan sonra bütçesi kalan gerçek `hard_deadline` durumunun etiketini koruması; CI betiklerindeki geçici kabulün (son 500 ms) kaldırılması.
 - **Doğrulama yöntemi:** birim testi; Windows CI sonuçları [TASK-010](tasks.md) içinde. Tekrar çalıştırmanın geçmesi kanıt sayılmadı.
 - **İlgili görev, dosya veya commit:** TASK-010; `crates/restriction/src/machine.rs`, `crates/restriction/tests/scenarios.rs`, `ci/p1e5a-agent-restriction.ps1`, `ci/p1e5b-restriction-ipc.ps1`.
 
-### OBS-016 — Dış watchdog 60 dakikalık çalıştırmada bir ekran sürecini `ui_stalled` ile sonlandırdı (kök neden bilinmiyor; açık, 2026-12-09)
+### OBS-016 — Dış watchdog 60 dakikalık çalıştırmada bir ekran sürecini `ui_stalled` ile sonlandırdı (tarihsel kök neden kanıtlanmadı; sağlamlaştırma E.6B.0B'de uygulandı, 2026-12-09)
 
 - **Belirti:** `windows-p1e6b0a-soak` ilk 60 dakikalık çalıştırmasında ([48262938232](https://github.com/mehmetakarim/Kindora/actions/runs/48262938232), `01046d1`) 12 kısıtlamanın 11.'sinde gözetmen, ekran sürecini (PID 6056) pencere açıldıktan ≈ 101 sn sonra `surface_process_killed reason=ui_stalled code=1` ile sonlandırdı; 2,0 sn sonra yeni süreç başladı ve pencere 2,2 sn sonra yeniden göründü. Kısıtlama boyunca agent durumu değişmedi.
 - **Bilinenler (kayıttan):**
@@ -405,3 +412,35 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Neden önemli:** eşik (3 sn) ve tek atışlık karar E.6B.0'da normal boyutlu pencere için seçildi. Tam boyutlu pencerede (E.6B.1) aynı olay ekranın ≈ 2 sn kaybolması demektir; `TOPMOST` aşamasında ise watchdog'un asıl görevi takılı ekranı kaldırmaktır — eşiği nedenini bilmeden gevşetmek o güvenceyi zayıflatır. Eşik bu aşamada **değiştirilmedi**.
 - **Öneri:** E.6B.1'den önce nedenin tanılamayla yakalanması (daha fazla çalıştırma) veya UI adımından dosya sistemi çağrısının çıkarılması (DEV takılma bayrağı yalnız başlangıçta okunur / ayrı iş parçacığında izlenir) ve ardından yeniden ölçüm. İkincisi ürün kodu değişikliğidir; bu aşamada yapılmadı.
 - **İlgili görev, dosya veya commit:** TASK-010 (P1.E.6B.0A); `crates/windows-session/src/surface/{win32,supervisor}.rs`, `ci/p1e6b0a-endurance.ps1`.
+
+#### OBS-016 — E.6B.0B güncellemesi (2026-12-09): gözlem, hipotez, düzeltme ve doğrulama ayrı tutulur
+
+**1. Gözlem (değişmedi; tek olay).** Yukarıdaki olay: 36 kısıtlamada 1 kez, enjeksiyon yokken `ui_stalled`. Kalp atışları sürüyordu; UI iş parçacığının bildirdiği yaş 3 sn'yi aştı. O çalıştırmada UI adım süreleri kaydedilmiyordu.
+
+**2. Kod incelemesiyle doğrulanan olgular (olayın nedeni olduklarını göstermez).**
+- Dayanıklılık betiği (bütün CI betikleri gibi) helper'ı `--dev-surface-stall-ui <dosya>` ile başlatıyordu. Bu yüzden UI iş parçacığı **her 200 ms'de bir dosya sistemi çağrısı** (`path.exists()`) yapıyordu. Bayrak verilmeyen bir kurulumda bu çağrı yoktur.
+- Sorgu iş parçacığı 30 sn'de bir, **denetleyici kilidini tutarken** kayıt dosyasına yazıyordu; UI adımı aynı kilidi alır.
+- "UI yaşı" yalnız zamanlayıcı adımında güncelleniyordu: düşük öncelikli `WM_TIMER` iletisinin gecikmesi ile döngünün takılması aynı görünüyordu.
+
+**3. Hipotezler (hiçbiri kanıtlanmadı).**
+
+| Hipotez | Lehine | Aleyhine / eksik |
+|---|---|---|
+| (a) UI adımındaki dosya denetimi bloke oldu | Çağrı o çalıştırmada UI iş parçacığındaydı; aynı runner türünde 3,2 sn'lik dosya açılışı ölçüldü (BUG-014) | Olay anında ölçüm yok; yeniden üretilemedi |
+| (b) Kilit altında kayıt yazımı UI'yi bekletti | Kod yolu vardı | Zamanlama uymuyor: sayaç kaydı ≈ 30,4 sn'de bir yazılıyordu; olaydan önceki yazım takılmanın başlangıcından ≈ 6 sn önceye düşüyor (tahmini; o sürecin kayıt satırları elde yok) |
+| (c) `WM_TIMER` gecikti, döngü sağlıklıydı | Ölçüm bunu ayırt edemiyordu | Kanıt yok |
+| (d) Sanal makine duraklaması | — | Kalp atışı iş parçacığı çalışmaya devam etti |
+
+**4. Düzeltme (E.6B.0B; eşik değişmedi).**
+- DEV takılma işaret dosyalarını yalnız ayrı bir iş parçacığı (`surface-dev-flags`) okur; UI ve sorgu iş parçacıkları yalnız atomik okur. Bayrak verilmezse iş parçacığı başlatılmaz; üretimde ek iş parçacığı ve dosya yoklaması yoktur.
+- Sayaç kaydı kilit bırakıldıktan sonra yazılır; 1 sn'yi aşan adım boşluğunun kaydını sorgu iş parçacığı yazar.
+- UI yaşı ileti döngüsünün canlılığını ölçer (herhangi bir ileti); zamanlayıcı adımlarının dağılımı ayrıca kaydedilir.
+- Gözetmen en uzun kalp atışı aralığını ve en yüksek UI yaşını kaydeder.
+- Sınıflandırma tablosu ve kalan riskler: [ADR-0016 §22](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+
+**5. Doğrulama (sonuçlar [TASK-010](tasks.md) E.6B.0B bloğunda).**
+- Yanlış pozitif ve gerçek pozitif **ayrı testlerle**: `surface_window.rs` (`a_stalled_diagnostics_thread_does_not_stall_the_ui`, `a_really_stalled_ui_loop_is_reported_as_stalled`, `a_healthy_ui_loop_keeps_ticking_without_gaps`), `surface_supervisor.rs` (`a_healthy_ui_is_never_killed_and_the_worst_values_are_recorded`), `ci/p1e6b0b-watchdog.ps1` (on senaryo, gerçek LocalService servisi).
+- Üç bağımsız 60 dakikalık çalıştırma: üçü de PASS — watchdog öldürmesi 0, 1 sn'yi aşan UI boşluğu 0, en uzun adım aralığı 435 ms, en yüksek UI yaşı 297 ms, en uzun kalp atışı aralığı 503 ms.
+- **Durum:** sağlamlaştırma doğrulandı; **tarihsel kök neden kanıtlanmadı**. Üç temiz çalıştırma bunu kanıtlamaz: düzeltmeden önce de üç çalıştırmanın ikisi temizdi.
+
+**Test ortamı notu.** Kullanım süresi son girdiden sınıflandırılır: girdi gelmeyen süre, yeni girdi veya boşta eşiği gelene dek **beklemede** kalır (ADR-0014). CI'da klavye/fare yoktur; kullanım sürekliliği ölçen betikler benzetilmiş girdi üretmelidir (`ci/p1e6b0b-watchdog.ps1` bunu ayrı bir süreçle yapar). İlk denemede bu eksikti ve 44 sn'de +0 sn ölçüldü; ürün hatası değildir.

@@ -71,6 +71,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - **E.6A CI kabulü (2026-12-08):** `1f6890b` commit'ine bağlı on bir Windows iş akışının hepsi `main` üzerinde `success` (bağımsız doğrulandı; bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; Lenovo kabulü ve tam ekran güvenlik doğrulaması **yapılmadı**.
   - **E.6B.0 ayrı ekran süreci ve dış gözetmen kodlandı ve test edildi** (2026-12-08): `activity` pencere oluşturmaz; `kindora-helper surface` sürecini başlatır, izler ve gerektiğinde sonlandırır. Pencere hâlâ normal boyutlu tanılama penceresidir. **Tam ekran, `TOPMOST` ve kullanımı engelleyen davranış yok;** E.6B.1+ başlamadı ve ayrı onay gerektirir.
   - **E.6B.0A sağlamlaştırma kodlandı ve test edildi** (2026-12-09): helper'ın ekran rolleri agent sunucusunun kimliğini doğrular (sahte agent ekran açamaz); `windows-p1e5a` hatasının kök nedeni kanıtlandı (test kusuru, BUG-014); birlikte donma için karar belgesi; 60 dakikalık dayanıklılık çalıştırması. Sonuçlar aşağıda **E.6B.0'dan ayrı** tutulur. **Açık gözlem:** ilk 60 dakikalık çalıştırma FAIL — dış watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı ([OBS-016](solutions.md)); ikinci çalıştırma PASS. **Tam boyutlu pencere, `TOPMOST` yok; E.6B.1 başlamadı (öneri: NO-GO).**
+  - **E.6B.0B watchdog güvenilirliği sağlamlaştırması kodlandı ve test edildi** (2026-12-09, OBS-016): UI iş parçacığından dosya sistemi çağrısı ve kilit altında kayıt yazımı çıkarıldı; UI yaşı ileti döngüsünün canlılığını ölçer; gerçek takılma ile yanlış pozitif ayrı testlerle doğrulandı; üç bağımsız 60 dakikalık çalıştırma. 3 sn'lik eşik değişmedi. **OBS-016'nın tarihsel kök nedeni kanıtlanmadı.** Sonuçlar aşağıda ayrı blokta. **E.6B.1 başlamadı.**
   - **OBS-014 kök nedeni kanıtlandı ve düzeltildi** (2026-12-08): Windows boru taşıması, okuma zaman aşımı anında gelen baytları atıyordu; düzeltme kullanıcı onayıyla ayrı commit olarak uygulandı. Ayrıntı: [docs/solutions.md](solutions.md).
   - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
 - **Amaç ve kapsam:**
@@ -124,6 +125,12 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Sahiplik süreç tanıtıcısı + `KILL_ON_JOB_CLOSE` Job Object; ekran süreci üstünü (exe yolu, oturum, oluşturulma zamanı) doğrular; oturum başına tek ekran süreci.
     - Dış watchdog: kanıt kaybı 5 sn, kalp atışı 3 sn, UI takılması 3 sn → süreç sonlandırılır. Gözetmen susarsa ekran süreci 5 sn'de kendiliğinden çıkar.
     - Denetim kanalında pencereyi gösteren veya açık tutan komut yoktur.
+  - [x] **E.6B.0B Watchdog güvenilirliği (OBS-016)** — tasarım ve sınıflandırma: [ADR-0016 §22](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+    - DEV takılma işaret dosyalarını yalnız `surface-dev-flags` iş parçacığı okur (bayrak verilmezse başlatılmaz); UI yalnız atomik okur.
+    - Sayaç kaydı denetleyici kilidi bırakıldıktan sonra yazılır; UI adım boşluğu kaydını sorgu iş parçacığı yazar.
+    - UI yaşı = ileti döngüsünün canlılığı; zamanlayıcı adımlarının dağılımı ve gözetmenin kalp atışı aralıkları kaydedilir. Eşikler değişmedi.
+    - Yeni DEV bayrağı `--dev-surface-stall-diag` (tanılama iş parçacığını takar; yalnız test). Yeni iş akışı `windows-p1e6b0b`.
+    - Birlikte donma kararı: A seçeneği koşullu onaylandı (ADR-0016 §21.5); `TOPMOST` için geçerli değil.
   - [x] **E.6B.0A Agent sunucu kimliği, birlikte donma kararı, dayanıklılık** — tasarım: [ADR-0016 §20–§21](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
     - Kimlik: boru sahibi `LocalService` + SCM'de çalışan Kindora servisi (hesap, kendi süreci, helper klasöründeki agent dosyası) + sunucu PID'i = servis PID'i. Karar saf işlev: `crates/ipc-protocol/src/transport/server_identity.rs`.
     - Yalnız ekran rolleri (gözetmen ve ekran süreci) doğrular; doğrulanamayan sunucuya sorgu gönderilmez → ekran yok. Agent, protokol, boru DACL'i, servis kurulumu ve helper politikası değişmedi.
@@ -290,6 +297,65 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
     - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.6B.0B, 2026-12-09)** — E.6B.0 ve E.6B.0A sonuçlarından ayrıdır:
+  - **Başlangıç:** `main` `4612622` 13 / 13 PASS. Tarihsel dayanıklılık: 1 FAIL (OBS-016), 2 PASS (aşağıdaki E.6B.0A bloğu); bu sonuçlar değişmedi.
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS (245 test). Gerçek pencere, süreç ve Job Object testleri macOS'ta çalışmaz.
+  - **Gerçek pencere testleri (Windows CI, `surface_window.rs`, 7 test PASS):**
+    - Yanlış pozitif — `a_stalled_diagnostics_thread_does_not_stall_the_ui`: tanılama iş parçacığı 5 sn takılı ve UI takılma dosyası diskte; en yüksek UI yaşı 205 ms, ileti döngüsü yanıtı ≈ 0,1 ms, aynı pencere, adım aralığı en çok 208 ms.
+    - Gerçek pozitif — `a_really_stalled_ui_loop_is_reported_as_stalled`: UI yaşı 3 sn eşiğini 3 177 ms'de aştı; işletim sistemi pencereyi yanıtsız gördü (`SendMessageTimeout`).
+    - `a_healthy_ui_loop_keeps_ticking_without_gaps`: 3 sn'de 15 adım, en uzun aralık 208 ms.
+  - **`windows-p1e6b0b` — gerçek LocalService agent'ıyla on senaryo: [48314712502](https://github.com/mehmetakarim/Kindora/actions/runs/48314712502) PASS** (dal `wp-e6b0b`). Önceki üç deneme FAIL — hepsi betik kusuru, ürün değil: [48311258727](https://github.com/mehmetakarim/Kindora/actions/runs/48311258727) ve [48312612672](https://github.com/mehmetakarim/Kindora/actions/runs/48312612672) (benzetilmiş girdi yoktu; kullanım süresi beklemede kaldı), [48313404804](https://github.com/mehmetakarim/Kindora/actions/runs/48313404804) (betik değişkeni ortak sayacı ezdi). Bu denemelerde de 1–3. senaryolar geçmişti.
+
+    | # | Senaryo | Pencerenin kalkması | Kullanım süresi (ölçülen / duvar saati) | Sonuç |
+    |---|---|---|---|---|
+    | 1 | DEV dosya erişimi 5 sn gecikti (UI sağlıklı) | **kalkmadı**; öldürme 0; ileti yanıtı ≤ 1 ms | +6 / 5 sn | PASS |
+    | 3 | UI hızlı; tanılama iş parçacığı 20 sn donmuş, takılma dosyası 12 sn diskte | **kalkmadı**; öldürme 0; kalp atışı aralığı en çok 500 ms; UI yaşı en çok 201 ms; adım aralığı en çok 230 ms | +44 / 44 sn | PASS |
+    | 2 | UI ileti döngüsü gerçekten 4 sn takıldı | 3 186 ms (`ui_stalled`, bildirilen UI yaşı 3 016 ms); yeni süreç 1 331 ms sonra | +6 / 5 sn | PASS |
+    | 4 | Ekran sürecinin bütün iş parçacıkları donmuş | 2 838 ms (`heartbeat_lost`) | +6 / 5 sn | PASS |
+    | 9 | Ekran süreci çöktü | < 20 ms; yeni süreç 2 200 ms sonra | +2 / 2 sn | PASS |
+    | 10 | Kısıtlama kaldırıldı | 4 969 ms; 12 sn yeniden açılmadı | +16 / 17 sn | PASS |
+    | 8 | Ekran süreci normal çıktı (kullanıcı kapattı, kod 20) | < 20 ms; 8 sn yeniden açılmadı | +8 / 8 sn | PASS |
+    | 7 | Agent durdu, sonra yeniden başladı | 982 ms; yeniden başlayınca 8 sn açılmadı | +8 / 16 sn (agent kapalıyken ölçüm yok; beklenen) | PASS |
+    | 5 | `activity` helper'ı donmuş | 5 030 ms (ekran süreci kendisi çıktı); helper sürdürülünce 2 250 ms'de yeniden | +12 / 12 sn | PASS |
+    | 6 | `activity` helper'ı sonlandırıldı | 47 ms (Job Object); yeni helper 251 ms'de gösterdi ve raporlamayı aldı | +8 / 7 sn | PASS |
+
+    - 1–4, 8–10. senaryolarda helper tek raporlayıcı kaldı (aynı kira) ve ölçülen süre duvar saatiyle ± 5 sn içinde eşleşti (benzetilmiş girdiyle). 5–7. senaryolarda eşleşme beklenmez; değerler yalnız kaydedildi.
+  - **Dayanıklılık — üç bağımsız 60 dakikalık çalıştırma** (dal `wp-e6b0b`, `4a37093`; ürün kodu ana dala gönderilenle aynı; her biri 12 kısıtlama: 240 sn kısıtlı + 60 sn serbest; ayrı runner'larda aynı anda):
+
+    | Ölçüm | [48314714944](https://github.com/mehmetakarim/Kindora/actions/runs/48314714944) | [48314729500](https://github.com/mehmetakarim/Kindora/actions/runs/48314729500) | [48314745101](https://github.com/mehmetakarim/Kindora/actions/runs/48314745101) |
+    |---|---|---|---|
+    | Sonuç | PASS | PASS | PASS |
+    | Süre | 3719 sn | 3700 sn | 3726 sn |
+    | Ekran süreci / kısıtlama | 12 / 12 | 12 / 12 | 12 / 12 |
+    | Watchdog öldürmesi (dış / süreç içi) | 0 / 0 | 0 / 0 | 0 / 0 |
+    | Gereksiz pencere yeniden oluşturma; örneklerde beklenmeyen durum | 0; 0 | 0; 0 | 0; 0 |
+    | UI adımı sayısı | 14 352 | 14 319 | 14 382 |
+    | Adımlar arası süre ≤ 250 / ≤ 500 / ≤ 1000 / ≤ 3000 / > 3000 ms | 14 319 / 21 / 0 / 0 / 0 | 14 288 / 19 / 0 / 0 / 0 | 14 352 / 18 / 0 / 0 / 0 |
+    | En uzun adım aralığı; en uzun tek adım | 435 ms; 120 µs | 400 ms; 135 µs | 348 ms; 88 µs |
+    | 1 sn'yi aşan UI boşluğu | 0 | 0 | 0 |
+    | Kalp atışı: alınan; en uzun aralık; 1 sn'yi aşan | 5879; 503 ms; 0 | 5873; 501 ms; 0 | 5888; 502 ms; 0 |
+    | Pencere görünürken en yüksek UI yaşı (eşik 3000 ms) | 274 ms | 297 ms | 243 ms |
+    | Helper → agent bağlantısı; kopma | 2; 0 | 2; 0 | 2; 0 |
+    | `MessageTooLarge` / `TooManyErrors`; protokol hatası | 0; 0 | 0; 0 | 0; 0 |
+    | Açılma gecikmesi (en az / ortanca / en çok) | 315 / 766 / 1142 ms | 283 / 816 / 1282 ms | 469 / 995 / 1294 ms |
+    | Kullanım süresi (etkin / toplam / duvar saati) | 3715 / 3717 / 3719 sn | 3695 / 3698 / 3700 sn | 3721 / 3725 / 3726 sn |
+    | CPU (agent / helper) | 0,36 sn / 1,05 sn | 0,42 sn / 0,83 sn | 0,28 sn / 0,36 sn |
+    | Agent özel bellek (temel → son; en yüksek) | 2416 → 2692; 2752 KB | 2448 → 2764; 2812 KB | 2500 → 2512; 2752 KB |
+    | Helper özel bellek (temel → son; en yüksek) | 1520 → 1436; 1520 KB | 1548 → 1472; 1548 KB | 1488 → 1444; 1492 KB |
+    | Tanıtıcı (agent; helper) | 174 → 172; 159 → 154 | 174 → 172; 159 → 154 | 174 → 172; 159 → 154 |
+    | İş parçacığı (agent; helper) | 10 → 7; 7 → 4 | 9 → 7; 7 → 4 | 10 → 7; 6 → 4 |
+    | Temizlik | temiz | temiz | temiz |
+
+    - Kabul koşulu (enjekte edilmemiş watchdog sonlandırması 0, gereksiz pencere yeniden oluşturma 0): **üçünde de karşılandı**.
+    - **Tarihsel sonuçlarla birlikte:** düzeltmeden önce 3 çalıştırma (1 FAIL — OBS-016, 2 PASS; E.6B.0A bloğu); düzeltmeden sonra 3 çalıştırma (3 PASS). Toplam 72 kısıtlamada 1 olay; olay düzeltmeden önceydi. **Üç PASS tarihsel kök nedeni kanıtlamaz** (düzeltmeden önce de art arda iki temiz çalıştırma vardı); bilinen bloklayıcı işlemin kaldırılması ve deterministik testlerle birlikte sağlamlaştırmanın kabulünü destekler.
+    - Kısa deneme (4 dk): [48311257864](https://github.com/mehmetakarim/Kindora/actions/runs/48311257864) PASS.
+  - **Regresyon (Windows CI), dal `wp-e6b0b` `1af4be7` (ana dala gönderilen ağaçla aynı; yalnız geçici iş akışı tetikleyicisi farklı): 14 / 14 PASS** — [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/48316193250), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/48316200594), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/48316207669), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/48316214455), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/48316221505), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/48316229206), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/48316236535), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48316243063), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/48316248004), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/48316254400), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/48316262008), [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/48316270230), [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/48316191213), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/48316276083).
+  - **NOT RUN:**
+    - Lenovo; standart (yükseltilmemiş) hesap.
+    - OBS-016 olayının yeniden üretimi (olay tektir; nedeni enjekte edilemedi çünkü bilinmiyor).
+    - Kayıt dosyası yazımının UI iş parçacığında bloke olması (kalan risk, ADR-0016 §22.5) — enjekte edilmedi.
+    - Birlikte donma (yalnız karar); hayalet pencere; uyku / kilit / kullanıcı değiştirme sırasında dayanıklılık; 60 dakikadan uzun tek çalıştırma.
+    - Tam boyutlu pencere, `TOPMOST`, çoklu monitör — E.6B.1+ (başlamadı).
 - **Doğrulama sonucu (E.6B.0A, 2026-12-09)** — E.6B.0 sonuçlarından ayrıdır:
   - **`main` `0f5ce3e` (yalnız belge değişikliği): 11 PASS, 1 FAIL.** FAIL: [windows-p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/48116610653) — test kusuru, [BUG-014](solutions.md). `f77dd32` sonucu (12/12 PASS) bundan bağımsızdır ve değişmedi.
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS.

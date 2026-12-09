@@ -5,7 +5,7 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-09 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.6B.0A (agent kimliği doğrulaması, birlikte donma kararı, 60 dk dayanıklılık, BUG-014 / OBS-015)
+- **Güncelleyen:** Claude Code — P1.E.6B.0B (OBS-016 watchdog güvenilirliği; §21 kararı; OBS-015 semantik notu)
 
 ## Git durumu (son kontrol)
 
@@ -20,7 +20,7 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): E.6B.0 ve E.6B.0A kodlandı ve test edildi (macOS karar mantığı + Windows CI gerçek süreç, pencere ve LocalService). E.6B.1 (tam boyutlu pencere) için öneri NO-GO: OBS-016 açık, §21 kararı ve kullanıcı onayı bekleniyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci, §20 agent kimliği, §21 birlikte donma kararı).
+**TASK-010 (P1.E): E.6B.0, E.6B.0A ve E.6B.0B kodlandı ve test edildi (macOS karar mantığı + Windows CI gerçek süreç, pencere ve LocalService). E.6B.1 (tam boyutlu pencere) başlamadı; kullanıcının ayrı onayını bekliyor.** Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci, §20 agent kimliği, §21 birlikte donma, §22 watchdog güvenilirliği).
 
 - **E.0 / E.1 / E.2:** tamam.
 - **Zaman kararı:** varsayılan `resume_across_epoch = false`. Dönem = agent süreç ömrü; dönem değişince `FREE` / `epoch_changed`. PID tek başına kimlik değildir.
@@ -39,6 +39,10 @@
   - Üç katman: boru sahibi `LocalService`; SCM'de `KindoraAgentDev` çalışıyor (LocalService, kendi süreci, helper klasöründeki agent dosyası); sunucu PID'i = servis PID'i. Doğrulanamayan sunucuya sorgu gönderilmez → ekran yok.
   - Yalnız gözetmen ve ekran süreci doğrular. Agent, protokol, boru DACL'i, servis kurulumu **değişmedi**. Yönetici yetkili saldırgana karşı garanti yok.
   - Birlikte donma: yalnız karar belgesi (ADR-0016 §21); yeni süreç/servis/görev eklenmedi.
+- **E.6B.0B (OBS-016):** ekran sürecinin UI iş parçacığı dosya sistemine dokunmaz ve kayıt yazılırken tutulan kilidi beklemez (`surface/win32.rs`).
+  - DEV takılma dosyalarını yalnız `surface-dev-flags` iş parçacığı okur (bayrak yoksa başlatılmaz). "UI yaşı" = ileti döngüsünün canlılığı. Eşikler (UI 3 sn, kalp atışı 3 sn, kanıt 5 sn) değişmedi.
+  - Gerçek takılma ve yanlış pozitif ayrı testlerde: `surface_window.rs`, `ci/p1e6b0b-watchdog.ps1` (`windows-p1e6b0b`).
+  - Birlikte donma: A seçeneği **koşullu onaylandı** (§21.5) — E.6B.1'de kurtarma yollarının gerçek kanıtı zorunlu; `TOPMOST` için geçerli değil.
 - **Başlamadı (her biri ayrı onay):** E.6B.1 (tek monitör, en üstte olmayan tam boyut + kurtarma yolları), E.6B.2 (çoklu monitör), E.6B.3 (`TOPMOST`), E.7 (masaüstü gösterimi), E.8+. Kapılar: ADR-0016 §19.11.
 
 **Kapanan aşamalar (geliştirme/test kabulü; üretim yayını değildir):**
@@ -62,7 +66,7 @@
 ## Son doğrulamalar (2026-12-09)
 
 - **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS.
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` 13 / 13 PASS; 60 dakikalık dayanıklılık 3 çalıştırma: 1 FAIL (OBS-016), 2 PASS — ayrıntı TASK-010'da ayrı blokta.
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` ve `4612622` 13 / 13 PASS; dayanıklılık 1 FAIL (OBS-016), 2 PASS. E.6B.0B: 14 iş akışı PASS, dayanıklılık 3 / 3 PASS — her aşama TASK-010'da ayrı blokta.
 - **OBS-013:** `windows-bug012` betiği sağlamlaştırıldı (yeniden bağlanan eski helper = geçersiz ölçüm; sınır aşılırsa INCONCLUSIVE). Ayrıntı: [docs/solutions.md](docs/solutions.md).
 
 ## Çalıştırılmamış testler
@@ -72,6 +76,7 @@
 - E.4: Lenovo'daki `C:\Program Files\KindoraDev` sahipliği/DACL'i; ayrı standart hesapla deneme (CI'da kısıtlı belirteçle taklit edildi) — NOT RUN.
 - E.5A: Lenovo kurulumu ve gerçek veritabanında geçiş; gerçek uyku/yeniden başlatma sırasında kısıtlama; güç kesintisinde yedek/geçiş — NOT RUN.
 - E.6A / E.6B.0: Lenovo; Zamanlanmış Görev ile başlatılan helper'da ekran süreci; çoklu monitör; %125/%150; gözetmen ve ekran sürecinin birlikte donması; oturum kilidi/uyku/kullanıcı değiştirme sırasında ekran; 60 dakikadan uzun çalıştırma — NOT RUN.
+- E.6B.0B: OBS-016 olayının yeniden üretimi; kayıt yazımının UI iş parçacığında bloke olması; 60 dakikadan uzun tek çalıştırma — NOT RUN.
 - E.6B.0A: standart (yükseltilmemiş) hesapta kimlik doğrulaması; gerçek servis çalışırken başka LocalService sürecinin boruyu tutması (yalnız birim testi); hayalet pencere davranışı — NOT RUN.
 - E.5B: Lenovo'da `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü; masaüstü gösterimi (yok) — NOT RUN.
 
@@ -85,18 +90,18 @@
 - **BUG-012 (düzeltildi, TASK-011):** helper `UNAVAILABLE` yanıtını artık geçici sayıyor. Agent hâlâ bu yanıtları bağlantı hata bütçesine sayar (motor ~16 sn hazır olmazsa yeniden bağlanma).
 - **E.4/E.5A açık riskler:** üst klasör DACL'i değerlendirilmez; kurulum betiği sahipliği açıkça ayarlamalı (aksi hâlde istek reddedilir — güvenli yön). İşaret kalıcı yükselir: çok büyük `request_id` veya okunamayan kayıt sonraki istekleri reddettirir (kısıtlama yok); kurtarma yönetici eylemi (satırı silmek), betiği yok. Yayımlanmış P1.D ikilisi v2 dosyada kalıcı çalışmaz; veriyle geri dönüş yedeği yerine koymakla olur.
 - **E.5B açık riskler:** köprü anlık görüntüsü en çok ~3 sn eskidir (süre gösterecek arayüz hesaba katmalı); `request_id` ve dönem etiketi yalnız tanılama içindir; okuyucusu takılı kalan masaüstünde köprü bloke olabilir ([NOTE-013](docs/solutions.md), sınanmadı).
-- **E.6B.0 açık riskler:** gözetmen ve ekran süreci **birlikte** donarsa pencere kalır (garanti yok; karar önerisi ADR-0016 §21: E.6B.1 için kurtarma yollarıyla kabul, `TOPMOST` öncesi üçüncü mekanizma). Gözetmen UI yaşı için ekran sürecinin bildirimine güvenir. Üst süreç doğrulaması aynı kullanıcıya karşı güvenlik sınırı değildir.
+- **E.6B.0 açık riskler:** gözetmen ve ekran süreci **birlikte** donarsa pencere kalır (garanti yok; ADR-0016 §21.5: A koşullu onaylandı, `TOPMOST` öncesi üçüncü gözetim yeniden ele alınır). Gözetmen UI yaşı için ekran sürecinin bildirimine güvenir. Üst süreç doğrulaması aynı kullanıcıya karşı güvenlik sınırı değildir.
 - **E.6B.0A açık riskler:** LocalService olarak kod çalıştırabilen saldırgana karşı PID katmanının yeterliliği kanıtlanmadı (kesin ayrım servis SID'i ister; kurulum değişikliği, ayrı onay). Standart hesapta SCM sorgusu sınanmadı (başarısızlık yönü: ekran yok).
-- **OBS-016 (açık):** 60 dakikalık ilk çalıştırmada dış watchdog bir ekran sürecini `ui_stalled` ile sonlandırdı (enjeksiyon yok; pencere ≈ 2 sn kayboldu). Tanılamalı iki çalıştırmada tekrarlanmadı (36 kısıtlamada 1); kök neden bilinmiyor, eşik değiştirilmedi ([docs/solutions.md](docs/solutions.md)).
-- **OBS-015:** süre tam vaktinde biterken neden etiketi ara sıra `expired` yerine `hard_deadline` olur (1 ms saat farkı). Testler daraltıldı; ürün kararı açık ([docs/solutions.md](docs/solutions.md)).
+- **OBS-016:** tarihsel olay (düzeltme öncesi 36 kısıtlamada 1 `ui_stalled`) **kök nedeni kanıtlanmadı**. Sağlamlaştırma sonrası üç 60 dakikalık çalıştırma temiz (0 öldürme, en uzun UI adım aralığı 435 ms). Kalan risk: pencere durumu değişirken UI iş parçacığının yazdığı kayıt satırı (ADR-0016 §22.5).
+- **OBS-015:** süre tam vaktinde biterken neden etiketi ara sıra `expired` yerine `hard_deadline` olur (1 ms saat farkı). Testler daraltıldı; semantik önerisi yazıldı (küçük pay `ε` ile `expired`), **uygulanmadı**, ayrı onay ister ([docs/solutions.md](docs/solutions.md)).
 - **OBS-014 (düzeltildi):** Windows boru taşıması okuma zaman aşımı anında gelen baytları atıyordu → `MessageTooLarge` + kendiliğinden yeniden bağlanma. Kanıt ve sınırlar: [docs/solutions.md](docs/solutions.md). Düzeltme sonrası 60 dakikalık çalıştırma: TASK-010 (E.6B.0A).
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. OBS-016: `windows-p1e6b0a-soak` çalıştırmalarını tanılamayla tekrarlayıp nedeni yakalamak (`surface_ui_gap`, öldürme anındaki kalp atışı) veya UI adımından dosya sistemi çağrısını çıkarmak (ürün değişikliği, onay ister).
-2. Kullanıcı kararı: [ADR-0016 §21.4](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (birlikte donma: E.6B.1 için kurtarma yollarıyla kabul). İkisi kapanınca **E.6B.1** — tek monitörde, en üstte olmayan tam boyutlu pencere; önce kurtarma yolları kanıtı. Kabul kriterleri: §19.11.
-3. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final` duruyor; silinmesi kullanıcı kararı.
+1. Kullanıcı kararı: E.6B.1 için GO / NO-GO. GO verilirse ilk iş kurtarma yollarının **iki süreç donmuşken** gerçek kanıtıdır (ADR-0016 §21.5, kabul kriterleri §19.11); tek monitör, en üstte olmayan tam boyut.
+2. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2 değişikliği); UI iş parçacığındaki geçiş kayıtlarının ayrı iş parçacığına alınması (§22.5).
+3. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b` duruyor; silinmesi kullanıcı kararı.
 
 ## İlgili belgeler
 
