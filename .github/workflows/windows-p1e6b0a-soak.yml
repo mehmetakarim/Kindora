@@ -1,0 +1,60 @@
+# Kindora P1E.6B.0A — uzun süreli dayanıklılık (varsayılan 60 dakika): gerçek
+# NT AUTHORITY\LocalService agent servisi, arka plan helper'ı ve ayrı ekran
+# süreci. Bağlantı sayısı, kendiliğinden kopma, protokol hatası, gereksiz
+# açılıp kapanma, CPU/bellek/tanıtıcı/iş parçacığı, watchdog yanlış pozitifi ve
+# kullanım süresinin kesintisiz artışı ölçülür.
+# Yalnız elle tetiklenir: diğer regresyonları bir saat uzatmaz.
+# Pencere normal boyutlu tanılama penceresidir; tam boyut / TOPMOST YOKTUR.
+
+name: windows-p1e6b0a-soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Çalıştırma süresi (dakika)"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-p1e6b0a-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+  SOAK_MINUTES: ${{ inputs.minutes || '60' }}
+
+jobs:
+  endurance:
+    name: Windows — ayrı ekran süreci dayanıklılık çalıştırması
+    runs-on: windows-2022
+    # Betiğin kendi sınırı: süre + 15 dk. İş sınırı her durumda süreci keser.
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Derle (agent + helper + CI yardımcıları)
+        run: |
+          cargo build --workspace --locked
+          cargo build -p restriction-store --examples --locked
+
+      - name: Dayanıklılık çalıştırması
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b0a-endurance.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe -Minutes $env:SOAK_MINUTES
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
