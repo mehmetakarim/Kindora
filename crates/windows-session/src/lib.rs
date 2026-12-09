@@ -72,8 +72,23 @@ pub struct HelperConfig {
     pub screen_time_retry_max: Duration,
     /// Köprü modunda agent yetkisiz dediğinde yeniden deneme aralığı.
     pub unauthorized_retry: Duration,
+    /// Bağlantı kurulunca sunucunun beklenen Kindora Agent servisi olduğunu
+    /// doğrula ([`ServerTrust`]). Yalnız kısıtlama ekranı rolleri açar;
+    /// etkinlik raporlaması ve köprü bu bayrağı kullanmaz.
+    pub verify_agent_server: bool,
     #[cfg(unix)]
     pub socket_path: std::path::PathBuf,
+}
+
+/// Bağlanılan sunucunun kimlik doğrulamasının sonucu (P1.E.6B.0A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerTrust {
+    /// Doğrulama istenmedi ([`HelperConfig::verify_agent_server`] kapalı).
+    NotChecked,
+    /// Pipe sahibi, servis kaydı ve sunucu PID'i beklenen agent'ı gösteriyor.
+    Verified,
+    /// Reddedildi: kısa neden kodu ve tanılama ayrıntısı (SID, PID'ler).
+    Rejected { code: &'static str, detail: String },
 }
 
 impl Default for HelperConfig {
@@ -88,6 +103,7 @@ impl Default for HelperConfig {
             screen_time_retry_min: Duration::from_secs(1),
             screen_time_retry_max: Duration::from_secs(30),
             unauthorized_retry: Duration::from_secs(30),
+            verify_agent_server: false,
             #[cfg(unix)]
             socket_path: ipc_protocol::transport::unix_dev::default_socket_path(),
         }
@@ -199,11 +215,21 @@ impl RunMarker {
     }
 }
 
-fn connect_stream(cfg: &HelperConfig) -> io::Result<(Box<dyn Stream>, Option<u32>)> {
+fn connect_stream(cfg: &HelperConfig) -> io::Result<(Box<dyn Stream>, Option<u32>, ServerTrust)> {
     #[cfg(unix)]
     {
         let s = ipc_protocol::transport::unix_dev::connect(&cfg.socket_path, cfg.response_timeout)?;
-        Ok((Box::new(s), None))
+        // Geliştirme taşımasında sunucu kimliği doğrulanamaz: istenirse reddedilir.
+        let trust = if cfg.verify_agent_server {
+            ServerTrust::Rejected {
+                code: ipc_protocol::transport::server_identity::Rejection::UnsupportedPlatform
+                    .as_code(),
+                detail: String::new(),
+            }
+        } else {
+            ServerTrust::NotChecked
+        };
+        Ok((Box::new(s), None, trust))
     }
     #[cfg(windows)]
     {
@@ -212,7 +238,56 @@ fn connect_stream(cfg: &HelperConfig) -> io::Result<(Box<dyn Stream>, Option<u32
             cfg.response_timeout,
         )?;
         let server_pid = s.server_process_id();
-        Ok((Box::new(s), server_pid))
+        let trust = if cfg.verify_agent_server {
+            verify_server(&s)
+        } else {
+            ServerTrust::NotChecked
+        };
+        Ok((Box::new(s), server_pid, trust))
+    }
+}
+
+/// Bağlı pipe'ın sunucusunu doğrular: pipe sahibi `LocalService`, Kindora
+/// servisi SCM'de çalışıyor ve bu klasördeki agent dosyasıyla kayıtlı, sunucu
+/// PID'i servis PID'i. Ayrıntı: `ipc_protocol::transport::server_identity`.
+#[cfg(windows)]
+fn verify_server(stream: &ipc_protocol::transport::windows_pipe::PipeStream) -> ServerTrust {
+    use ipc_protocol::transport::server_identity::{judge, AGENT_EXE_NAME, AGENT_SERVICE_NAME};
+    let facts =
+        ipc_protocol::transport::windows_pipe::collect_server_facts(stream, AGENT_SERVICE_NAME);
+    let expected = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(AGENT_EXE_NAME)))
+        .unwrap_or_default();
+    match judge(&facts, &expected) {
+        Ok(()) => ServerTrust::Verified,
+        Err(r) => {
+            let opt = |v: Option<u32>| v.map_or_else(|| "-".into(), |v| v.to_string());
+            let (service_pid, service_err) = match &facts.service {
+                Ok(s) => (
+                    if s.running {
+                        s.pid.to_string()
+                    } else {
+                        "stopped".into()
+                    },
+                    "-".to_string(),
+                ),
+                Err(e) => ("-".into(), e.clone()),
+            };
+            ServerTrust::Rejected {
+                code: r.as_code(),
+                detail: format!(
+                    "owner={} server_pid={} service_pid={} service_error={}",
+                    facts
+                        .pipe_owner_sid
+                        .clone()
+                        .unwrap_or_else(|e| format!("error:{e}")),
+                    opt(facts.server_pid),
+                    service_pid,
+                    service_err
+                ),
+            }
+        }
     }
 }
 
@@ -295,6 +370,8 @@ pub struct Client {
     counter: u64,
     /// Windows: pipe sunucusunun PID'i (kayıt için).
     pub server_pid: Option<u32>,
+    /// Sunucu kimliği doğrulamasının sonucu (yalnız istenirse yapılır).
+    pub server_trust: ServerTrust,
     /// Agent kullanım süresi komutlarını **tanımıyorsa** (`UNKNOWN_COMMAND`,
     /// eski sürüm) bu bağlantıda bir daha gönderilmez; hata bütçesi tüketilmez.
     /// `UNAVAILABLE` bu bayrağı kapatmaz (BUG-012).
@@ -312,12 +389,14 @@ pub struct Client {
 
 impl Client {
     pub fn connect(cfg: &HelperConfig) -> Result<Self, ClientError> {
-        let (stream, server_pid) = connect_stream(cfg).map_err(ClientError::Connect)?;
+        let (stream, server_pid, server_trust) =
+            connect_stream(cfg).map_err(ClientError::Connect)?;
         Ok(Client {
             stream,
             id_prefix: format!("h{}-{}", std::process::id(), now_ms()),
             counter: 0,
             server_pid,
+            server_trust,
             screen_time_supported: true,
             report_gate: RetryGate::default(),
             status_gate: RetryGate::default(),
@@ -337,6 +416,7 @@ impl Client {
             id_prefix: format!("t{}", now_ms()),
             counter: 0,
             server_pid: None,
+            server_trust: ServerTrust::NotChecked,
             screen_time_supported: true,
             report_gate: RetryGate::default(),
             status_gate: RetryGate::default(),

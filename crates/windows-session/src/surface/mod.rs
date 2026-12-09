@@ -465,18 +465,26 @@ pub struct SurfaceOptions {
 /// Bağlantı hatasından sonra yeniden bağlanma beklemesi (alt / üst sınır).
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
+/// Kimliği doğrulanamayan sunucudan sonra yeniden bağlanma beklemesi.
+const UNVERIFIED_RETRY: Duration = Duration::from_secs(5);
 /// `UNSUPPORTED` durumunda bağlantının yaşadığını denetleme aralığı (döngü).
 const UNSUPPORTED_PING_EVERY: u32 = 10;
 
 /// Agent'tan salt okunur `GET_RESTRICTION` ile durum okuyan kaynak. Kendi
 /// bağlantısını kullanır; etkinlik raporlayıcısının bağlantısına dokunmaz ve
 /// rapor göndermez (tek raporlayıcı kuralını etkilemez).
+///
+/// [`HelperConfig::verify_agent_server`] açıksa (ekran rolleri) kimliği
+/// doğrulanamayan sunucuya **hiç sorgu gönderilmez** ve yanıtı kullanılmaz:
+/// sahte bir sunucunun `RESTRICTED` yanıtı ekran açamaz (fail-open).
 pub struct AgentSource {
     cfg: HelperConfig,
     client: Option<Client>,
     backoff: Duration,
     next_connect: Option<Instant>,
     unsupported_polls: u32,
+    /// Son kaydedilen doğrulama sonucu (aynı sonuç yinelenince kayıt yazılmaz).
+    last_trust_logged: Option<String>,
 }
 
 impl AgentSource {
@@ -487,7 +495,48 @@ impl AgentSource {
             backoff: RECONNECT_MIN,
             next_connect: None,
             unsupported_polls: 0,
+            last_trust_logged: None,
         }
+    }
+
+    /// Yeni bağlantının sunucusu güvenilir mi? Değilse reddetme kodunu döner.
+    fn check_trust(&mut self, client: &Client) -> Result<(), &'static str> {
+        if !self.cfg.verify_agent_server {
+            return Ok(());
+        }
+        let pid = client
+            .server_pid
+            .map_or_else(|| "-".into(), |p| p.to_string());
+        let (result, name, key, fields) = match &client.server_trust {
+            crate::ServerTrust::Verified => (
+                Ok(()),
+                "agent_server_verified",
+                format!("verified:{pid}"),
+                vec![("server_pid", pid)],
+            ),
+            crate::ServerTrust::Rejected { code, detail } => (
+                Err(*code),
+                "agent_server_rejected",
+                format!("{code}:{detail}"),
+                vec![("reason", (*code).to_string()), ("detail", detail.clone())],
+            ),
+            crate::ServerTrust::NotChecked => (
+                Err("not_checked"),
+                "agent_server_rejected",
+                "not_checked".to_string(),
+                vec![("reason", "not_checked".to_string())],
+            ),
+        };
+        // Her doğrulanmış bağlantı kaydedilir (bağlantı sayısı izlenebilsin);
+        // yinelenen aynı ret 5 sn'de bir kayıt üretmesin diye bir kez yazılır.
+        if result.is_ok() {
+            crate::log_event(name, &fields);
+            self.last_trust_logged = None;
+        } else if self.last_trust_logged.as_deref() != Some(key.as_str()) {
+            crate::log_event(name, &fields);
+            self.last_trust_logged = Some(key);
+        }
+        result
     }
 
     fn lost(&mut self, e: &ClientError) -> Observation {
@@ -512,6 +561,12 @@ impl StatusSource for AgentSource {
             }
             match Client::connect(&self.cfg) {
                 Ok(c) => {
+                    if let Err(code) = self.check_trust(&c) {
+                        // Bağlantı bırakılır; sunucuya tek bayt gönderilmez.
+                        drop(c);
+                        self.next_connect = Some(Instant::now() + UNVERIFIED_RETRY);
+                        return Observation::Disconnected(format!("agent_unverified:{code}"));
+                    }
                     self.client = Some(c);
                     self.unsupported_polls = 0;
                 }

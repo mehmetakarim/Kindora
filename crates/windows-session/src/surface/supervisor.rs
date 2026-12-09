@@ -550,6 +550,11 @@ fn query_thread(mut source: Box<dyn StatusSource>, tx: Sender<Event>, shutdown: 
         let started = Instant::now();
         let verdict = match source.poll() {
             Observation::Status { status, .. } => judge(&status, now_ms()),
+            // Kimliği doğrulanamayan sunucu ayrı adlandırılır (kayıtta görünür);
+            // karar aynıdır: güvenilir durum yok.
+            Observation::Disconnected(e) if e.starts_with("agent_unverified") => {
+                Verdict::Untrusted("agent_unverified".into())
+            }
             Observation::Disconnected(_) => Verdict::Untrusted("disconnected".into()),
         };
         if tx.send(Event::Verdict(verdict, Instant::now())).is_err() {

@@ -26,7 +26,7 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
-pub const SERVICE_NAME: &str = "KindoraAgentDev";
+pub const SERVICE_NAME: &str = ipc_protocol::transport::server_identity::AGENT_SERVICE_NAME;
 
 define_windows_service!(ffi_service_main, service_main);
 

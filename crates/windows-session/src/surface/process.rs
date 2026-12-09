@@ -280,6 +280,9 @@ pub fn run_surface_process(cfg: HelperConfig, opts: SurfaceOptions) -> i32 {
             }
         });
 
+    // Ekran süreci de sunucuyu kendisi doğrular (gözetmenden bağımsız).
+    let mut cfg = cfg;
+    cfg.verify_agent_server = true;
     let source = Box::new(AgentSource::new(cfg));
     let handle = match super::win32::start(source, opts) {
         Ok(h) => h,
