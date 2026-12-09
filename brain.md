@@ -66,7 +66,7 @@
 ## Son doğrulamalar (2026-12-09)
 
 - **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS.
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` ve `4612622` 13 / 13 PASS; dayanıklılık 1 FAIL (OBS-016), 2 PASS. E.6B.0B: 14 iş akışı PASS, dayanıklılık 3 / 3 PASS — her aşama TASK-010'da ayrı blokta.
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` ve `4612622` 13 / 13 PASS; dayanıklılık 1 FAIL (OBS-016), 2 PASS. E.6B.0B: `main` `423c57b` 14 / 14 PASS, dayanıklılık 3 / 3 PASS — her aşama TASK-010'da ayrı blokta.
 - **OBS-013:** `windows-bug012` betiği sağlamlaştırıldı (yeniden bağlanan eski helper = geçersiz ölçüm; sınır aşılırsa INCONCLUSIVE). Ayrıntı: [docs/solutions.md](docs/solutions.md).
 
 ## Çalıştırılmamış testler
