@@ -204,6 +204,43 @@ try {
     Check (($last.AgentThreads - $base.AgentThreads) -le 3 -and ($last.HelperThreads - $base.HelperThreads) -le 3) 'thread counts stay bounded'
     Check ((Get-AgentPid) -eq $agentPid) 'the agent is the same process as at the start'
 
+    # --- UI step timing and heartbeats (OBS-016) -----------------------------
+    # Each surface process logs its counters every 30 s and when it stops; the
+    # last line of each process holds its totals.
+    $finals = New-Object System.Collections.Generic.List[string]
+    $lastStats = $null
+    foreach ($l in (Get-ChildLog)) {
+        if ($l -match 'event=surface_started ') { if ($lastStats) { $finals.Add($lastStats) }; $lastStats = $null }
+        elseif ($l -match 'event=surface_stats ') { $lastStats = $l }
+    }
+    if ($lastStats) { $finals.Add($lastStats) }
+    $bucket = @(0, 0, 0, 0, 0); $ticks = [int64]0; $gapMax = [int64]0; $stepMax = [int64]0; $injectedUi = [int64]0; $perProc = @()
+    foreach ($l in $finals) {
+        if ($l -match ' ui_ticks=(\d+) ui_gaps_le250_le500_le1000_le3000_gt3000=(\d+)/(\d+)/(\d+)/(\d+)/(\d+) ui_gap_max_ms=(\d+) ui_step_max_us=(\d+) ui_injected_stalls=(\d+)') {
+            $ticks += [int64]$Matches[1]
+            for ($i = 0; $i -lt 5; $i++) { $bucket[$i] += [int64]$Matches[2 + $i] }
+            if ([int64]$Matches[7] -gt $gapMax) { $gapMax = [int64]$Matches[7] }
+            if ([int64]$Matches[8] -gt $stepMax) { $stepMax = [int64]$Matches[8] }
+            $injectedUi += [int64]$Matches[9]
+            $perProc += "$($Matches[7])"
+        }
+    }
+    Measure-Note "UI steps of $($finals.Count) surface processes: $ticks steps; gap between steps <=250 ms: $($bucket[0]), <=500 ms: $($bucket[1]), <=1000 ms: $($bucket[2]), <=3000 ms: $($bucket[3]), >3000 ms: $($bucket[4]); longest gap $gapMax ms (per process: $($perProc -join ', ')); longest single step $stepMax us; injected stalls $injectedUi"
+    Check ($finals.Count -eq $cycles -and $ticks -gt 0) "every surface process reported its UI step counters ($($finals.Count) of $cycles)"
+    # A gap over 1 s is evidence, not a failure: only a gap over the 3 s threshold
+    # may end a surface process (checked below with the kills).
+    Measure-Note "UI step gaps over 1 s: $($bucket[3] + $bucket[4]) (over 3 s: $($bucket[4]))"
+    Check ($bucket[4] -eq 0) "no gap over the 3 s threshold between UI steps (longest $gapMax ms)"
+    Check ($injectedUi -eq 0) 'no UI stall was injected in this run'
+    $supStats = @(Get-Sup 'supervisor_stats')
+    $hbGapMax = [int64]-1; $hbOver = [int64]-1; $uiAgeMax = [int64]-1; $hbTotal = [int64]-1
+    if ($supStats.Count -gt 0 -and $supStats[-1] -match ' heartbeats=(\d+) .* hb_gap_max_ms=(\d+) hb_gaps_over_1s=(\d+) ui_age_max_ms=(\d+)') {
+        $hbTotal = [int64]$Matches[1]; $hbGapMax = [int64]$Matches[2]; $hbOver = [int64]$Matches[3]; $uiAgeMax = [int64]$Matches[4]
+    }
+    Measure-Note "heartbeats (latest supervisor counters): $hbTotal received, longest gap $hbGapMax ms (expected 500 ms, timeout 3000 ms), gaps over 1 s: $hbOver; highest UI age reported while the window was visible: $uiAgeMax ms (kill threshold 3000 ms)"
+    Check ($hbGapMax -ge 0 -and $hbGapMax -lt 3000) "heartbeats were never interrupted up to the timeout (longest gap $hbGapMax ms)"
+    Check ($uiAgeMax -ge 0 -and $uiAgeMax -le 3000) "the reported UI age never passed the kill threshold (max $uiAgeMax ms)"
+
     # --- every watchdog kill and UI gap, with the surface log around it ------
     $kills = @(Get-Sup 'surface_process_killed')
     $gapsUi = @(Get-Surface 'surface_ui_gap')

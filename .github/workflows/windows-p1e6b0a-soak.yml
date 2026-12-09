@@ -19,8 +19,9 @@ on:
 permissions:
   contents: read
 
+# Bağımsız çalıştırmalar aynı anda koşabilir (her biri kendi runner'ında).
 concurrency:
-  group: windows-p1e6b0a-soak-${{ github.ref }}
+  group: windows-p1e6b0a-soak-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 env:

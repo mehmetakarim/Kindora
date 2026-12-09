@@ -55,6 +55,19 @@ public static class KdSurface {
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int cls, out int info, int len, out int ret);
     [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr p);
     [DllImport("ntdll.dll")] static extern int NtResumeProcess(IntPtr p);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    // Window handle as a number (0 = no window): the same number = the same window.
+    public static long Handle(string cls) { return FindWindowW(cls, null).ToInt64(); }
+    // Asks the window's message loop to answer (WM_NULL). Milliseconds it took,
+    // or -1 when it did not answer within the timeout (a hung UI thread).
+    public static int Responds(string cls, uint timeoutMs) {
+        IntPtr h = FindWindowW(cls, null);
+        if (h == IntPtr.Zero) { return -1; }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        IntPtr r;
+        IntPtr ok = SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, timeoutMs, out r);
+        return ok == IntPtr.Zero ? -1 : (int)sw.ElapsedMilliseconds;
+    }
     // Process id owning the VISIBLE surface window, or 0.
     public static uint VisibleOwner(string cls) {
         IntPtr h = FindWindowW(cls, null);
@@ -210,6 +223,9 @@ $script:hp = $null
 $script:hlog = $null
 $script:slog = $null
 $stallUi = Join-Path $work 'stall-ui.flag'
+# While this file exists the DEV flag watcher thread of the surface process is
+# stuck (a slow or frozen file system); the UI must not care.
+$stallDiag = Join-Path $work 'stall-diag.flag'
 function Get-HelperLog {
     if ($script:hlog -and (Test-Path $script:hlog)) { return @(Get-Content $script:hlog) }
     return @()
@@ -232,7 +248,7 @@ function Use-Logs([string]$name) {
 function Start-SurfaceHelper([string]$name) {
     Use-Logs $name
     $args_ = @('activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"",
-        '--dev-restriction-surface', '--dev-surface-stall-ui', "`"$stallUi`"")
+        '--dev-restriction-surface', '--dev-surface-stall-ui', "`"$stallUi`"", '--dev-surface-stall-diag', "`"$stallDiag`"")
     $script:hp = Start-Process -FilePath $helper -ArgumentList $args_ -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work "$name.stderr.txt")
     $started.Add($script:hp)
     $null = $script:hp.Handle
