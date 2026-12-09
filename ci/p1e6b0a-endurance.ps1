@@ -104,6 +104,8 @@ try {
     $null = Wait-Until { @(Get-Sup 'agent_server_verified' "server_pid=$agentPid( |$)").Count -ge 1 } 20000 "supervisor verified the agent service (pid $agentPid)"
     $null = Wait-Until { @(Get-Sup 'supervisor_observed' 'verdict=free').Count -ge 1 } 20000 'supervisor saw FREE'
     $null = Wait-Until { @(Get-HelperLog | Where-Object { $_ -match 'event=reporter_active' }).Count -ge 1 } 20000 'helper is the active usage reporter'
+    # The agent publishes the reporter with its next engine tick.
+    $null = Wait-Until { (Get-ScreenTime).measurement.reporter.pid -eq $script:hp.Id } 15000 'the agent shows the helper as its reporter' 250
     $st0 = Assert-Reporting 'at the start'
     $sw.Restart()
     Take-Sample 'start' $false
