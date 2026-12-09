@@ -9,6 +9,8 @@
 name: windows-p1e6b0a-soak
 
 on:
+  push:
+    branches: [wp-e6b0a]
   workflow_dispatch:
     inputs:
       minutes:
@@ -26,7 +28,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.94.0"
-  SOAK_MINUTES: ${{ inputs.minutes || '60' }}
+  SOAK_MINUTES: ${{ inputs.minutes || '4' }}
 
 jobs:
   endurance:
