@@ -62,7 +62,7 @@
 ## Son doğrulamalar (2026-12-09)
 
 - **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS.
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A sonuçları TASK-010'da ayrı blokta.
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` 13 / 13 PASS; 60 dakikalık dayanıklılık 3 çalıştırma: 1 FAIL (OBS-016), 2 PASS — ayrıntı TASK-010'da ayrı blokta.
 - **OBS-013:** `windows-bug012` betiği sağlamlaştırıldı (yeniden bağlanan eski helper = geçersiz ölçüm; sınır aşılırsa INCONCLUSIVE). Ayrıntı: [docs/solutions.md](docs/solutions.md).
 
 ## Çalıştırılmamış testler
@@ -87,7 +87,7 @@
 - **E.5B açık riskler:** köprü anlık görüntüsü en çok ~3 sn eskidir (süre gösterecek arayüz hesaba katmalı); `request_id` ve dönem etiketi yalnız tanılama içindir; okuyucusu takılı kalan masaüstünde köprü bloke olabilir ([NOTE-013](docs/solutions.md), sınanmadı).
 - **E.6B.0 açık riskler:** gözetmen ve ekran süreci **birlikte** donarsa pencere kalır (garanti yok; karar önerisi ADR-0016 §21: E.6B.1 için kurtarma yollarıyla kabul, `TOPMOST` öncesi üçüncü mekanizma). Gözetmen UI yaşı için ekran sürecinin bildirimine güvenir. Üst süreç doğrulaması aynı kullanıcıya karşı güvenlik sınırı değildir.
 - **E.6B.0A açık riskler:** LocalService olarak kod çalıştırabilen saldırgana karşı PID katmanının yeterliliği kanıtlanmadı (kesin ayrım servis SID'i ister; kurulum değişikliği, ayrı onay). Standart hesapta SCM sorgusu sınanmadı (başarısızlık yönü: ekran yok).
-- **OBS-016 (açık):** 60 dakikalık ilk çalıştırmada dış watchdog bir ekran sürecini `ui_stalled` ile sonlandırdı (enjeksiyon yok; pencere ≈ 2 sn kayboldu). Tanılamalı ikinci çalıştırmada tekrarlanmadı; kök neden bilinmiyor, eşik değiştirilmedi ([docs/solutions.md](docs/solutions.md)).
+- **OBS-016 (açık):** 60 dakikalık ilk çalıştırmada dış watchdog bir ekran sürecini `ui_stalled` ile sonlandırdı (enjeksiyon yok; pencere ≈ 2 sn kayboldu). Tanılamalı iki çalıştırmada tekrarlanmadı (36 kısıtlamada 1); kök neden bilinmiyor, eşik değiştirilmedi ([docs/solutions.md](docs/solutions.md)).
 - **OBS-015:** süre tam vaktinde biterken neden etiketi ara sıra `expired` yerine `hard_deadline` olur (1 ms saat farkı). Testler daraltıldı; ürün kararı açık ([docs/solutions.md](docs/solutions.md)).
 - **OBS-014 (düzeltildi):** Windows boru taşıması okuma zaman aşımı anında gelen baytları atıyordu → `MessageTooLarge` + kendiliğinden yeniden bağlanma. Kanıt ve sınırlar: [docs/solutions.md](docs/solutions.md). Düzeltme sonrası 60 dakikalık çalıştırma: TASK-010 (E.6B.0A).
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).
