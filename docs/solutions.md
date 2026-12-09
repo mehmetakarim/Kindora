@@ -379,3 +379,14 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Kalan zamanlama varsayımı:** test iş parçacığı beklerken 600 ms'den uzun durdurulursa (motor çalışırken) yer yine `stale` olur ve olay sayımı tutmaz; bu durumda hata iletisi sayımı gösterir. Görülmedi.
 - **Doğrulama yöntemi:** yerelde eski testin geciktirilmiş başlangıçla düşmesi ve yeni testlerin geçmesi; Windows CI sonuçları [TASK-010](tasks.md) içinde. Tekrar çalıştırmanın geçmesi kök neden kanıtı sayılmadı.
 - **İlgili görev, dosya veya commit:** TASK-010 (P1.E.6B.0A); `crates/windows-agent/src/screen_time.rs`.
+
+### OBS-015 — Süre tam vaktinde bitti, neden etiketi `expired` yerine `hard_deadline` oldu (`windows-p1e5b`; test beklentisi daraltıldı, 2026-12-09)
+
+- **Belirti:** E.6B.0A doğrulama dalında `windows-p1e5b` ([48262063159](https://github.com/mehmetakarim/Kindora/actions/runs/48262063159)) "7. Time expired -> FREE" adımında düştü: durum doğru biçimde `FREE` oldu, ama `last_release_reason` `expired` değil `hard_deadline` idi. Önceki 11 çalıştırma PASS. Bu aşamanın değişiklikleriyle ilgisi yoktur (agent kısıtlama kodu değişmedi).
+- **Kök neden:** son tarih `uygulama anı + süre` olarak hesaplanır; tüketim **monoton** saatle, son tarih **duvar** saatiyle ölçülür ([ADR-0016 §13](decisions/0016-yerel-kindora-kisitlamasi-poc.md)). İki koşul aynı ana denk gelir; makine önce tüketimi denetler. Milisaniyeye yuvarlama yüzünden monoton saat 1 ms geride kalırsa tüketim koşulu sağlanmaz, duvar saati koşulu sağlanır.
+- **Kanıt:** agent kaydı `RESTRICTION_RELEASED reason=hard_deadline consumed_ms=39999` (istenen 40 000 ms). Deterministik birim testi: `s06b_a_mono_clock_one_ms_behind_at_the_deadline_releases_as_hard_deadline` (duvar +1000 ms, monoton +999 ms → `HardDeadlineReached`; ikisi eşitken `Expired`).
+- **Etki:** kısıtlama **vaktinde** kalkar; yalnız tanılama etiketi farklıdır. `hard_deadline` belgelerde fail-open nedeni sayıldığı için normal bir bitiş ara sıra öyle görünür.
+- **Uygulanan çözüm (yalnız test):** `ci/p1e5b-restriction-ipc.ps1` ve `ci/p1e5a-agent-restriction.ps1`, `hard_deadline` etiketini **yalnız** sürenin tamamına yakını tüketilmişse (son 500 ms) kabul eder. Ürün kodu değişmedi.
+- **Açık karar (ürün):** makinenin bu sınırda `expired` demesi istenirse `crates/restriction` durum makinesi değişir (E.2 kapsamı); bu aşamada **yapılmadı**.
+- **Doğrulama yöntemi:** birim testi; Windows CI sonuçları [TASK-010](tasks.md) içinde. Tekrar çalıştırmanın geçmesi kanıt sayılmadı.
+- **İlgili görev, dosya veya commit:** TASK-010; `crates/restriction/src/machine.rs`, `crates/restriction/tests/scenarios.rs`, `ci/p1e5a-agent-restriction.ps1`, `ci/p1e5b-restriction-ipc.ps1`.
