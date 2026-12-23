@@ -54,3 +54,57 @@ jobs:
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b1-recovery-gate.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  full-size:
+    name: Windows — tam boyutlu pencere (tek monitör, TOPMOST değil)
+    # Tam boyutlu pencere yalnız ön kapı geçtikten sonra açılır.
+    needs: recovery-gate
+    runs-on: windows-2022
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Yasak API denetimi (kanca, girdi engelleme, TOPMOST, oturum kilidi yok)
+        run: |
+          if grep -rnE "SetWindowsHookEx|BlockInput|LockWorkStation|RegisterHotKey|ClipCursor|SetCapture|HWND_TOPMOST" crates/windows-session/src; then
+            echo "Yasak API bulundu"; exit 1
+          fi
+          # WS_EX_TOPMOST yalnız belge/yorumda geçebilir; pencere biçeminde kullanılmamalı.
+          if grep -rnE "WS_EX_TOPMOST" crates/windows-session/src | grep -vE "^\S+:[0-9]+:\s*//"; then
+            echo "WS_EX_TOPMOST kodda kullanılıyor"; exit 1
+          fi
+          echo "OK: kanca, girdi engelleme, TOPMOST, oturum kilidi çağrısı yok"
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Clippy (Windows hedefi)
+        run: cargo clippy -p ipc-protocol -p agent-core -p windows-session -p windows-agent --all-targets --locked -- -D warnings
+
+      - name: Gerçek pencere testleri (normal ve tam boyut)
+        run: cargo test -p windows-session --locked -- --nocapture
+
+      - name: Derle (agent + helper + CI yardımcıları)
+        run: |
+          cargo build --workspace --locked
+          cargo build -p restriction-store --examples --locked
+
+      - name: Tam boyutlu pencere — gerçek LocalService agent'ıyla senaryolar (1–17, 19, 20)
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b1-full-size.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Tam boyutlu pencere — birlikte donma ve kurtarma yolları (18)
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b1-recovery-gate.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe -FullSize
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

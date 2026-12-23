@@ -19,10 +19,14 @@
 param(
     [Parameter(Mandatory = $true)][string]$BinDir,
     [Parameter(Mandatory = $true)][string]$Fixture,
-    [int]$Minutes = 60
+    [int]$Minutes = 60,
+    # P1E.6B.1: run with the full-size window (--dev-surface-full-size).
+    [switch]$FullSize
 )
 $WorkName = 'p1e6b0a-soak'
 . (Join-Path $PSScriptRoot 'p1e6b0a-common.ps1')
+if ($FullSize) { $script:surfaceExtraArgs = @('--dev-surface-full-size') }
+$sizeMode = $(if ($FullSize) { 'full' } else { 'normal' })
 
 # Cycle: restricted, then free. Short runs (script check) use short cycles.
 if ($Minutes -ge 10) { $restrictedSecs = 240; $freeSecs = 60 } else { $restrictedSecs = 45; $freeSecs = 15 }
@@ -36,6 +40,7 @@ $script:prevActive = [int64]-1
 $script:prevAt = [int64]0
 $script:gaps = 0
 $script:wrongWindow = 0
+$script:wrongSize = 0
 
 function Proc-Stats([uint32]$id) {
     $p = Get-Process -Id $id
@@ -103,7 +108,8 @@ function Check($cond, [string]$msg) {
 
 $sw = [Diagnostics.Stopwatch]::StartNew()
 try {
-    Write-Host "== Install (planned: $Minutes min = $cycles cycles of $restrictedSecs s restricted + $freeSecs s free) =="
+    Start-SafetyNet ($Minutes + 20)
+    Write-Host "== Install (window size: $sizeMode; planned: $Minutes min = $cycles cycles of $restrictedSecs s restricted + $freeSecs s free) =="
     Install-Kindora
     $agentPid = Get-AgentPid
     Start-SurfaceHelper 'soak'
@@ -124,6 +130,7 @@ try {
         $openDelays.Add([int](Open-Surface $id 600)); $id++
         Hold "restricted" $true $restrictedSecs
         Assert-True (Test-Window) "cycle ${c}: the window is still shown at the end of the restricted phase"
+        if ($FullSize -and [KdSurface]::Rect($windowClass) -ne [KdSurface]::WorkArea()) { $script:wrongSize++; Write-Host "  UNEXPECTED: window rect $([KdSurface]::Rect($windowClass)) is not the work area $([KdSurface]::WorkArea())" }
         Write-Control (Release-Json $id); $id++
         $null = Wait-Window $false 20000 "cycle ${c}: window closes on release"
         $null = Wait-Until { @(Get-SurfaceProcs).Count -eq 0 } 8000 "cycle ${c}: surface process gone"
@@ -172,6 +179,9 @@ try {
     Check ($killed -eq 0 -and $watchdog -eq 0 -and $silent -eq 0) 'no watchdog fired (no false positive)'
     Check (@(Get-Sup 'surface_process_start_failed').Count -eq 0) 'no surface process failed to start'
     Check ($script:wrongWindow -eq 0) 'the window state was as expected at every sample'
+    $sizeShown = @(Get-Surface 'surface_shown' " size=$sizeMode( |`$)").Count
+    Measure-Note "window size: $sizeMode; shown with that size $sizeShown times; work area $([KdSurface]::WorkArea()); wrong size at the end of a restricted phase: $($script:wrongSize)"
+    Check ($sizeShown -eq $shown -and $script:wrongSize -eq 0) "every window had the $sizeMode size"
     $sorted = @($openDelays | Sort-Object)
     Measure-Note "open delay over $($sorted.Count) restrictions: min $($sorted[0]) ms, median $($sorted[[int]($sorted.Count / 2)]) ms, max $($sorted[-1]) ms"
 
@@ -280,6 +290,7 @@ catch {
 }
 finally {
     Remove-Kindora
+    Stop-SafetyNet
 }
 Write-Host '== measurements =='
 $measures | ForEach-Object { Write-Host $_ }
