@@ -845,6 +845,9 @@ fn all_monitors_opens_one_harmless_window_per_work_area() {
     // Küme tek ekrandır: bir "ekran", iki pencere.
     let s = rig.handle().stats();
     assert_eq!((s.windows_created, s.windows_closed), (1, 0));
+    wait("pencere sayacı", Duration::from_secs(2), || {
+        rig.handle().ui_metrics().monitor_windows_created >= 2
+    });
     let m = rig.handle().ui_metrics();
     assert_eq!(m.monitor_windows_created, 2, "{m:?}");
     // Geri sayım yenilenirken pencereler yeniden oluşturulmaz, taşınmaz.
@@ -971,6 +974,10 @@ fn layout_changes_rearrange_the_windows_without_restarting_the_surface() {
     let s = rig.handle().stats();
     assert_eq!((s.windows_created, s.windows_closed), (1, 0), "{s:?}");
     assert_eq!(rig.handle().terminations(), 0);
+    // Sayaçlar pencereler yerleştikten hemen sonra artar: kısa süre beklenir.
+    wait("yeniden yerleşim sayacı", Duration::from_secs(2), || {
+        rig.handle().ui_metrics().layout_changes >= 5
+    });
     let m = rig.handle().ui_metrics();
     println!("yeniden yerleşim ölçümleri: {m:?}");
     assert_eq!(m.layout_changes, 5, "{m:?}");
@@ -1142,6 +1149,9 @@ fn repeated_layout_changes_do_not_trip_the_watchdog() {
         d.set(&[mon("SIM1", whole, 96, true)]);
         wait_rects("tek monitör", &[whole]);
     }
+    wait("yeniden yerleşim sayacı", Duration::from_secs(2), || {
+        rig.handle().ui_metrics().layout_changes >= 24
+    });
     let m = rig.handle().ui_metrics();
     println!("24 düzen değişikliği: {m:?}");
     assert_eq!(m.layout_changes, 24, "{m:?}");
