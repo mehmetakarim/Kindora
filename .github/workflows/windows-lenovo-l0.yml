@@ -1,0 +1,55 @@
+# Kindora P1.E.6B.1 — Lenovo kabul araçlarının (packaging/p1e6b1-lenovo) SENTETİK
+# Windows ortamında doğrulanması: envanter (salt okunur), soğuk yedek, DEV
+# hazırlığı (v1 → v2 geçişi dahil) ve geri dönüş. Gerçek LocalService servisi,
+# sentetik veri. Bu bir Lenovo kabulü DEĞİLDİR ve o cihaz hakkında kanıt üretmez.
+
+name: windows-lenovo-l0
+
+on:
+  push:
+    branches: [wp-lenovo-l0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-lenovo-l0-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  lenovo-tools:
+    name: Windows — Lenovo kabul araçları (sentetik ortam)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Yedek ve geçiş birim testleri (v1/v2, WAL, yedek hatası, geçiş ortasında hata)
+        run: cargo test -p restriction-store --locked
+
+      - name: Derle (agent + helper + CI yardımcıları)
+        run: |
+          cargo build -p windows-agent -p windows-session --locked
+          cargo build -p restriction-store --examples --locked
+
+      - name: Lenovo kabul araçları — sentetik ortamda senaryolar
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b1-lenovo-tools.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
