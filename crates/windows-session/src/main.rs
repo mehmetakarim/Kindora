@@ -81,6 +81,8 @@ fn parse(args: &[String], surface_role: bool) -> Result<Args, String> {
             "--dev-surface-stall-ui" => surface.stall_ui = Some(PathBuf::from(value()?)),
             "--dev-surface-stall-query" => surface.stall_query = Some(PathBuf::from(value()?)),
             "--dev-surface-stall-diag" => surface.stall_diag = Some(PathBuf::from(value()?)),
+            // Yalnız DEV/CI: tek monitörde, en üstte olmayan tam boyutlu pencere.
+            "--dev-surface-full-size" => surface.full_size = true,
             #[cfg(unix)]
             "--socket" => cfg.socket_path = value()?.into(),
             other => return Err(format!("bilinmeyen argüman: {other}")),
@@ -89,9 +91,10 @@ fn parse(args: &[String], surface_role: bool) -> Result<Args, String> {
     if !surface_enabled
         && (surface.stall_ui.is_some()
             || surface.stall_query.is_some()
-            || surface.stall_diag.is_some())
+            || surface.stall_diag.is_some()
+            || surface.full_size)
     {
-        return Err("--dev-surface-stall-* yalnız --dev-restriction-surface ile kullanılır".into());
+        return Err("--dev-surface-* yalnız --dev-restriction-surface ile kullanılır".into());
     }
     Ok(Args {
         cfg,

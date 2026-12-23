@@ -453,9 +453,63 @@ pub fn render(view: &View) -> String {
     )
 }
 
+/// Tam boyutlu pencerenin başlığı (P1.E.6B.1).
+pub const WINDOW_TITLE_FULL: &str = "Kindora — mola ekranı (DEV / TEST)";
+
+/// Tam boyutlu pencerede gösterilen metin blokları (P1.E.6B.1). Geçici,
+/// çocuk dostu metin; nihai Filiz tasarımı değildir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullText {
+    /// Açık DEV/test göstergesi.
+    pub dev: String,
+    pub title: String,
+    pub headline: String,
+    pub body: String,
+    /// Agent'ın bildirdiği kalan süre.
+    pub remaining: String,
+    /// Yardım ve kurtarma açıklaması.
+    pub help: String,
+}
+
+impl FullText {
+    /// Çizim sırasıyla bloklar.
+    pub fn blocks(&self) -> [&str; 6] {
+        [
+            &self.dev,
+            &self.title,
+            &self.headline,
+            &self.body,
+            &self.remaining,
+            &self.help,
+        ]
+    }
+}
+
+/// Tam boyutlu pencerenin Türkçe metni. Cezalandırıcı veya korkutucu ifade,
+/// yol, kimlik ve teknik ayrıntı içermez.
+pub fn render_full(view: &View) -> FullText {
+    FullText {
+        dev: "DEV / TEST MODU — bu bir deneme ekranıdır, gerçek kısıtlama değildir".into(),
+        title: "Kindora".into(),
+        headline: "Şimdi mola zamanı".into(),
+        body: "Bilgisayar süren şimdilik doldu. Biraz dinlenebilir, su içebilir \
+               ya da başka bir şeyle oynayabilirsin."
+            .into(),
+        remaining: format!("Kalan süre: {}", mm_ss(view.remaining_ms)),
+        help: "Yardıma ihtiyacın olursa bir büyüğüne haber ver. Bu pencere hiçbir programı \
+               kapatmaz ve hiçbir şeyi engellemez; sağ üstteki X ile kapatılabilir, başka \
+               pencereye geçilebilir."
+            .into(),
+    }
+}
+
 /// DEV/CI seçenekleri.
 #[derive(Debug, Clone, Default)]
 pub struct SurfaceOptions {
+    /// Yalnız DEV/CI: pencere birincil monitörün çalışma alanını kaplar
+    /// (P1.E.6B.1). `TOPMOST` değildir, odak almaz, kapatılabilir. Varsayılan
+    /// (false): normal boyutlu tanılama penceresi.
+    pub full_size: bool,
     /// Yalnız test: bu dosya varken UI iş parçacığı ileti işlemez (takılma benzetimi).
     pub stall_ui: Option<PathBuf>,
     /// Yalnız test: bu dosya varken sorgu iş parçacığı sorgu yapmaz.

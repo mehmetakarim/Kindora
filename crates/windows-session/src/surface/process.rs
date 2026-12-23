@@ -405,6 +405,9 @@ impl HelperLauncher {
         if let Some(p) = &opts.stall_query {
             args.extend(["--dev-surface-stall-query".into(), p.display().to_string()]);
         }
+        if opts.full_size {
+            args.push("--dev-surface-full-size".into());
+        }
         if let Some(p) = &opts.stall_diag {
             args.extend(["--dev-surface-stall-diag".into(), p.display().to_string()]);
         }

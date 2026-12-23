@@ -8,9 +8,9 @@
 //! gerektiğinde **yok edilir** (gizli pencere bırakılmaz).
 
 use super::{
-    render, watchdog_action, Controller, Desired, Observation, StatusSource, SurfaceOptions,
-    Verdict, WatchdogAction, POLL_INTERVAL, UI_TICK, WATCHDOG_EXIT_CODE, WATCHDOG_TICK,
-    WINDOW_TITLE,
+    render, render_full, watchdog_action, Controller, Desired, Observation, StatusSource,
+    SurfaceOptions, Verdict, WatchdogAction, POLL_INTERVAL, UI_TICK, WATCHDOG_EXIT_CODE,
+    WATCHDOG_TICK, WINDOW_TITLE, WINDOW_TITLE_FULL,
 };
 use crate::log_event;
 use ipc_protocol::now_ms;
@@ -21,18 +21,20 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, DrawTextW, EndPaint, GetStockObject, InvalidateRect, SelectObject, SetBkMode,
-    COLOR_WINDOW, DEFAULT_GUI_FONT, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, HBRUSH, PAINTSTRUCT,
-    TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, InvalidateRect,
+    SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, COLOR_WINDOW, DEFAULT_CHARSET,
+    DEFAULT_GUI_FONT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, HBRUSH, HDC, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
-    ShowWindow, TranslateMessage, CW_USEDEFAULT, MSG, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_OVERLAPPED, WS_SYSMENU,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, MSG, SPI_GETWORKAREA,
+    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 /// Pencere sınıfı (testler ve CI pencereyi bununla bulur).
@@ -48,7 +50,10 @@ const MAX_STALL: Duration = Duration::from_secs(120);
 /// İş parçacıkları arasında paylaşılan durum.
 struct Inner {
     controller: Mutex<Controller>,
-    text: Mutex<Vec<u16>>,
+    /// Çizilecek metin blokları (normal pencere: tek blok; tam boyut: altı).
+    text: Mutex<Vec<Vec<u16>>>,
+    /// Tam boyutlu görünüm (P1.E.6B.1; yalnız DEV/CI bayrağıyla).
+    full_size: bool,
     base: Instant,
     /// Watchdog'un kilitsiz okuduğu değerler. `proof_ms`: kanıtın alındığı an
     /// (`base`'ten beri ms) + 1; 0 = kanıt yok. `untrusted_since_ms`: kanıtın
@@ -142,33 +147,42 @@ fn wide(s: &str) -> Vec<u16> {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
-            let text = current()
+            let inner = current();
+            let blocks = inner
+                .as_ref()
                 .and_then(|i| i.text.lock().ok().map(|t| t.clone()))
                 .unwrap_or_default();
+            let full = inner.is_some_and(|i| i.full_size);
             // SAFETY: standart boyama; yapılar bu çağrı boyunca yaşar.
             unsafe {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
-                rc.left += 16;
-                rc.top += 14;
-                rc.right -= 16;
-                SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
-                SetBkMode(hdc, TRANSPARENT as _);
-                if text.len() > 1 {
-                    DrawTextW(
-                        hdc,
-                        text.as_ptr(),
-                        (text.len() - 1) as i32,
-                        &mut rc,
-                        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-                    );
+                if full {
+                    paint_full(hdc, &rc, &blocks);
+                } else {
+                    rc.left += 16;
+                    rc.top += 14;
+                    rc.right -= 16;
+                    SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+                    SetBkMode(hdc, TRANSPARENT as _);
+                    if let Some(text) = blocks.first().filter(|t| t.len() > 1) {
+                        DrawTextW(
+                            hdc,
+                            text.as_ptr(),
+                            (text.len() - 1) as i32,
+                            &mut rc,
+                            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+                        );
+                    }
                 }
                 EndPaint(hwnd, &ps);
             }
             0
         }
+        // Tam boyutta arka planı boyama kendisi çizer (titreme olmasın).
+        WM_ERASEBKGND if current().is_some_and(|i| i.full_size) => 1,
         // Kullanıcı pencereyi kapattı: yalnız pencere kapanır; agent'ın
         // kısıtlama durumuna dokunulmaz.
         WM_CLOSE => {
@@ -201,6 +215,106 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+/// `0x00BBGGRR` renk değeri.
+const fn rgb(r: u32, g: u32, b: u32) -> u32 {
+    r | (g << 8) | (b << 16)
+}
+
+// Onaylı tasarım tokenlarından sakin renkler (danger rengi yoktur).
+const FULL_BG: u32 = rgb(0xF7, 0xF9, 0xFC);
+const FULL_INK: u32 = rgb(0x1A, 0x20, 0x33);
+const FULL_INK_2: u32 = rgb(0x4A, 0x53, 0x70);
+const FULL_INK_3: u32 = rgb(0x5D, 0x66, 0x80);
+const FULL_PRIMARY: u32 = rgb(0x52, 0x65, 0xD8);
+const FULL_PRIMARY_TEXT: u32 = rgb(0x3F, 0x50, 0xB8);
+const FULL_DEV: u32 = rgb(0x8A, 0x5A, 0x0C);
+
+/// Tam boyutlu görünümün blok yerleşimi: (üst, alt) istemci yüksekliğinin
+/// binde biri; yazı yüksekliği istemci yüksekliğinin binde biri (en az piksel);
+/// kalınlık; renk. Sıra [`super::FullText::blocks`] ile aynıdır. Yazı boyutu
+/// pencere yüksekliğiyle ölçeklenir; hareket (animasyon) yoktur.
+const FULL_LAYOUT: [(i32, i32, i32, i32, i32, u32); 6] = [
+    (20, 80, 26, 14, 600, FULL_DEV),
+    (150, 290, 110, 40, 700, FULL_PRIMARY),
+    (300, 400, 64, 26, 600, FULL_INK),
+    (420, 590, 34, 16, 400, FULL_INK_2),
+    (610, 720, 72, 28, 700, FULL_PRIMARY_TEXT),
+    (800, 960, 26, 14, 400, FULL_INK_3),
+];
+
+/// Tam boyutlu görünümü bellekte çizer ve tek seferde ekrana aktarır.
+///
+/// # Safety
+/// `hdc` geçerli bir boyama bağlamı olmalıdır.
+unsafe fn paint_full(hdc: HDC, rc: &RECT, blocks: &[Vec<u16>]) {
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let face = wide("Segoe UI");
+    // SAFETY: oluşturulan her GDI nesnesi bu işlev içinde seçilir, geri
+    // bırakılır ve silinir.
+    unsafe {
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old_bmp = SelectObject(mem, bmp);
+        let brush = CreateSolidBrush(FULL_BG);
+        let all = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        FillRect(mem, &all, brush);
+        DeleteObject(brush);
+        SetBkMode(mem, TRANSPARENT as _);
+        let margin = w / 8;
+        for (text, (top, bottom, size, min_px, weight, color)) in blocks.iter().zip(FULL_LAYOUT) {
+            if text.len() <= 1 {
+                continue;
+            }
+            let px = (h * size / 1000).max(min_px);
+            let font = CreateFontW(
+                -px,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                face.as_ptr(),
+            );
+            let old_font = SelectObject(mem, font);
+            SetTextColor(mem, color);
+            let mut area = RECT {
+                left: margin,
+                top: h * top / 1000,
+                right: w - margin,
+                bottom: h * bottom / 1000,
+            };
+            DrawTextW(
+                mem,
+                text.as_ptr(),
+                (text.len() - 1) as i32,
+                &mut area,
+                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+            );
+            SelectObject(mem, old_font);
+            DeleteObject(font);
+        }
+        BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old_bmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
+}
+
 fn register_class() {
     let class = wide(WINDOW_CLASS);
     // SAFETY: geçerli sınıf yapısı. Sınıf zaten kayıtlıysa çağrı başarısız
@@ -222,12 +336,49 @@ fn register_class() {
     }
 }
 
+/// Birincil monitörün çalışma alanı (görev çubuğu hariç): (sol, üst, genişlik,
+/// yükseklik). Okunamazsa `None`.
+pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: çıktı işaretçisi geçerli bir RECT'tir.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rc as *mut RECT as *mut core::ffi::c_void,
+            0,
+        )
+    };
+    (ok != 0 && rc.right > rc.left && rc.bottom > rc.top).then_some((
+        rc.left,
+        rc.top,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+    ))
+}
+
 /// Pencereyi oluşturur; **göstermez**. Çağıran önce kaydı günceller, sonra
 /// [`show_window`] ile gösterir: pencereyi görünür bulan herkes tutarlı bir
 /// iç durum görür.
-fn create_window() -> HWND {
+///
+/// `full_size`: pencere yalnız **birincil** monitörün çalışma alanını kaplar.
+/// İki görünümde de biçem aynıdır: başlık çubuğu ve kapatma düğmesi vardır,
+/// `WS_EX_TOPMOST` yoktur, `WS_EX_NOACTIVATE` vardır (odak almaz). Çalışma
+/// alanı okunamazsa normal boyut kullanılır (ekranı kaplamaz: güvenli yön).
+fn create_window(full_size: bool) -> HWND {
     let class = wide(WINDOW_CLASS);
-    let title = wide(WINDOW_TITLE);
+    let area = full_size.then(primary_work_area).flatten();
+    let title = wide(if area.is_some() {
+        WINDOW_TITLE_FULL
+    } else {
+        WINDOW_TITLE
+    });
+    let (x, y, w, h) = area.unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT, WINDOW_WIDTH, WINDOW_HEIGHT));
     // SAFETY: dizeler çağrı boyunca yaşar; üst pencere ve menü yok.
     unsafe {
         CreateWindowExW(
@@ -235,10 +386,10 @@ fn create_window() -> HWND {
             class.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
+            x,
+            y,
+            w,
+            h,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             GetModuleHandleW(std::ptr::null()),
@@ -361,14 +512,22 @@ fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sen
     }
     match desired {
         Desired::Show(view) => {
-            let text = wide(&render(&view));
+            let text: Vec<Vec<u16>> = if inner.full_size {
+                render_full(&view)
+                    .blocks()
+                    .iter()
+                    .map(|b| wide(b))
+                    .collect()
+            } else {
+                vec![wide(&render(&view))]
+            };
             let changed = inner.text.lock().is_ok_and(|mut t| {
                 let changed = *t != text;
                 *t = text;
                 changed
             });
             if hwnd.is_null() {
-                let created = create_window();
+                let created = create_window(inner.full_size);
                 if created.is_null() {
                     log_event(
                         "surface_window_failed",
@@ -390,11 +549,16 @@ fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sen
                         ("remaining_ms", view.remaining_ms.to_string()),
                         ("snapshot_age_ms", view.snapshot_age_ms.to_string()),
                         ("windows_created", created_n.to_string()),
+                        (
+                            "size",
+                            if inner.full_size { "full" } else { "normal" }.into(),
+                        ),
                     ],
                 );
             } else if changed {
                 // SAFETY: kendi penceremiz; tüm istemci alanı yeniden boyanır.
-                unsafe { InvalidateRect(*hwnd, std::ptr::null(), 1) };
+                // Tam boyutta arka plan silinmez (boyama tek seferde aktarır).
+                unsafe { InvalidateRect(*hwnd, std::ptr::null(), i32::from(!inner.full_size)) };
             }
         }
         Desired::Hide(reason) => {
@@ -743,6 +907,7 @@ pub fn start_with(
     let inner = Arc::new(Inner {
         controller: Mutex::new(Controller::new()),
         text: Mutex::new(Vec::new()),
+        full_size: opts.full_size,
         base: Instant::now(),
         proof_ms: AtomicU64::new(0),
         untrusted_since_ms: AtomicU64::new(0),
@@ -767,6 +932,10 @@ pub fn start_with(
         "surface_started",
         &[
             ("mode", "dev_diagnostic_window".into()),
+            (
+                "size",
+                if opts.full_size { "full" } else { "normal" }.into(),
+            ),
             ("poll_ms", POLL_INTERVAL.as_millis().to_string()),
             (
                 "max_proof_age_ms",

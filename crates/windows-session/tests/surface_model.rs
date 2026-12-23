@@ -394,6 +394,54 @@ fn watchdog_thresholds_fit_inside_the_ten_second_deadline() {
     assert_eq!(INVISIBLE_DEADLINE, s(10));
 }
 
+/// P1.E.6B.1 — tam boyutlu görünümün geçici metni: Türkçe, çocuk dostu, açık
+/// DEV göstergesi, agent'ın kalan süresi, yardım ve kurtarma açıklaması;
+/// cezalandırıcı / korkutucu ifade, yol, kimlik, teknik ayrıntı yok.
+#[test]
+fn full_size_text_is_turkish_child_friendly_and_not_punitive() {
+    let text = windows_session::surface::render_full(&View {
+        reason: "dev_file".into(),
+        remaining_ms: 581_000,
+        snapshot_age_ms: 1_340,
+        request_id: 42,
+    });
+    assert_eq!(text.title, "Kindora");
+    assert!(text.dev.contains("DEV / TEST MODU"));
+    assert!(text.dev.contains("gerçek kısıtlama değildir"));
+    assert!(text.headline.contains("mola"));
+    assert_eq!(text.remaining, "Kalan süre: 09:41");
+    assert!(text.help.contains("büyüğüne haber ver"));
+    assert!(text.help.contains("X ile kapatılabilir"));
+    assert!(text.help.contains("hiçbir şeyi engellemez"));
+    assert_eq!(text.blocks().len(), 6);
+    let all = text.blocks().join(" ").to_lowercase();
+    for forbidden in [
+        "c:\\",
+        "s-1-",
+        "request",
+        "agent",
+        "yasak",
+        "ceza",
+        "kilit",
+        "engellendi",
+        "uyarı",
+        "hata",
+        "tehlike",
+        "son şans",
+        "!",
+    ] {
+        assert!(!all.contains(forbidden), "{forbidden}: {all}");
+    }
+    // Kalan süre yukarı yuvarlanır.
+    let one = windows_session::surface::render_full(&View {
+        reason: "x".into(),
+        remaining_ms: 1,
+        snapshot_age_ms: 0,
+        request_id: 1,
+    });
+    assert_eq!(one.remaining, "Kalan süre: 00:01");
+}
+
 #[test]
 fn window_text_is_turkish_diagnostic_and_not_punitive() {
     let text = render(&View {
