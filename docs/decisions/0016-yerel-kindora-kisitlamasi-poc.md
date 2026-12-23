@@ -995,7 +995,7 @@ Kaynak: `windows-p1e6b0` [48088392286](https://github.com/mehmetakarim/Kindora/a
 | **E.6B.0A** (§20–§21) | Agent sunucu kimliği doğrulaması; birlikte donma kararı; 60 dk dayanıklılık | E.6B.0 |
 | **E.6B.0B** (§22) | Watchdog güvenilirliği: UI iş parçacığından bloklayıcı işlemlerin çıkarılması; gerçek takılma / yanlış pozitif ayrı kanıtı; üç 60 dk çalıştırma | E.6B.0A |
 | **E.6B.1** | Tek monitörde, en üstte **olmayan** tam boyutlu pencere; kurtarma yolları kanıtı (iki süreç donmuşken de, §21.4–§21.5) | E.6B.0B kabulü; kullanıcının ayrı onayı (§21 kararı 2026-12-09'da koşullu onaylandı); OBS-016 kalan riskinin (§22.5) kabulü |
-| **E.6B.2** | Çoklu monitör, ölçek (%100/%125/%150), monitör tak/çıkar | E.6B.1 |
+| **E.6B.2** | Çoklu monitör, ölçek (%100/%125/%150), monitör tak/çıkar | E.6B.1 **nihai** kabulü: teknik CI kabulü + gerçek konsol kurtarma kabulü (§23.7) |
 | **E.6B.3** | `WS_EX_TOPMOST`, odak davranışı | E.6B.2; birlikte donma için üçüncü mekanizma (§21.4) |
 | **Lenovo** | Gerçek cihaz, gerçek konsol oturumu | CI kabulü + kullanıcı onayı |
 
@@ -1171,3 +1171,87 @@ Kategoriler: **1** kesinlikle kısa ve bloklamayan · **2** işletim sistemi ko�
 - GDI ve pencere çağrıları UI iş parçacığında kalır; masaüstü bileşenleri (DWM, oturum geçişi) yanıt vermezse bloke olabilirler. Bu gerçek bir UI takılmasıdır ve watchdog'un görevidir.
 - Gözetmen UI yaşı için ekran sürecinin bildirimine güvenir (§19.10); CI'da işletim sisteminin gözünden de doğrulanır (`SendMessageTimeout`), üretimde değil.
 - Birlikte donma: §21 (A koşullu onaylandı; `TOPMOST` için geçerli değil).
+
+## 23. P1.E.6B.1 — Tek monitörde tam boyutlu pencere ve kurtarma kabulü (2026-12-23)
+
+Kullanıcı onayı (2026-12-23): yalnız izole DEV/CI ortamında, tek monitörde, `TOPMOST` **olmayan** tam boyutlu tanılama penceresi. Lenovo kurulumu, E.6B.2 ve E.6B.3 onaylanmadı.
+
+### 23.1 Güvenlik ön kapısı (tam boyuttan önce, mevcut normal pencereyle)
+
+Senaryo: gözetmen (`activity`) **ve** ekran süreci birlikte donmuş (bütün iş parçacıkları askıda), agent kısıtlamayı kaldırmış (`FREE`). Pencere kendiliğinden kapanamaz. Betik: `ci/p1e6b1-recovery-gate.ps1`; iş akışında tam boyut işi bu işe bağlıdır (`needs`).
+
+| Ölçüm (Windows CI) | Normal pencere | Tam boyutlu pencere |
+|---|---|---|
+| R1: pencere 20 sn sonra hâlâ duruyor (beklenen; garanti yok) | evet | evet |
+| R2: başka uygulama penceresi üstüne yerleşir ve ön plana gelir (`TOPMOST` değil) | evet | evet |
+| R3: Görev Yöneticisi başlatılır ve pencere gösterir | evet | evet |
+| R4: donmuş ekran sürecini sonlandırmak (`taskkill`) pencereyi kaldırır | 78–94 ms | 63 ms |
+| R5: donmuş helper'ı sonlandırmak pencereyi kaldırır (Job Object) | 47–79 ms | 78 ms |
+| R6: Windows pencereyi "yanıt vermiyor" sayıyor mu / hayalet pencere | **hayır / yok** (16 sn) | **hayır / yok** (16 sn) |
+| R6: sistemin "görevi sonlandır" çağrısı (`EndTask`) | pencere 0–28 ms'de kalktı | 32 ms |
+
+- **Bulgu:** askıya alınmış süreçte Windows pencereyi "yanıt vermiyor" olarak işaretlemedi ve hayalet pencere oluşturmadı. **Hayalet pencere bir kurtarma yolu olarak güvence sayılmaz.** Gerçek bir takılmada (iş parçacığı çalışıyor ama ileti işlemiyor) davranış farklı olabilir; ölçülmedi.
+- Karar: risk beklenenden yüksek değil (pencere en üstte değil, başka pencere üstüne gelir, süreçlerden herhangi birini sonlandırmak pencereyi kaldırır) → tam boyutlu moda geçildi.
+- **CI'nın doğrulayamadığı ve NOT RUN kalanlar:** fiziksel klavyeyle Alt+Tab; Ctrl+Alt+Del ve güvenli masaüstü; Görev Yöneticisi'nin bir kişi tarafından kullanılması; oturum kapatma / kullanıcı değiştirme; bir kişinin yanıt vermeyen pencereyi kapatması; gerçek konsol oturumu. Benzetimler PASS sayılmadı.
+
+### 23.2 Tam boyutlu görünüm
+
+- Aynı ayrı süreç (`kindora-helper surface`), aynı pencere sınıfı, aynı yaşam döngüsü. Yalnız **boyut, başlık ve çizim** farklıdır.
+- Etkinleştirme: `kindora-helper activity --dev-restriction-surface --dev-surface-full-size`. Bayrak tek başına, `bridge` ile veya elle başlatılan `surface` ile reddedilir. Bayrak yoksa E.6B.0B'deki normal boyutlu pencere aynen korunur. Varsayılan kurulum davranışı değişmedi (hiçbir bayrak kurulmaz).
+- Konum ve boyut: **birincil** monitörün çalışma alanı (`SPI_GETWORKAREA`; görev çubuğu açıkta kalır). Çalışma alanı okunamazsa normal boyut kullanılır. Diğer monitörler kaplanmaz.
+- Biçem iki görünümde aynıdır: `WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU` (başlık çubuğu ve kapatma düğmesi), `WS_EX_NOACTIVATE | WS_EX_APPWINDOW`, `SW_SHOWNOACTIVATE`. **Yok:** `WS_EX_TOPMOST`, `WS_POPUP`, klavye/fare kancası, girdi engelleme, başka süreci sonlandırma, oturum kilidi, güvenli masaüstüne müdahale. İş akışı kaynakta bu çağrıları arar (`SetWindowsHookEx`, `BlockInput`, `LockWorkStation`, `RegisterHotKey`, `ClipCursor`, `SetCapture`, `HWND_TOPMOST`, `WS_EX_TOPMOST`).
+- **Tam boyut tek başına bir kullanım kısıtlaması değildir**: kullanıcı pencereyi kapatabilir, başka pencereye geçebilir, üstünde çalışabilir.
+
+### 23.3 Görünüm (geçici; nihai Filiz tasarımı değildir)
+
+- Bloklar: açık DEV/test göstergesi · "Kindora" başlığı · "Şimdi mola zamanı" · kısa açıklama · agent'ın bildirdiği kalan süre · yardım ve kurtarma açıklaması (büyüğüne haber ver; pencere X ile kapatılabilir, hiçbir şeyi engellemez).
+- Metin Türkçe ve çocuğa hitap eder; cezalandırıcı / tehdit içeren ifade, ünlem, teknik terim, yol ve kimlik yoktur (model testi yasak sözcük listesiyle denetler). Renkler onaylı tokenlardan sakin tonlardır (`$kd-bg`, `$kd-primary`, `$kd-ink*`, DEV göstergesi için `$kd-warning-text`); **danger rengi yoktur**.
+- Çizim bellekte yapılır ve tek seferde aktarılır (titreme yok); kalan süre saniyede bir güncellenir, pencere yeniden oluşturulmaz.
+- **Erişilebilirlik gereksinimleri (kayıt; kabulü E.6B.2 ve nihai tasarımda):**
+  - Yazı boyutu pencere yüksekliğiyle ölçeklenir (alt sınırlarla). Sistem metin ölçeği ve %125 / %150 DPI ile doğrulama **yapılmadı**; sürecin DPI farkındalığı bu aşamada ele alınmadı. Çoklu DPI kabulü E.6B.2'ye aittir.
+  - Hareket yoktur (animasyon, geçiş, yanıp sönme); "azaltılmış hareket" tercihi bu yüzden kendiliğinden karşılanır. Nihai tasarım hareket eklerse tercih okunmalı ve hareket kapatılabilmelidir.
+  - Karşıtlık: metin renkleri onaylı tokenlardan seçildi; karşıtlık oranı bu arka planla ölçülmedi. Ekran okuyucu desteği (UI Automation adları) yoktur — nihai tasarım gereksinimi.
+
+### 23.4 Fail-open ve süreç güvenliği
+
+Mimari değişmedi: LocalService agent yetkili durum kaynağı; `activity` tek raporlayıcı; ekran ayrı süreç; sunucu kimliği doğrulaması (§20); Job Object; dış watchdog; ekran sürecinin kendi denetimi; DEV dosyası ve tekrar oynatma koruması. **Eşikler değişmedi** (UI 3 sn, kalp atışı 3 sn, kanıt 5 sn, gözetmen sessizliği 5 sn).
+
+### 23.5 Tam boyutlu pencereyle ölçülen süreler (Windows CI, [51293607436](https://github.com/mehmetakarim/Kindora/actions/runs/51293607436); tek çalıştırma)
+
+Normal pencere sonuçları bu tabloda kanıt olarak **kullanılmadı**.
+
+| Durum | Pencerenin kalkması |
+|---|---|
+| Gerçek pencere testi: `FREE` / `DISABLED` / `UNAVAILABLE` / `UNSUPPORTED` / agent kaybı / bayat anlık görüntü / geçersiz yanıt (betikli kaynak) | 994–1 015 ms |
+| Süre doldu (agent `FREE`) | son tarihten 1 771 ms sonra |
+| DEV `release` | dosya yazıldıktan 5 142 ms sonra (agent yoklaması 5 sn); agent kaldırdıktan ≤ 206 ms |
+| DEV dosyası silindi | 5 914 ms |
+| Agent durdu | `AGENT_STOP`'tan 951 ms sonra; yeniden başlayınca 8 sn açılmadı |
+| Kullanıcı kapattı | 6 ms; 8 sn yeniden açılmadı |
+| UI gerçekten takıldı (4 sn) | 3 316 ms (dış watchdog); 1 568 ms sonra yeniden tam boyut |
+| Ekran sürecinin bütün iş parçacıkları dondu | 2 789 ms (gözetmen) |
+| Ekran süreci çöktü | 4 ms; 2 347 ms sonra yeniden |
+| Gözetmen dondu | 5 052 ms (ekran süreci kendisi çıktı) |
+| Gözetmen sonlandı | 31 ms (Job Object) |
+| İkisi birlikte dondu | **kalkmaz**; elle kurtarma §23.1 |
+
+Hepsi 10 sn hedefinin içinde. En uzun yollar agent'ın 5 sn'lik DEV dosyası yoklamasına bağlıdır (ekran tarafı değil).
+
+### 23.6 Açık riskler ve sağlanmayan garantiler
+
+- **Birlikte donma:** pencere kalır. Tam boyutta çalışma alanını kaplar; görev çubuğu açıktadır, başka pencere üstüne gelebilir. Kurtarma bir **kişinin** işlem yapmasını gerektirir ve gerçek konsolda doğrulanmadı.
+- **Hayalet pencere oluşmadı** (§23.1): bu yola güvenilmez.
+- Gerçek klavye/fare, güvenli masaüstü, oturum kapatma, kilit, uyku, kullanıcı değiştirme: NOT RUN.
+- `WS_EX_NOACTIVATE` pencere tıklamayla etkinleşmez; kapatma düğmesinin fareyle çalışması gerçek donanımda doğrulanmadı (CI'da kapatma iletisiyle sınandı).
+- Tam ekran çalışan oyun / özel tam ekran uygulamaları ve görev çubuğu otomatik gizlendiğinde çalışma alanı: sınanmadı.
+- DPI ölçeği, çoklu monitör, monitör tak/çıkar: E.6B.2.
+- OBS-016'nın tarihsel kök nedeni kanıtlanmamıştır (§22.5); OBS-015 kararı değişmedi.
+
+### 23.7 Kabul kapısı — iki ayrı karar
+
+| Karar | Kapsam | Durum |
+|---|---|---|
+| **Teknik CI kabulü** | İzole Windows CI'da tam boyutlu pencerenin güvenlik ve yaşam döngüsü testleri, dayanıklılık, regresyon | Sonuç [docs/tasks.md](../tasks.md) E.6B.1 bloğunda |
+| **Gerçek konsol kurtarma kabulü** | Gerçek Windows konsolunda Ctrl+Alt+Del, Görev Yöneticisi, Alt+Tab, oturum kapatma, birlikte donma kurtarması | **NOT RUN** — gerçek cihaz kurulumu ayrı kullanıcı onayı ister; bu aşamada istenmedi ve yapılmadı |
+
+İkinci kabul gerçekleşmeden **E.6B.1 nihai PASS sayılmaz** ve E.6B.2'ye geçilmez.
