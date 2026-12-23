@@ -71,6 +71,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - **E.6A CI kabulü (2026-12-08):** `1f6890b` commit'ine bağlı on bir Windows iş akışının hepsi `main` üzerinde `success` (bağımsız doğrulandı; bağlantılar aşağıda). Bu bir **geliştirme/CI kabulüdür**; Lenovo kabulü ve tam ekran güvenlik doğrulaması **yapılmadı**.
   - **E.6B.0 ayrı ekran süreci ve dış gözetmen kodlandı ve test edildi** (2026-12-08): `activity` pencere oluşturmaz; `kindora-helper surface` sürecini başlatır, izler ve gerektiğinde sonlandırır. Pencere hâlâ normal boyutlu tanılama penceresidir. **Tam ekran, `TOPMOST` ve kullanımı engelleyen davranış yok;** E.6B.1+ başlamadı ve ayrı onay gerektirir.
   - **E.6B.0A sağlamlaştırma kodlandı ve test edildi** (2026-12-09): helper'ın ekran rolleri agent sunucusunun kimliğini doğrular (sahte agent ekran açamaz); `windows-p1e5a` hatasının kök nedeni kanıtlandı (test kusuru, BUG-014); birlikte donma için karar belgesi; 60 dakikalık dayanıklılık çalıştırması. Sonuçlar aşağıda **E.6B.0'dan ayrı** tutulur. **Açık gözlem:** ilk 60 dakikalık çalıştırma FAIL — dış watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı ([OBS-016](solutions.md)); ikinci çalıştırma PASS. **Tam boyutlu pencere, `TOPMOST` yok; E.6B.1 başlamadı (öneri: NO-GO).**
+  - **E.6B.1 tek monitörde tam boyutlu pencere kodlandı ve Windows CI'da test edildi** (2026-12-23): yalnız `--dev-surface-full-size` DEV/CI bayrağıyla; birincil monitörün çalışma alanı; `TOPMOST` değil, odak almaz, kapatılabilir; kanca / girdi engelleme / oturum kilidi yok. Güvenlik ön kapısı (birlikte donma) önce normal pencereyle, sonra tam boyutla ölçüldü. **İki ayrı kabul:** teknik CI kabulü aşağıdaki blokta; **gerçek konsol kurtarma kabulü NOT RUN** — bu olmadan E.6B.1 nihai PASS değildir. E.6B.2 / E.6B.3 başlamadı; `TOPMOST` yok; Lenovo kurulumu yok.
   - **E.6B.0B watchdog güvenilirliği sağlamlaştırması kodlandı ve test edildi** (2026-12-09, OBS-016): UI iş parçacığından dosya sistemi çağrısı ve kilit altında kayıt yazımı çıkarıldı; UI yaşı ileti döngüsünün canlılığını ölçer; gerçek takılma ile yanlış pozitif ayrı testlerle doğrulandı; üç bağımsız 60 dakikalık çalıştırma. 3 sn'lik eşik değişmedi. **OBS-016'nın tarihsel kök nedeni kanıtlanmadı.** Sonuçlar aşağıda ayrı blokta. **E.6B.1 başlamadı.**
   - **OBS-014 kök nedeni kanıtlandı ve düzeltildi** (2026-12-08): Windows boru taşıması, okuma zaman aşımı anında gelen baytları atıyordu; düzeltme kullanıcı onayıyla ayrı commit olarak uygulandı. Ayrıntı: [docs/solutions.md](solutions.md).
   - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
@@ -125,6 +126,11 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Sahiplik süreç tanıtıcısı + `KILL_ON_JOB_CLOSE` Job Object; ekran süreci üstünü (exe yolu, oturum, oluşturulma zamanı) doğrular; oturum başına tek ekran süreci.
     - Dış watchdog: kanıt kaybı 5 sn, kalp atışı 3 sn, UI takılması 3 sn → süreç sonlandırılır. Gözetmen susarsa ekran süreci 5 sn'de kendiliğinden çıkar.
     - Denetim kanalında pencereyi gösteren veya açık tutan komut yoktur.
+  - [ ] **E.6B.1 Tek monitörde tam boyutlu pencere ve kurtarma kabulü** — tasarım: [ADR-0016 §23](decisions/0016-yerel-kindora-kisitlamasi-poc.md). Kod ve teknik CI testleri tamam; **gerçek konsol kurtarma kabulü bekliyor (NOT RUN)**.
+    - Bayrak: `kindora-helper activity --dev-restriction-surface --dev-surface-full-size`. Bayraksız davranış ve normal boyutlu mod değişmedi.
+    - Pencere: birincil monitörün çalışma alanı; başlık çubuğu + kapatma düğmesi; `WS_EX_NOACTIVATE`; `TOPMOST` / popup / kanca / girdi engelleme / oturum kilidi yok (iş akışında kaynak denetimi).
+    - Geçici Türkçe, çocuk dostu metin (`render_full`); nihai Filiz tasarımı değildir. Erişilebilirlik gereksinimleri ADR-0016 §23.3'te kayıtlı.
+    - Yeni: `ci/p1e6b1-recovery-gate.ps1`, `ci/p1e6b1-full-size.ps1`, iş akışı `windows-p1e6b1`; dayanıklılık betiğinde `-FullSize`.
   - [x] **E.6B.0B Watchdog güvenilirliği (OBS-016)** — tasarım ve sınıflandırma: [ADR-0016 §22](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
     - DEV takılma işaret dosyalarını yalnız `surface-dev-flags` iş parçacığı okur (bayrak verilmezse başlatılmaz); UI yalnız atomik okur.
     - Sayaç kaydı denetleyici kilidi bırakıldıktan sonra yazılır; UI adım boşluğu kaydını sorgu iş parçacığı yazar.
@@ -297,6 +303,72 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
     - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.6B.1, 2026-12-23)** — önceki aşamaların sonuçlarından ayrıdır; normal pencere sonuçları tam boyut için kanıt sayılmadı:
+  - **Başlangıç:** `main` `75a7ae6` 14 / 14 PASS.
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS. Gerçek pencere ve süreç testleri macOS'ta çalışmaz.
+  - **Güvenlik ön kapısı (normal pencere; tam boyuttan önce): [51291045998](https://github.com/mehmetakarim/Kindora/actions/runs/51291045998) PASS.** Gözetmen ve ekran süreci birlikte donmuş, agent `FREE`: pencere 20 sn sonra duruyor (beklenen); başka pencere üstüne geldi; Görev Yöneticisi açıldı; donmuş ekran sürecini sonlandırmak 94 ms'de, donmuş helper'ı sonlandırmak 79 ms'de pencereyi kaldırdı; `EndTask` kaldırdı. **Hayalet pencere oluşmadı** ([NOTE-014](solutions.md)).
+  - **`windows-p1e6b1` (ön kapı → tam boyut): [51293607436](https://github.com/mehmetakarim/Kindora/actions/runs/51293607436) PASS** (dal `wp-e6b1`). Önceki deneme [51292230308](https://github.com/mehmetakarim/Kindora/actions/runs/51292230308) FAIL — betik kusuru (bayrak alt komuttan önce veriliyordu; ürün değil); o denemede ön kapı ve gerçek pencere testleri geçmişti.
+    - Kaynak denetimi: kanca, girdi engelleme, `TOPMOST`, oturum kilidi çağrısı yok.
+    - Gerçek pencere testleri (`surface_window.rs`, 9 test): tam boyutlu pencere 1024 × 728 çalışma alanını tam kapladı, `TOPMOST` değil, odak almadı, kapatıldı ve yeniden açılmadı; yedi güvenilmeyen durumun her birinde 994–1 015 ms'de kalktı; bayraksız varsayılan 520 × 300.
+
+    | # | Test | Sonuç (tam boyutlu pencere) |
+    |---|---|---|
+    | 1 | Bayraksız başlangıçta pencere oluşmaz | PASS — agent `RESTRICTED` iken 8 sn pencere ve ekran süreci yok |
+    | 2 | Normal boyutlu eski mod korunur | PASS — 520 × 300, `size=normal` |
+    | 3 | Tam boyut yalnız açık DEV bayrağıyla | PASS — bayrak tek başına ve `bridge` ile çıkış 2; elle başlatılan `surface` çıkış 23, pencere yok |
+    | 4 | Birincil monitörün çalışma alanını kaplar | PASS — pencere 0,0 1024 × 728 = çalışma alanı (tek monitör) |
+    | 5 | `TOPMOST` değil | PASS — `exStyle=0x8040100` (yalnız `NOACTIVATE` + `APPWINDOW` + kenar) ; ön plan değişmedi |
+    | 6 | Başka pencereye geçiş | PASS (API ile) — Not Defteri üstte ve ön planda; benzetilmiş tuşlar ona ulaştı. Fiziksel Alt+Tab **NOT RUN** |
+    | 7 | Normal yöntemle kapatılır | PASS — 6 ms, çıkış kodu 20 |
+    | 8 | Aynı kısıtlama için yeniden açılmaz | PASS — 8 sn; agent `RESTRICTED` kaldı |
+    | 9 | Agent `FREE` deyince kalkar | PASS — son tarihten 1 771 ms sonra |
+    | 10 | DEV `release` | PASS — 5 142 ms (agent yoklaması 5 sn); 8 sn yeniden açılmadı |
+    | 11 | DEV dosyası silinince | PASS — 5 914 ms |
+    | 12 | Agent durunca | PASS — `AGENT_STOP`'tan 951 ms sonra |
+    | 13 | Agent yeniden başlayınca eski durum kullanılmaz | PASS — `epoch_changed`; 8 sn pencere yok |
+    | 14 | UI gerçekten donarsa dış watchdog | PASS — 3 316 ms (`ui_stalled`); 1 568 ms sonra yeniden tam boyut |
+    | 15 | Ekran süreci tamamen donarsa gözetmen | PASS — 2 789 ms (`heartbeat_lost`) |
+    | 16 | Gözetmen sonlanırsa Job Object | PASS — 31 ms |
+    | 17 | Gözetmen donarsa ekran süreci çıkar | PASS — 5 052 ms; sürdürülünce 2 172 ms'de yeniden |
+    | 18 | İkisi birlikte donmuş: elle kurtarma | **Değerlendirildi** — pencere kalır (beklenen); başka pencere üste geldi, Görev Yöneticisi açıldı, süreçlerden birini sonlandırmak 63–78 ms'de kaldırdı; hayalet pencere yok. Bir kişinin yaptığı kurtarma **NOT RUN** |
+    | 19 | Ekran süreci ölürken kullanım süresi | PASS — +12 sn / 12 sn; aynı raporlayıcı kirası |
+    | 20 | Kaydedilmemiş iş, girdi | PASS (benzetimle) — Not Defteri 10 ekran süreci, 2 watchdog öldürmesi, çökme, agent yeniden başlatma ve helper öldürmesi boyunca yaşadı; metni değişmedi; kaynakta kanca / girdi engelleme yok. Gerçek kişi ve gerçek belge **NOT RUN** |
+
+  - **Dayanıklılık (tam boyutlu pencere) — üç bağımsız 60 dakikalık çalıştırma** (dal `wp-e6b1`, `0a9e0b0`; ürün kodu ana dala gönderilenle aynı; her biri 12 uygulama/kaldırma döngüsü; ayrı runner'larda):
+
+    | Ölçüm | [51296013026](https://github.com/mehmetakarim/Kindora/actions/runs/51296013026) | [51296029545](https://github.com/mehmetakarim/Kindora/actions/runs/51296029545) | [51296044399](https://github.com/mehmetakarim/Kindora/actions/runs/51296044399) |
+    |---|---|---|---|
+    | Sonuç | PASS | PASS | PASS |
+    | Süre | 3728 sn | 3719 sn | 3741 sn |
+    | Ekran süreci / kısıtlama; tam boyutla gösterim | 12 / 12; 12 | 12 / 12; 12 | 12 / 12; 12 |
+    | Enjekte edilmemiş watchdog sonlandırması (dış / süreç içi) | 0 / 0 | 0 / 0 | 0 / 0 |
+    | Ekranın kaybolup yeniden görünmesi; örneklerde beklenmeyen durum; yanlış boyut | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 |
+    | Helper → agent bağlantısı; kopma; protokol hatası | 2; 0; 0 | 2; 0; 0 | 2; 0; 0 |
+    | UI adımı; aralık ≤ 250 / ≤ 500 / > 500 ms | 14 418; 14 388 / 18 / 0 | 14 358; 14 314 / 32 / 0 | 14 471; 14 433 / 26 / 0 |
+    | En uzun adım aralığı; en uzun tek adım | 302 ms; 142 µs | 426 ms; 132 µs | 386 ms; 264 µs |
+    | En yüksek UI yaşı (eşik 3000 ms) | 287 ms | 286 ms | 267 ms |
+    | Kalp atışı: alınan; en uzun aralık; 1 sn'yi aşan | 5898; 503 ms; 0 | 5875; 508 ms; 0 | 5917; 504 ms; 0 |
+    | Açılma gecikmesi (en az / ortanca / en çok) | 283 / 802 / 1222 ms | 356 / 799 / 1314 ms | 723 / 850 / 1229 ms |
+    | Kullanım süresi (etkin / toplam / duvar saati) | 3725 / 3727 / 3728 sn | 3714 / 3718 / 3719 sn | 3736 / 3740 / 3741 sn |
+    | CPU (agent / helper) | 0,53 / 1,59 sn | 0,55 / 1,86 sn | 0,70 / 2,06 sn |
+    | Agent özel bellek (temel → son; en yüksek) | 2396 → 2608; 2744 KB | 2376 → 2456; 2752 KB | 2532 → 2468; 2684 KB |
+    | Helper özel bellek (temel → son; en yüksek) | 1460 → 1456; 1500 KB | 1456 → 1428; 1480 KB | 1504 → 1452; 1524 KB |
+    | Tanıtıcı (agent; helper) | 174 → 172; 163 → 158 | 174 → 172; 163 → 158 | 174 → 172; 163 → 158 |
+    | Temizlik | temiz | temiz | temiz |
+
+    - Kabul koşulu (enjekte edilmemiş watchdog sonlandırması 0, açıklanamayan ekran titremesi 0): **üçünde de karşılandı**. Başarısız veya yeniden çalıştırılan dayanıklılık çalıştırması yok.
+    - Kısa deneme (4 dk, tam boyut): [51295999900](https://github.com/mehmetakarim/Kindora/actions/runs/51295999900) PASS.
+    - Ölçülmeyen: ekran sürecinin kendi CPU / bellek / GDI nesnesi tüketimi (süreç her kısıtlamada yeniden başlar; betik agent ve helper'ı örnekler).
+  - **Regresyon (Windows CI), dal `wp-e6b1` `0a9e0b0` (ana dala gönderilen ağaçla aynı; yalnız geçici iş akışı tetikleyicisi farklı): 15 / 15 PASS** — [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/51296051225), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/51296057075), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/51296062427), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/51296068726), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/51296075666), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/51296081218), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/51296087114), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/51296093301), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/51296099004), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/51296103998), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/51296109686), [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/51296116869), [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/51296123847), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/51296129661), [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/51293607436). Yürütülen ve tamamlanan: 15; iptal edilen veya atlanan: 0.
+  - **Kabul kararları (ADR-0016 §23.7):**
+    - **Teknik CI kabulü: PASS** — izole Windows CI (GitHub `windows-2022`, tek monitör, çalışma alanı 1024 × 728, varsayılan ölçek): 20 zorunlu testin 17'si ölçümle PASS; 6, 18 ve 20'nin bir kişi / fiziksel girdi gerektiren kısımları NOT RUN (API ve benzetimle ölçülen kısımları PASS); üç dayanıklılık çalıştırması PASS; regresyon 15 / 15 PASS.
+    - **Gerçek konsol kurtarma kabulü: NOT RUN** — gerçek cihaz kurulumu ayrı onay ister; istenmedi, yapılmadı.
+    - **E.6B.1 nihai durumu: tamamlanmadı** (ikinci kabul bekliyor). CI kabulü Lenovo kabulü değildir.
+  - **NOT RUN (PASS sayılmaz):**
+    - Gerçek konsol kurtarma kabulü: Ctrl+Alt+Del ve güvenli masaüstü; fiziksel klavyeyle Alt+Tab; Görev Yöneticisi'nin bir kişi tarafından kullanılması; oturum kapatma / kullanıcı değiştirme / kilit / uyku; birlikte donmada bir kişinin kurtarması; kapatma düğmesine fareyle tıklama.
+    - Lenovo; standart (yükseltilmemiş) hesap; Zamanlanmış Görev ile başlatılan helper'da tam boyut.
+    - Çoklu monitör, %125 / %150 ölçek, monitör tak/çıkar, otomatik gizlenen görev çubuğu, tam ekran uygulamalar — E.6B.2.
+    - `TOPMOST` — E.6B.3 (başlamadı).
 - **Doğrulama sonucu (E.6B.0B, 2026-12-09)** — E.6B.0 ve E.6B.0A sonuçlarından ayrıdır:
   - **Başlangıç:** `main` `4612622` 13 / 13 PASS. Tarihsel dayanıklılık: 1 FAIL (OBS-016), 2 PASS (aşağıdaki E.6B.0A bloğu); bu sonuçlar değişmedi.
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS (245 test). Gerçek pencere, süreç ve Job Object testleri macOS'ta çalışmaz.

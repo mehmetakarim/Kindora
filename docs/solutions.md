@@ -444,3 +444,11 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Durum:** sağlamlaştırma doğrulandı; **tarihsel kök neden kanıtlanmadı**. Üç temiz çalıştırma bunu kanıtlamaz: düzeltmeden önce de üç çalıştırmanın ikisi temizdi.
 
 **Test ortamı notu.** Kullanım süresi son girdiden sınıflandırılır: girdi gelmeyen süre, yeni girdi veya boşta eşiği gelene dek **beklemede** kalır (ADR-0014). CI'da klavye/fare yoktur; kullanım sürekliliği ölçen betikler benzetilmiş girdi üretmelidir (`ci/p1e6b0b-watchdog.ps1` bunu ayrı bir süreçle yapar). İlk denemede bu eksikti ve 44 sn'de +0 sn ölçüldü; ürün hatası değildir.
+
+### NOTE-014 — Askıya alınmış sürecin penceresi için Windows hayalet pencere oluşturmadı (P1.E.6B.1, 2026-12-23)
+
+- **Gözlem:** `ci/p1e6b1-recovery-gate.ps1` gözetmeni ve ekran sürecini birlikte askıya aldı (`NtSuspendProcess`). 16 sn boyunca pencereye ileti soruldu (`SendMessageTimeout`); `IsHungAppWindow` **0** döndü, `Ghost` sınıfında pencere **oluşmadı**. Normal ve tam boyutlu pencerede aynı ([51293607436](https://github.com/mehmetakarim/Kindora/actions/runs/51293607436), [51291045998](https://github.com/mehmetakarim/Kindora/actions/runs/51291045998)).
+- **Anlamı:** birlikte donma senaryosunda "yanıt vermeyen pencereyi kapat" yolu bir kurtarma güvencesi **değildir**. ADR-0016 §21'de bu davranış "ölçülmedi" diye kayıtlıydı; artık ölçüldü ve olumsuz.
+- **Çalışan yollar (CI'da ölçüldü):** başka pencere üste gelir; Görev Yöneticisi başlar; donmuş ekran sürecini **veya** donmuş helper'ı sonlandırmak pencereyi < 100 ms'de kaldırır; sistemin `EndTask` çağrısı da kaldırır.
+- **Bilinmeyen:** süreç askıda değil de UI iş parçacığı bir çağrıda takılıyken (iş parçacığı çalışıyor) hayalet pencerenin oluşup oluşmadığı; pencerenin `WS_EX_NOACTIVATE` olmasının etkisi; gerçek konsolda bir kişinin deneyimi. Hepsi NOT RUN.
+- **İlgili:** TASK-010 (P1.E.6B.1); ADR-0016 §23.1.
