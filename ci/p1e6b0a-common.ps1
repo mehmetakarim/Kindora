@@ -325,8 +325,8 @@ function Use-Logs([string]$name) {
 if (-not (Test-Path variable:script:surfaceExtraArgs)) { $script:surfaceExtraArgs = @() }
 function Start-SurfaceHelper([string]$name) {
     Use-Logs $name
-    $args_ = $script:surfaceExtraArgs + @('activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"",
-        '--dev-restriction-surface', '--dev-surface-stall-ui', "`"$stallUi`"", '--dev-surface-stall-diag', "`"$stallDiag`"")
+    $args_ = @('activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"",
+        '--dev-restriction-surface', '--dev-surface-stall-ui', "`"$stallUi`"", '--dev-surface-stall-diag', "`"$stallDiag`"") + $script:surfaceExtraArgs
     $script:hp = Start-Process -FilePath $helper -ArgumentList $args_ -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work "$name.stderr.txt")
     $started.Add($script:hp)
     $null = $script:hp.Handle
