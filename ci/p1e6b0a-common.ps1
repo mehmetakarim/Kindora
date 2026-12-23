@@ -56,6 +56,82 @@ public static class KdSurface {
     [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr p);
     [DllImport("ntdll.dll")] static extern int NtResumeProcess(IntPtr p);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool EndTask(IntPtr h, bool shutdown, bool force);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint param, out RECT rect, uint winIni);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, System.Text.StringBuilder l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+    // "left top right bottom" of the window, or "".
+    public static string Rect(string cls) {
+        IntPtr h = FindWindowW(cls, null);
+        if (h == IntPtr.Zero) { return ""; }
+        RECT r; GetWindowRect(h, out r);
+        return r.Left + " " + r.Top + " " + r.Right + " " + r.Bottom;
+    }
+    // "left top right bottom" of the PRIMARY monitor's work area (screen minus taskbar).
+    public static string WorkArea() {
+        RECT r; SystemParametersInfoW(0x0030, 0, out r, 0);
+        return r.Left + " " + r.Top + " " + r.Right + " " + r.Bottom;
+    }
+    // Process id of the top-level window that is on top at a screen point.
+    public static uint PidAt(int x, int y) {
+        POINT p; p.X = x; p.Y = y;
+        IntPtr h = WindowFromPoint(p);
+        if (h == IntPtr.Zero) { return 0; }
+        IntPtr root = GetAncestor(h, 2);
+        uint pid; GetWindowThreadProcessId(root == IntPtr.Zero ? h : root, out pid); return pid;
+    }
+    // Class name of the top-level window on top at a screen point.
+    public static string ClassAt(int x, int y) {
+        POINT p; p.X = x; p.Y = y;
+        IntPtr h = WindowFromPoint(p);
+        if (h == IntPtr.Zero) { return ""; }
+        IntPtr root = GetAncestor(h, 2);
+        var sb = new System.Text.StringBuilder(256);
+        GetClassNameW(root == IntPtr.Zero ? h : root, sb, 256); return sb.ToString();
+    }
+    public static uint ForegroundPid() {
+        IntPtr h = GetForegroundWindow();
+        if (h == IntPtr.Zero) { return 0; }
+        uint pid; GetWindowThreadProcessId(h, out pid); return pid;
+    }
+    // What Windows itself says about the window: 1 hung, 0 answering, -1 no window.
+    public static int Hung(string cls) {
+        IntPtr h = FindWindowW(cls, null);
+        if (h == IntPtr.Zero) { return -1; }
+        return IsHungAppWindow(h) ? 1 : 0;
+    }
+    // The system call behind "End task" / closing a not responding window.
+    public static bool EndTaskOf(string cls) {
+        IntPtr h = FindWindowW(cls, null);
+        if (h == IntPtr.Zero) { return false; }
+        return EndTask(h, false, true);
+    }
+    // Moves a main window of another process over a rectangle, above other
+    // normal windows, without activating it (HWND_TOP, SWP_NOACTIVATE).
+    public static bool PlaceOver(long hwnd, int x, int y, int cx, int cy) {
+        return SetWindowPos(new IntPtr(hwnd), IntPtr.Zero, x, y, cx, cy, 0x0010);
+    }
+    public static bool Foreground(long hwnd) { return SetForegroundWindow(new IntPtr(hwnd)); }
+    // Text of the edit control of a classic Notepad window ("" if none).
+    public static string EditText(long hwnd) {
+        IntPtr e = FindWindowExW(new IntPtr(hwnd), IntPtr.Zero, "Edit", null);
+        if (e == IntPtr.Zero) { return null; }
+        var sb = new System.Text.StringBuilder(4096);
+        SendMessageW(e, 0x000D, new IntPtr(4096), sb); return sb.ToString();
+    }
+    public static bool SetEditText(long hwnd, string text) {
+        IntPtr e = FindWindowExW(new IntPtr(hwnd), IntPtr.Zero, "Edit", null);
+        if (e == IntPtr.Zero) { return false; }
+        SendMessageW(e, 0x000C, IntPtr.Zero, text); return true;
+    }
     // Window handle as a number (0 = no window): the same number = the same window.
     public static long Handle(string cls) { return FindWindowW(cls, null).ToInt64(); }
     // Asks the window's message loop to answer (WM_NULL). Milliseconds it took,
@@ -245,9 +321,11 @@ function Use-Logs([string]$name) {
     $script:hlog = Join-Path $work "$name.log"
     $script:slog = Join-Path $work "$name.surface.log"
 }
+# Extra helper arguments of the calling script (for example the full-size flag).
+if (-not (Test-Path variable:script:surfaceExtraArgs)) { $script:surfaceExtraArgs = @() }
 function Start-SurfaceHelper([string]$name) {
     Use-Logs $name
-    $args_ = @('activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"",
+    $args_ = $script:surfaceExtraArgs + @('activity', '--launch', 'manual', '--interval-ms', '1000', '--log-file', "`"$($script:hlog)`"",
         '--dev-restriction-surface', '--dev-surface-stall-ui', "`"$stallUi`"", '--dev-surface-stall-diag', "`"$stallDiag`"")
     $script:hp = Start-Process -FilePath $helper -ArgumentList $args_ -PassThru -NoNewWindow -RedirectStandardError (Join-Path $work "$name.stderr.txt")
     $started.Add($script:hp)
@@ -337,6 +415,38 @@ Add-Type -Namespace KdCi -Name Input -MemberDefinition '[DllImport("user32.dll")
 function Send-Input {
     [KdCi.Input]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero)
     [KdCi.Input]::mouse_event(1, -1, 0, 0, [UIntPtr]::Zero)
+}
+# Time-limited OUTSIDE cleanup: a separate process that, after $minutes, thaws
+# and ends every process started from the test directories - even when this
+# script is stuck or was killed. No test may leave a window behind for good.
+function Start-SafetyNet([int]$minutes) {
+    $body = @"
+Start-Sleep -Seconds $($minutes * 60)
+Add-Type -Namespace KdNet -Name Nt -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr p); [DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, uint pid);'
+Get-CimInstance Win32_Process | Where-Object { `$_.ExecutablePath -and (`$_.ExecutablePath.StartsWith('$dir') -or `$_.ExecutablePath.StartsWith('$work')) -and `$_.SessionId -ne 0 } | ForEach-Object {
+    `$h = [KdNet.Nt]::OpenProcess(0x0800, `$false, [uint32]`$_.ProcessId); if (`$h -ne [IntPtr]::Zero) { `$null = [KdNet.Nt]::NtResumeProcess(`$h) }
+    Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue
+}
+"@
+    $file = Join-Path $env:TEMP ("kindora-safety-net-" + $PID + ".ps1")
+    Set-Content -Path $file -Value $body -Encoding ASCII
+    $script:safetyNet = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$file`"" -PassThru -WindowStyle Hidden
+    $script:safetyNetFile = $file
+    Write-Host "safety net: process $($script:safetyNet.Id) ends every test process after $minutes min at the latest"
+}
+function Stop-SafetyNet {
+    if ($script:safetyNet -and -not $script:safetyNet.HasExited) { Stop-Process -Id $script:safetyNet.Id -Force -ErrorAction SilentlyContinue }
+    if ($script:safetyNetFile) { Remove-Item $script:safetyNetFile -Force -ErrorAction SilentlyContinue }
+}
+# Simulated user input for the whole run (CI has no keyboard or mouse): usage
+# time is classified from input. A separate process moves the pointer one pixel
+# and back every 2 s.
+function Start-InputPump {
+    $pump = 'Add-Type -Namespace KdCi -Name Pump -MemberDefinition ''[DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, System.UIntPtr e);''; while ($true) { [KdCi.Pump]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); [KdCi.Pump]::mouse_event(1, -1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Seconds 2 }'
+    $pumpFile = Join-Path $work 'input-pump.ps1'
+    Set-Content -Path $pumpFile -Value $pump -Encoding ASCII
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$pumpFile`"" -PassThru -WindowStyle Hidden
+    $started.Add($p)
 }
 function Get-AgentPid {
     return [uint32](Get-CimInstance Win32_Service -Filter "Name='$svc'").ProcessId

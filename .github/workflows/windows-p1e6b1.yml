@@ -1,0 +1,56 @@
+# Kindora P1E.6B.1 — tek monitörde, TOPMOST OLMAYAN tam boyutlu tanılama
+# penceresi (yalnız ayrı DEV/CI bayrağıyla) ve kurtarma kabulü.
+# Sıra: önce güvenlik ön kapısı MEVCUT normal boyutlu pencereyle (gözetmen ve
+# ekran süreci birlikte donmuş, agent kısıtlamayı kaldırmış); ancak o geçerse
+# tam boyutlu pencere açılır.
+# CI'nın doğrulayamadığı kurtarma yolları (fiziksel klavye, Ctrl+Alt+Del /
+# güvenli masaüstü, oturum kapatma) NOT RUN yazılır; PASS sayılmaz.
+# Çoklu monitör, TOPMOST, kanca, girdi engelleme, oturum kilidi YOKTUR.
+
+name: windows-p1e6b1
+
+on:
+  push:
+    branches: [main, wp-e6b1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-p1e6b1-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  recovery-gate:
+    name: Windows — güvenlik ön kapısı (normal boyutlu pencere, birlikte donma)
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Derle (agent + helper + CI yardımcıları)
+        run: |
+          cargo build --workspace --locked
+          cargo build -p restriction-store --examples --locked
+
+      - name: Ön kapı — birlikte donma ve kurtarma yolları (normal pencere)
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b1-recovery-gate.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
