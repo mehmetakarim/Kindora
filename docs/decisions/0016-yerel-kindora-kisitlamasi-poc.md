@@ -1255,3 +1255,121 @@ Hepsi 10 sn hedefinin içinde. En uzun yollar agent'ın 5 sn'lik DEV dosyası yo
 | **Gerçek konsol kurtarma kabulü** | Gerçek Windows konsolunda Ctrl+Alt+Del, Görev Yöneticisi, Alt+Tab, oturum kapatma, birlikte donma kurtarması | **NOT RUN** — gerçek cihaz kurulumu ayrı kullanıcı onayı ister; bu aşamada istenmedi ve yapılmadı |
 
 İkinci kabul gerçekleşmeden **E.6B.1 nihai PASS sayılmaz** ve E.6B.2'ye geçilmez.
+
+## 24. P1.E.6B.2 — Monitör başına pencere, DPI ve ekran düzeni değişiklikleri (2026-12-23)
+
+Kullanıcı talimatı (2026-12-23): E.6B.2 kodu **izole olarak** (`wp-e6b2` dalı, DEV/CI bayrağı) geliştirilir; **§23.7'deki nihai E.6B.1 kabul şartı değişmez**. Bu bölüm o şartı gevşetmez: `main` birleştirmesi ve Lenovo kurulumu için koşullar §24.9'dadır. E.6B.3 (`TOPMOST`) başlamadı.
+
+Operatörün bildirdiği Lenovo durumu (bu depodan doğrulanamaz; kanıt operatör kaydıdır): Windows 11 Pro 26H2; ana ekran 2560×1600 @%125 (çalışma alanı 2560×1540), ikinci ekran 1920×1080 @%100 (çalışma alanı 1920×1032); E.6B.1 ikilileriyle L1 (normal pencere) ve L2 (tam boyut) temel testleri ile fiziksel Alt+Tab, Ctrl+Shift+Esc, Ctrl+Alt+Del, X ile kapatma ve serbest bırakma başarılı. **Birlikte donma, gerçek oturum kapatma ve diğer bazı kurtarma senaryoları NOT RUN.** Bu sonuçlar E.6B.1 ikilileriyle (DPI farkında olmayan süreç) alınmıştır; E.6B.2 ikilileri Lenovo'da **çalıştırılmadı**.
+
+### 24.1 Tasarım kararı: monitör başına ayrı pencere, tek süreç, tek "ekran"
+
+| Seçenek | Değerlendirme |
+|---|---|
+| Sanal masaüstünün tamamını kaplayan tek pencere | Reddedildi: görev çubuklarını örter, monitörler arası boşlukları ve farklı ölçekleri doğru çizemez, tek DPI'da kalır |
+| Monitör başına ayrı **süreç** | Reddedildi: gözetmen protokolü, Job Object ve kalp atışı çoğalır; "biri öldü, diğerleri ne olacak" belirsizliği doğar |
+| **Monitör başına ayrı pencere, tek ekran sürecinde, tek UI iş parçacığında** | **Seçildi:** süreç ayrımı (agent / `activity` gözetmeni / `surface`), denetim kanalı ve bütün eşikler aynı kalır |
+
+- Pencere kümesi **tek birimdir** ("ekran"): `Controller` durumu, `windows_created` / `windows_closed` sayaçları, sürecin çıkış kuralı ve kalp atışındaki `visible` alanı küme içindir. Kalp atışı protokolü ve gözetmen (`supervisor.rs`) **değişmedi**.
+- `visible` = kümeden **herhangi bir** pencere görünür. Süreç içi watchdog aynı tanımı kullanır ve kapatma iletisini her pencereye gönderir; süreci sonlandırmak bütün pencereleri kaldırır.
+- Kullanıcı pencerelerden birini kapatırsa (`WM_CLOSE`) **hepsi** kapanır ve aynı kısıtlama için yeniden açılmaz (E.6A'daki kural, kümeye uygulanmış). Böylece "biri kapalı, diğerleri açık" gibi gözetimi belirsiz bir ara durum yoktur.
+- Kanıt kaybı, süre dolması, DEV `release`, agent / gözetmen kaybı kümenin **tamamını** kaldırır (tek karar, tek döngü).
+
+### 24.2 Kipler ve bayraklar (hepsi yalnız DEV/CI, varsayılan kapalı)
+
+| Bayrak (`activity --dev-restriction-surface` ile) | Görünüm |
+|---|---|
+| (yok) | Normal boyutlu tanılama penceresi (E.6A) — korunur |
+| `--dev-surface-full-size` | **Birincil** monitörün çalışma alanında tek pencere (E.6B.1) — korunur; artık ana monitör / çalışma alanı değişince pencere yeni alana taşınır |
+| `--dev-surface-all-monitors` | Etkin **her** monitörün çalışma alanına bir pencere (yeni) |
+| `--dev-surface-display-file <yol>` | Yalnız test: monitör düzeni Windows yerine dosyadan okunur (§24.6) |
+
+Bayraklar tek başına, `bridge` ile veya elle başlatılan `surface` ile reddedilir (çıkış kodu 2 / `UNSUPERVISED`). Varsayılan kurulumda hiçbiri etkin değildir. Pencere biçemi üç kipte aynıdır (§23.2): başlık çubuğu ve kapatma düğmesi var; `WS_EX_NOACTIVATE`; **`TOPMOST`, kanca, girdi engelleme, oturum kilidi, odak alma yok**.
+
+### 24.3 Monitörlerin tespiti ve yerleşim (`surface/layout.rs`, `surface/win32.rs`)
+
+- Etkin monitörler `EnumDisplayMonitors` + `GetMonitorInfoW` ile okunur: aygıt adı (`\\.\DISPLAYn`), **çalışma alanı** (`rcWork`: görev çubuğu ve yerleşik araç çubukları hariç), birincil işareti; ölçek `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` ile. Birincil monitör varsayımı yoktur; negatif koordinatlar (ana monitörün solunda / üstünde ekran) olduğu gibi kullanılır.
+- Her pencere **tam olarak bir monitörün çalışma alanıdır**: komşu monitöre taşmaz, görev çubuğu her monitörde açıkta kalır. Boş alanlı, adı yinelenen veya bir öncekiyle örtüşen (çoğaltılmış ekran) girdiler atılır. En çok 8 pencere açılır.
+- Monitör okunamazsa tam boyutlu pencere **açılmaz**; normal boyutlu pencereye düşülür (ekranı kaplamayan yön).
+- Yerleşim kuralı saf bir işlevdir (`layout::plan`): var olan pencereler ve hedefler karşılaştırılır; çıktı **önce oluştur, sonra taşı, en son yok et** sırasındadır. Hedef boş değilken küme hiçbir an boş kalmaz → düzen değişikliği "ekran kapandı" sayılmaz, **süreç yeniden başlamaz**.
+- Pencere anahtarı monitörün aygıt adıdır: çözünürlük, ölçek, konum veya ana monitör değişince **aynı pencere taşınır**; monitörü kalmayan pencere **yok edilir** (gizlenmez; erişilemeyen pencere bırakılmaz).
+- Taşıma `SetWindowPos(SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)` iledir: sıra (Z) ve odak değişmez; pencere öne getirilmez. İş akışı her `SetWindowPos` çağrısında bu bayrakları ve odak alan çağrıların yokluğunu denetler.
+
+### 24.4 Ekran değişikliklerinin algılanması
+
+| Kaynak | Ne zaman | Davranış |
+|---|---|---|
+| `WM_DISPLAYCHANGE` | çözünürlük, monitör ekleme/çıkarma, ana monitör, yön | işaret konur; sonraki UI adımında (≤ 200 ms) düzen yeniden okunur, yönetilen pencereler **yeniden yerleştirilir** |
+| `WM_SETTINGCHANGE` | çalışma alanı (görev çubuğu konumu / boyutu / otomatik gizleme), diğer sistem ayarları | aynı |
+| `WM_DPICHANGED` | pencerenin monitöründe ölçek değişti / pencere başka ölçekli monitöre geçti | tam boyutlu pencerede aynı; normal pencere Windows'un önerdiği dikdörtgene alınır |
+| 2 sn'lik yoklama | ileti kaçarsa | yalnız **fark** uygulanır |
+
+- Pencere yordamı yalnız bir atomik işaret koyar; sayım ve taşıma UI adımında yapılır. UI iş parçacığı bu iş için dosya sistemine dokunmaz ve kayıt yazmaz (yeniden yerleşim kaydı `surface_layout`, sorgu iş parçacığında yazılır) — §22'deki kurallar korunur.
+- Bildirimle gelen yerleşimde pencerenin **gerçek** konumu hedefle karşılaştırılır (Windows pencereyi başka monitöre taşımış olabilir). Yoklamada yalnız hedef farkı uygulanır: kullanıcının başlık çubuğundan taşıdığı pencereyle "kavga" edilmez (bu aşama kullanım kısıtlaması değildir).
+
+### 24.5 DPI
+
+- Ekran süreci **Per-Monitor v2** DPI farkındadır (`SetProcessDpiAwarenessContext`; `win32::start` içinde, pencere oluşturulmadan önce). Koordinatlar gerçek pikseldir; başlık çubuğu ve kapatma düğmesi her monitörün ölçeğinde Windows tarafından çizilir. `activity`, `bridge` ve tek seferlik komutlar pencere oluşturmaz; farkındalıkları değişmedi.
+- Tam boyutlu görünümde yazı yüksekliği pencere yüksekliğiyle orantılıdır; **alt sınırlar monitörün DPI'ıyla ölçeklenir** (`layout::full_font_px`): küçük ama yüksek ölçekli ekranda metin, geri sayım ve yardım satırı okunabilir kalır.
+- Normal pencere açıldığı monitörün ölçeğine getirilir (520×300 × ölçek) ve aynı sistem yazı tipi ölçekli çizilir; %100'de görünüm E.6A ile aynıdır.
+- **E.6B.1'e göre fark:** önceki ikililerde süreç DPI farkında değildi; %125 ekranda Windows koordinatları sanallaştırıyor ve çizimi büyütüyordu. Lenovo L1/L2 sonuçları o davranışla alındı; E.6B.2 ikilileriyle yeniden ölçülmelidir.
+
+### 24.6 Monitör benzetimi (yalnız DEV/CI)
+
+CI runner'ında tek sanal ekran vardır. `--dev-surface-display-file` verilirse monitör listesi bir metin dosyasından okunur (`ad sol üst genişlik yükseklik dpi [primary]`; `none` = monitör yok). Dosyayı yalnız `surface-dev-flags` iş parçacığı okur (UI iş parçacığı okumaz). Dosya yoksa veya bozuksa **gerçek** monitörler kullanılır. Benzetim yalnız **monitör listesinin kaynağını** değiştirir; pencereler, Win32 çağrıları, süreçler, watchdog'lar ve süreler gerçektir. Benzetimle kanıtlanan: yerleşim kuralları ve yaşam döngüsü. Benzetimle **kanıtlanmayan**: Windows'un gerçek ikinci monitörde gönderdiği iletilerin sırası, gerçek ölçekte çizim, tak-çıkar sırasında Windows'un pencereleri kendiliğinden taşıması.
+
+### 24.7 Fail-open ve yaşam döngüsü (değişmeyenler)
+
+- Eşikler **değişmedi**: UI takılması 3 sn, kalp atışı 3 sn, kanıt kaybı 5 sn, gözetmen sessizliği 5 sn; süreç içi watchdog 5,5 / 7 sn; görünmezlik hedefi 10 sn.
+- Agent / `activity` gözetmeni / `surface` süreç ayrımı, Job Object, sunucu kimliği doğrulaması (§20), DEV dosyası ve tekrar oynatma koruması değişmedi. IPC'de yeni komut yok.
+- Kullanım süresi ölçümü `activity` sürecindedir; ekran süreci ve yerleşim onu etkilemez.
+- **Birlikte donma (§21, §23.1):** karar ve sınırlar aynıdır; yeni garanti **yoktur**. Gözetmen ve ekran süreci birlikte donarsa pencereler kalır — artık **her monitörde bir tane**. Kurtarma yolları aynıdır (pencereler en üstte değildir; süreçlerden birini sonlandırmak hepsini kaldırır); birden çok pencereyle bu senaryo **ölçülmedi**.
+
+### 24.8 Ölçümler (Windows CI, [51427058350](https://github.com/mehmetakarim/Kindora/actions/runs/51427058350); tek çalıştırma, dağılım değildir)
+
+Runner: tek sanal ekran, 1024×768, çalışma alanı 1024×728, %100. İki pencereli satırlar **benzetilmiş** iki monitörle (614×728 @120 + 410×728 @96), "gerçek" yazan satırlar Windows'un kendi bildirimiyle ölçüldü. E.6B.1 sütunu §23.5'teki tek pencereli değerlerdir.
+
+| Durum | E.6B.2 (iki pencere) | E.6B.1 (tek pencere) |
+|---|---|---|
+| Açılma (agent uyguladıktan sonra) | 893 ms, iki pencere birlikte | 283–1 314 ms (dayanıklılık) |
+| Monitör çıkarıldı → penceresi kalktı / eklendi → pencere açıldı | 234 ms / 204 ms; aynı süreç | — |
+| Ana monitör değişti → pencereler monitörlerini izledi | 172 ms | — |
+| Çözünürlük + ölçek + çalışma alanı (benzetim) | 188 ms | — |
+| **Gerçek** çalışma alanı değişikliği (`WM_SETTINGCHANGE`) | 161 ms | — |
+| **Gerçek** çözünürlük değişikliği 1024×768 → 800×600 (`WM_DISPLAYCHANGE`) | 343 ms | — |
+| Kullanıcı pencerelerden **birini** kapattı → hepsi kalktı | 7 ms; 8 sn yeniden açılmadı | 6 ms |
+| Süre doldu (agent `FREE`) | son tarihten 1 506 ms sonra | 1 771 ms |
+| DEV `release` | 1 064 ms (agent yoklamasına denk geldi; üst sınır ≈ 5 sn + 1 sn) | 5 142 ms |
+| Agent durdu | `AGENT_STOP`'tan 1 097 ms sonra; yeniden başlayınca 8 sn açılmadı | 951 ms |
+| UI gerçekten takıldı (4 sn; iki pencere de yanıtsız) | 3 294 ms (dış watchdog, eşik 3 000 ms); 1 505 ms sonra iki monitörde yeniden | 3 316 ms |
+| Ekran sürecinin bütün iş parçacıkları dondu | 2 833 ms (gözetmen) | 2 789 ms |
+| Ekran süreci çöktü | < 20 ms; 2 337 ms sonra iki monitörde yeniden | 4 ms |
+| Gözetmen dondu | 5 086 ms (ekran süreci kendisi çıktı) | 5 052 ms |
+| Gözetmen sonlandı | 39 ms (Job Object) | 31 ms |
+| Güvenilmeyen durumlar, üç pencere (betikli kaynak; `surface_window.rs`) | 808–1 028 ms | 994–1 015 ms |
+| Tek süreçte 22 düzen değişikliği | 0 çıkış, 0 öldürme, 0 watchdog eylemi; en uzun UI adım aralığı 275 ms | — |
+| İkisi birlikte dondu (birden çok pencere) | **ölçülmedi** | kalkmaz (§23.1) |
+
+Dayanıklılık: üç bağımsız 60 dakikalık çalıştırma (iki benzetilmiş monitör, her döngüde bir monitör çıkarılıp eklendi; toplam 72 düzen değişikliği) — enjekte edilmemiş watchdog sonlandırması 0, 500 ms'yi aşan UI adım aralığı 0, en uzun aralık 450 ms; E.6B.1 ile aynı düzeyde. Tablo: [docs/tasks.md](../tasks.md) E.6B.2 bloğu.
+
+Pencere sayısı fail-open sürelerini değiştirmedi: karar tek, süreler aynı mekanizmalara (agent yoklaması, kalp atışı, eşikler) bağlı.
+
+### 24.9 Açık riskler, sağlanmayan garantiler ve geçiş koşulları
+
+- **Gerçek çoklu monitör sınanmadı.** CI'da ikinci monitör benzetimdir. Windows'un gerçek tak-çıkar sırasında pencereleri kendiliğinden taşıması, ileti sırası, monitörler arası geçişte `WM_DPICHANGED`, dikey / üst-alt düzen, ikiden çok monitör: NOT RUN.
+- **Gerçek %125 / %150 ölçek sınanmadı.** DPI değerleri benzetildi; Per-Monitor v2 farkındalığı CI'da yalnız "ayarlandı" olarak doğrulandı (çizim %100'de). Metnin gerçek ölçekte okunabilirliği, başlık çubuğu ve kapatma düğmesinin boyutu: NOT RUN.
+- Per-Monitor v2 farkındalığı E.6B.1 kiplerini de etkiler (koordinatlar artık gerçek piksel). CI'da tek monitör regresyonu geçti; Lenovo'da %125 ekranda yeniden ölçülmelidir.
+- **Birlikte donma:** garanti yok (§24.7); pencere sayısı kadar ekran kaplanır. Çok pencereli ölçüm yok.
+- Otomatik gizlenen görev çubuğu (çalışma alanı tüm ekrandır; pencere görev çubuğunun açılacağı kenarı da kaplar, pencere en üstte olmadığı için görev çubuğu üste gelir — **sınanmadı**), tam ekran oyun / video, uzak masaüstü, ekranın kapanıp açılması (uyku, kapak): NOT RUN.
+- Sekizden çok monitörde fazlası pencere almaz (kayda geçer).
+- Yoklama kullanıcının taşıdığı pencereyi geri almaz; bu bilinçli bir seçimdir ve `TOPMOST` / kısıtlama aşamasında (E.6B.3+) yeniden ele alınmalıdır.
+- OBS-016'nın tarihsel kök nedeni kanıtlanmamıştır (§22.5); bu aşama onu değiştirmez.
+
+**Geçiş koşulları (hiçbiri bu aşamada yerine getirilmedi sayılmaz):**
+
+| Adım | Koşul |
+|---|---|
+| `main` birleştirmesi | Kullanıcının açık onayı. Teknik ön koşul karşılandı (dalda CI PASS). §23.7 uyarınca E.6B.1'in gerçek konsol kabulü tamamlanmadan E.6B.2 "kabul edildi" **sayılmaz**; birleştirme yalnız kodu taşır (bayraklar varsayılan kapalı) |
+| Lenovo'da E.6B.2 denemesi | Ayrı açık onay; kurulumdan hemen önce onay; yedek ve geri alma yolu hazır ([plan](../plans/p1e6b1-lenovo-kabul.md), `wp-lenovo-l0`); E.6B.1'in açık kalan senaryoları (birlikte donma, gerçek oturum kapatma, diğer kurtarma senaryoları) ya tamamlanmış ya da NOT RUN olarak açıkça kabul edilmiş olmalı |
+| E.6B.2 nihai kabulü | Gerçek iki monitörde (2560×1600 @%125 + 1920×1080 @%100): monitör başına pencere, görev çubukları açık, taşma yok; ikinci monitörü çıkar/tak; ana monitörü değiştir; ölçek ve çözünürlük değiştir; her monitörde Alt+Tab / Görev Yöneticisi / Ctrl+Alt+Del / X; serbest bırakma ve süre dolması bütün ekranlarda |
+| E.6B.3 (`TOPMOST`) | Başlamadı; §21.4'teki üçüncü gözetim kararı ve ayrı onay |

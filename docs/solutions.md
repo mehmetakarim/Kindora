@@ -452,3 +452,20 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Çalışan yollar (CI'da ölçüldü):** başka pencere üste gelir; Görev Yöneticisi başlar; donmuş ekran sürecini **veya** donmuş helper'ı sonlandırmak pencereyi < 100 ms'de kaldırır; sistemin `EndTask` çağrısı da kaldırır.
 - **Bilinmeyen:** süreç askıda değil de UI iş parçacığı bir çağrıda takılıyken (iş parçacığı çalışıyor) hayalet pencerenin oluşup oluşmadığı; pencerenin `WS_EX_NOACTIVATE` olmasının etkisi; gerçek konsolda bir kişinin deneyimi. Hepsi NOT RUN.
 - **İlgili:** TASK-010 (P1.E.6B.1); ADR-0016 §23.1.
+
+### NOTE-015 — Ekran süreci E.6B.1'e kadar DPI farkında değildi; ölçekli ekranda koordinatlar sanallaştırılıyordu (P1.E.6B.2, 2026-12-23)
+
+- **Gözlem (kod incelemesi):** `kindora-helper.exe` bildirim (manifest) taşımaz ve E.6B.1'e kadar DPI farkındalığı ayarlamıyordu. Böyle bir süreçte Windows, %100 dışındaki ölçekte koordinatları sanallaştırır ve çizimi büyütür: %125 ekranda `SPI_GETWORKAREA` 2560×1540 yerine 2048×1232 bildirir; pencere yine çalışma alanını kaplar ama metin bulanık çizilir. Farklı ölçekli iki monitörde koordinatlar birincil monitörün ölçeğine göre sanallaştırılır.
+- **Düzeltme (E.6B.2):** ekran süreci, pencere oluşturmadan önce Per-Monitor v2 farkındalığını ayarlar (`surface/win32.rs::ensure_dpi_awareness`). Koordinatlar gerçek pikseldir; monitör DPI'ı `GetDpiForMonitor` ile okunur; `WM_DPICHANGED` işlenir.
+- **Sonuç:** operatörün bildirdiği Lenovo L1 / L2 sonuçları (2560×1600 @%125) **eski, DPI farkında olmayan** davranışla alındı. E.6B.2 ikilileriyle tek monitör kipleri de yeniden ölçülmelidir.
+- **Kanıt sınırı:** CI runner'ı %100 ölçektedir; farkındalığın ayarlandığı kayıttan doğrulandı (`dpi_awareness=per_monitor_v2`), gerçek ölçekte çizim **NOT RUN**.
+- **İlgili:** TASK-010 (P1.E.6B.2); ADR-0016 §24.5.
+
+### NOTE-016 — Monitör düzeni CI'da benzetilir; benzetimin kanıtladığı ve kanıtlamadığı (P1.E.6B.2, 2026-12-23)
+
+- **Durum:** GitHub `windows-2022` runner'ında tek sanal ekran vardır (1024×768). Sanal ekran sürücüsü kurmak dışarıdan ikili indirip çalıştırmayı gerektirir; yapılmadı.
+- **Yöntem:** `--dev-surface-display-file` (yalnız DEV/CI) monitör listesini dosyadan verir; "monitörler" gerçek çalışma alanının parçalarıdır. Yalnız listenin **kaynağı** değişir; pencereler, Win32 çağrıları ve süreçler gerçektir.
+- **Gerçek olarak ölçülebilenler:** çalışma alanı değişikliği (`SPI_SETWORKAREA` + `SPIF_SENDCHANGE` → `WM_SETTINGCHANGE`, 161 ms) ve çözünürlük değişikliği (`ChangeDisplaySettingsEx`, kaydetmeden; runner 1024×768 → 800×600'ü kabul etti → `WM_DISPLAYCHANGE`, 343 ms).
+- **Kanıtlanmayan:** gerçek ikinci monitörde ileti sırası, tak-çıkar sırasında Windows'un pencereleri kendiliğinden taşıması, gerçek ölçekte çizim. Bunlar yalnız gerçek donanımda kabul edilebilir.
+- **Test notu:** yerleşim sayaçları pencereler taşındıktan hemen **sonra** artar; pencerelerin konumunu bekleyip sayacı beklemeden okuyan test ara sıra bir eksik görür ([51425404059](https://github.com/mehmetakarim/Kindora/actions/runs/51425404059) FAIL; test düzeltildi, ürün kodu değişmedi).
+- **İlgili:** TASK-010 (P1.E.6B.2); ADR-0016 §24.6.

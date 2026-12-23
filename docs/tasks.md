@@ -72,6 +72,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - **E.6B.0 ayrı ekran süreci ve dış gözetmen kodlandı ve test edildi** (2026-12-08): `activity` pencere oluşturmaz; `kindora-helper surface` sürecini başlatır, izler ve gerektiğinde sonlandırır. Pencere hâlâ normal boyutlu tanılama penceresidir. **Tam ekran, `TOPMOST` ve kullanımı engelleyen davranış yok;** E.6B.1+ başlamadı ve ayrı onay gerektirir.
   - **E.6B.0A sağlamlaştırma kodlandı ve test edildi** (2026-12-09): helper'ın ekran rolleri agent sunucusunun kimliğini doğrular (sahte agent ekran açamaz); `windows-p1e5a` hatasının kök nedeni kanıtlandı (test kusuru, BUG-014); birlikte donma için karar belgesi; 60 dakikalık dayanıklılık çalıştırması. Sonuçlar aşağıda **E.6B.0'dan ayrı** tutulur. **Açık gözlem:** ilk 60 dakikalık çalıştırma FAIL — dış watchdog bir ekran sürecini nedeni bilinmeden sonlandırdı ([OBS-016](solutions.md)); ikinci çalıştırma PASS. **Tam boyutlu pencere, `TOPMOST` yok; E.6B.1 başlamadı (öneri: NO-GO).**
   - **E.6B.1 tek monitörde tam boyutlu pencere kodlandı ve Windows CI'da test edildi** (2026-12-23): yalnız `--dev-surface-full-size` DEV/CI bayrağıyla; birincil monitörün çalışma alanı; `TOPMOST` değil, odak almaz, kapatılabilir; kanca / girdi engelleme / oturum kilidi yok. Güvenlik ön kapısı (birlikte donma) önce normal pencereyle, sonra tam boyutla ölçüldü. **İki ayrı kabul:** teknik CI kabulü aşağıdaki blokta; **gerçek konsol kurtarma kabulü NOT RUN** — bu olmadan E.6B.1 nihai PASS değildir. E.6B.2 / E.6B.3 başlamadı; `TOPMOST` yok; Lenovo kurulumu yok.
+  - **E.6B.2 monitör başına pencere, DPI ve ekran düzeni değişiklikleri kodlandı ve Windows CI'da test edildi** (2026-12-23, dal `wp-e6b2`; `main`'de **yok**): yalnız `--dev-surface-all-monitors` DEV/CI bayrağıyla etkin her monitörün çalışma alanına ayrı pencere; düzen değişince süreç yeniden başlamadan yeniden yerleşim; süreç Per-Monitor v2 DPI farkında. `TOPMOST`, kanca, girdi engelleme, oturum kilidi, odak alma yok; eşikler değişmedi. CI'da ikinci monitör ve DPI **benzetimdir**; gerçek çoklu monitör kabulü **NOT RUN**. E.6B.1'in nihai kabul şartı değişmedi. E.6B.3 başlamadı.
   - **E.6B.0B watchdog güvenilirliği sağlamlaştırması kodlandı ve test edildi** (2026-12-09, OBS-016): UI iş parçacığından dosya sistemi çağrısı ve kilit altında kayıt yazımı çıkarıldı; UI yaşı ileti döngüsünün canlılığını ölçer; gerçek takılma ile yanlış pozitif ayrı testlerle doğrulandı; üç bağımsız 60 dakikalık çalıştırma. 3 sn'lik eşik değişmedi. **OBS-016'nın tarihsel kök nedeni kanıtlanmadı.** Sonuçlar aşağıda ayrı blokta. **E.6B.1 başlamadı.**
   - **OBS-014 kök nedeni kanıtlandı ve düzeltildi** (2026-12-08): Windows boru taşıması, okuma zaman aşımı anında gelen baytları atıyordu; düzeltme kullanıcı onayıyla ayrı commit olarak uygulandı. Ayrıntı: [docs/solutions.md](solutions.md).
   - Özellik **varsayılan kapalıdır** (yalnız `--dev-restriction` DEV/CI bayrağıyla). Açıkken bile `Restricted` yalnız agent'ın **iç durumudur**: ekran, kilit, engelleme yok; IPC'de yalnız **okuma** komutu var (uygulama/kaldırma komutu yok). Gerçek cihazda etkin değil; hiçbir gerçek veritabanı v2'ye yükseltilmedi. E.6+ ayrı onay bekliyor.
@@ -143,7 +144,8 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Birlikte donma: yalnız karar belgesi (§21); yeni süreç, servis veya görev eklenmedi.
     - Dayanıklılık: `windows-p1e6b0a-soak` (yalnız elle tetiklenir, varsayılan 60 dk).
   - [ ] **E.6B.1 Tek monitörde, en üstte olmayan tam boyutlu pencere + kurtarma yolları** — **başlamadı; ayrı onay.** Kabul kriterleri: ADR-0016 §19.11.
-  - [ ] **E.6B.2 Çoklu monitör ve ölçek**, **E.6B.3 `TOPMOST` ve odak** — **başlamadı; her biri ayrı onay.** Taslak testler: ADR-0016 §18.9.
+  - [ ] **E.6B.2 Çoklu monitör ve ölçek** — kod ve teknik CI testleri dal `wp-e6b2`'de tamam (benzetimle); **gerçek çoklu monitör kabulü ve `main` birleştirmesi bekliyor**. Tasarım: [ADR-0016 §24](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+  - [ ] **E.6B.3 `TOPMOST` ve odak** — **başlamadı; ayrı onay.** Taslak testler: ADR-0016 §18.9.
   - [ ] E.7…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
 - **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `ci/p1e5a-agent-restriction.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `.github/workflows/windows-p1e5a.yml`, `crates/windows-agent/src/restriction.rs`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
@@ -303,6 +305,66 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
     - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.6B.2, 2026-12-23)** — dal `wp-e6b2` (`main` `e4e15ed` üzerinden); önceki aşamaların sonuçlarından ayrıdır. **`main`'e birleştirilmedi; Lenovo'da çalıştırılmadı.**
+  - **Başlangıç:** `main` `e4e15ed` 15 / 15 PASS. Kullanıcı talimatı: E.6B.2 kodu izole geliştirilir; E.6B.1'in nihai kabul şartı (ADR-0016 §23.7) değişmez.
+  - **Operatör bildirimi (Lenovo, E.6B.1 ikilileri; bu depodan doğrulanamaz):** Windows 11 Pro 26H2; 2560×1600 @%125 (çalışma alanı 2560×1540) + 1920×1080 @%100 (1920×1032); SQLite v2 geçişi, LocalService agent, DEV uygula/kaldır, L1 ve L2 temel testleri, fiziksel Alt+Tab, Ctrl+Shift+Esc, Ctrl+Alt+Del, X ve serbest bırakma başarılı. **Birlikte donma, gerçek oturum kapatma ve diğer bazı kurtarma senaryoları NOT RUN** → E.6B.1 nihai PASS **değildir**.
+  - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS (yerleşim kuralları: `surface/layout.rs`, 17 birim testi). Gerçek pencere testleri macOS'ta çalışmaz.
+  - **`windows-p1e6b2`: [51427058350](https://github.com/mehmetakarim/Kindora/actions/runs/51427058350) PASS** (`3a75369`). İlk deneme [51425404059](https://github.com/mehmetakarim/Kindora/actions/runs/51425404059) **FAIL** (`5549ce0`) — test kusuru: sayaç, pencereler yerleştikten hemen sonra artıyor, test beklemeden okuyordu (17 testten 1'i; ürün kodu değişmedi). İlk FAIL silinmiş sayılmaz.
+    - Kaynak denetimi: kanca, girdi engelleme, `TOPMOST`, oturum kilidi, odak alma (`SetForegroundWindow` vb.) çağrısı yok; her `SetWindowPos` sıra ve odağı korur.
+    - Biçim, Windows Clippy ve çalışma alanının bütün Rust testleri PASS. Gerçek pencere testleri (`surface_window.rs`, 17 test; 8'i yeni).
+    - **Gerçek olan / benzetilen:** runner'da tek sanal ekran var (1024×768, çalışma alanı 1024×728, %100). İkinci ve üçüncü monitör ile DPI değerleri DEV/CI benzetim dosyasıyla verildi (monitörler gerçek çalışma alanının parçaları). Pencereler, süreçler, agent, watchdog'lar, süreler ve **çalışma alanı ile çözünürlük değişikliği gerçektir.**
+
+    | # | Test (görev listesi) | Sonuç |
+    |---|---|---|
+    | 1 | Tek monitör regresyonu | PASS — `windows-p1e6b1` dalda yeniden PASS (20 senaryo + ön kapı); `--dev-surface-full-size` iki (benzetilmiş) monitörde **tek** pencere açtı, ana monitör değişince onu izledi; normal pencere 520×300 |
+    | 2 | İki monitör | PASS (benzetim) — monitör başına bir pencere: 0,0 614×728 ve 614,0 410×728; taşma yok; `TOPMOST` değil, odak almadı, başlık çubuğu + X; ileti döngüleri yanıt verdi. Üç monitör: `surface_window.rs` |
+    | 3 | Farklı DPI ölçekleri | PASS (benzetim: 96 / 120 / 144) — her pencere monitörünün DPI'ını taşıdı; süreç `per_monitor_v2`; yazı alt sınırları birim testiyle. **Gerçek ölçekte çizim NOT RUN** |
+    | 4 | Monitör ekleme / çıkarma | PASS (benzetim) — çıkarılan monitörün penceresi 234 ms'de kalktı, eklenen 204 ms'de açıldı; aynı süreç, kalan pencere aynı tanıtıcı. Gerçek tak-çıkar **NOT RUN** |
+    | 5 | Ana monitör değişimi | PASS (benzetim) — 172 ms; pencereler monitörlerini izledi. Gerçek ayar değişikliği **NOT RUN** |
+    | 6 | Çözünürlük değişimi | PASS — **gerçek** 1024×768 → 800×600: pencere 343 ms'de yeni çalışma alanını (800×560) kapladı, `reason=display_change`; geri alındı. Benzetimde ölçekle birlikte 188 ms |
+    | 7 | Pencerelerin yeniden konumlanması | PASS — **gerçek** çalışma alanı değişikliği (`SPI_SETWORKAREA`): 161 ms, `reason=setting_change`. Gerçek görev çubuğunu taşıma / otomatik gizleme **NOT RUN** |
+    | 8 | Tüm pencerelerin serbest bırakılması | PASS — DEV `release` 1 064 ms; süre doldu: son tarihten 1 506 ms; biri kapatılınca hepsi 7 ms'de kalktı ve 8 sn yeniden açılmadı (çıkış 20) |
+    | 9 | Ekran süreci çökmesi | PASS — iki pencere < 20 ms'de kalktı; 2 337 ms sonra iki monitörde yeniden |
+    | 10 | Agent ve helper bağlantı kaybı | PASS — agent durdu: 1 097 ms; yeniden başlayınca 8 sn pencere yok. Helper dondu: 5 086 ms (çıkış 22). Helper sonlandı: 39 ms (Job Object) |
+    | 11 | Yanlış watchdog sonlandırması yok | PASS — tek süreçte 22 düzen değişikliği: 0 çıkış, 0 öldürme, 0 watchdog eylemi; en uzun UI adım aralığı 275 ms. Gerçek takılma ayrı: UI 4 sn takıldı → 3 294 ms'de `ui_stalled` (eşik değişmedi); süreç dondu → 2 833 ms `heartbeat_lost` |
+    | 12 | Kullanım süresi kesintisiz | PASS — düzen değişiklikleri boyunca +20 sn / 19 sn; çökme +12 / 12; UI takılması +6 / 6; aynı raporlayıcı kirası |
+
+  - **Dayanıklılık (monitör başına pencere, iki benzetilmiş monitör; her döngüde bir monitör çıkarılıp eklendi):** üç bağımsız 60 dakikalık çalıştırma (dal `wp-e6b2`, `3a75369`; her biri 12 uygulama/kaldırma döngüsü, 24 düzen değişikliği; ayrı runner'larda). Karşılaştırma: E.6B.1 tam boyut (yukarıdaki blok).
+
+    | Ölçüm | [51429389980](https://github.com/mehmetakarim/Kindora/actions/runs/51429389980) | [51429403934](https://github.com/mehmetakarim/Kindora/actions/runs/51429403934) | [51429416900](https://github.com/mehmetakarim/Kindora/actions/runs/51429416900) | E.6B.1 (üç çalıştırma) |
+    |---|---|---|---|---|
+    | Sonuç | PASS | PASS | PASS | PASS |
+    | Süre | 3750 sn | 3711 sn | 3737 sn | 3719–3741 sn |
+    | Ekran süreci / kısıtlama; tam boyutla gösterim | 12 / 12; 12 | 12 / 12; 12 | 12 / 12; 12 | 12 / 12; 12 |
+    | Düzen değişikliği (istenen / uygulanan); yanlış yerleşim | 24 / 24; 0 | 24 / 24; 0 | 24 / 24; 0 | — |
+    | Enjekte edilmemiş watchdog sonlandırması (dış / süreç içi) | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+    | Örneklerde beklenmeyen pencere durumu | 0 | 0 | 0 | 0 |
+    | Helper → agent bağlantısı | 2 | 2 | 2 | 2 |
+    | UI adımı; aralık ≤ 250 / ≤ 500 / > 500 ms | 14 535; 14 480 / 43 / 0 | 14 409; 14 373 / 24 / 0 | 14 470; 14 429 / 29 / 0 | 14 358–14 471; > 500 ms: 0 |
+    | En uzun adım aralığı; en uzun tek adım | 450 ms; 235 µs | 362 ms; 292 µs | 366 ms; 90 µs | 302–426 ms; 132–264 µs |
+    | En yüksek UI yaşı (eşik 3000 ms) | 329 ms | 245 ms | 239 ms | 267–287 ms |
+    | Kalp atışı: alınan; en uzun aralık; 1 sn'yi aşan | 5944; 504 ms; 0 | 5891; 501 ms; 0 | 5911; 503 ms; 0 | 5875–5917; ≤ 508 ms; 0 |
+    | Açılma gecikmesi (en az / ortanca / en çok) | 415 / 877 / 1342 ms | 432 / 835 / 1335 ms | 522 / 685 / 846 ms | 283–723 / 799–850 / 1222–1314 ms |
+    | Kullanım süresi (etkin / toplam / duvar saati) | 3744 / 3748 / 3750 sn | 3706 / 3710 / 3711 sn | 3731 / 3735 / 3737 sn | fark ≤ 5 sn |
+    | CPU (agent / helper) | 1,02 / 3,09 sn | 0,64 / 1,18 sn | 0,38 / 0,48 sn | 0,53–0,70 / 1,59–2,06 sn |
+    | Agent özel bellek (temel → son; en yüksek) | 2440 → 2636; 2688 KB | 2392 → 2688; 2736 KB | 2372 → 2376; 2684 KB | en yüksek 2684–2752 KB |
+    | Helper özel bellek (temel → son; en yüksek) | 1552 → 1488; 1552 KB | 1524 → 1496; 1540 KB | 1516 → 1488; 1532 KB | en yüksek 1480–1524 KB |
+    | Tanıtıcı (agent; helper) | 174 → 172; 164 → 159 | 174 → 172; 164 → 159 | 174 → 172; 164 → 159 | 174 → 172; 163 → 158 |
+
+    - Kabul koşulu (enjekte edilmemiş watchdog sonlandırması 0, beklenmeyen pencere durumu 0): **üçünde de karşılandı**; başarısız veya yeniden çalıştırılan dayanıklılık çalıştırması yok. E.6B.1'e göre anlamlı fark yok (helper'da +1 tanıtıcı; ilk çalıştırmada helper CPU'su 3,09 sn = tek çekirdeğin %0,08'i).
+    - Ölçülmeyen: ekran sürecinin kendi CPU / bellek / GDI nesnesi tüketimi (süreç her kısıtlamada yeniden başlar); iki gerçek monitörde dayanıklılık.
+  - **Regresyon (Windows CI), dal `wp-e6b2` `3a75369`: 15 / 15 PASS** — [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/51429283540), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/51429290656), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/51429299878), [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/51429307926), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/51429315443), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/51429322111), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/51429328619), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/51429334487), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/51429340019), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/51429345795), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/51429351749), [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/51429359570), [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/51429365741), [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/51429376142), [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/51429382633).
+  - **Kabul durumu:**
+    - **Teknik CI kabulü (izole, benzetimle): PASS** — 12 testin hepsi yukarıdaki kapsamla; gerçek donanım gerektiren kısımlar NOT RUN.
+    - **Gerçek çoklu monitör kabulü (Lenovo): NOT RUN.** E.6B.2 "test edildi" durumu yalnız Windows CI + benzetim içindir.
+    - **E.6B.1 nihai durumu değişmedi:** tamamlanmadı (ADR-0016 §23.7). Geçiş koşulları: ADR-0016 §24.9.
+  - **NOT RUN (PASS sayılmaz):**
+    - İkinci fiziksel monitör; tak-çıkar / dock; Windows ayarlarından ana ekran değişimi; dikey veya üst-alt düzen; ikiden çok gerçek monitör.
+    - Gerçek %125 / %150 ölçek ve o ölçekte okunabilirlik; ölçeğin oturum açıkken değiştirilmesi.
+    - Gerçek görev çubuğunu taşıma / boyutlandırma, otomatik gizleme, her monitörde görev çubuğu.
+    - Birden çok pencere açıkken birlikte donma; bir kişinin iki monitörde Alt+Tab / Görev Yöneticisi / Ctrl+Alt+Del / X kullanması.
+    - Oturum kapatma, kullanıcı değiştirme, kilit, uyku, uzak masaüstü, tam ekran uygulamalar.
+    - Lenovo (E.6B.2 ikilileri hiç kurulmadı).
 - **Doğrulama sonucu (E.6B.1, 2026-12-23)** — önceki aşamaların sonuçlarından ayrıdır; normal pencere sonuçları tam boyut için kanıt sayılmadı:
   - **Başlangıç:** `main` `75a7ae6` 14 / 14 PASS.
   - **macOS:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, Windows hedefli clippy (`windows-session`, `ipc-protocol`), `cargo test --workspace` PASS. Gerçek pencere ve süreç testleri macOS'ta çalışmaz.
