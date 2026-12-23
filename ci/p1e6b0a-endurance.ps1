@@ -21,12 +21,42 @@ param(
     [Parameter(Mandatory = $true)][string]$Fixture,
     [int]$Minutes = 60,
     # P1E.6B.1: run with the full-size window (--dev-surface-full-size).
-    [switch]$FullSize
+    [switch]$FullSize,
+    # P1E.6B.2: one window per monitor (--dev-surface-all-monitors) on two
+    # SIMULATED monitors (parts of the runner's single display, 125 % + 100 %).
+    # In every cycle one monitor is removed and added again.
+    [switch]$AllMonitors
 )
 $WorkName = 'p1e6b0a-soak'
 . (Join-Path $PSScriptRoot 'p1e6b0a-common.ps1')
 if ($FullSize) { $script:surfaceExtraArgs = @('--dev-surface-full-size') }
-$sizeMode = $(if ($FullSize) { 'full' } else { 'normal' })
+$displays = Join-Path $work 'displays.txt'
+if ($AllMonitors) { $script:surfaceExtraArgs = @('--dev-surface-all-monitors', '--dev-surface-display-file', "`"$displays`"") }
+$sizeMode = $(if ($FullSize -or $AllMonitors) { 'full' } else { 'normal' })
+$script:layoutA = ''
+$script:layoutB = ''
+$script:wantRects = ''
+# Two simulated monitors: 60 % of the work area at 125 %, 40 % at 100 %.
+function Set-Displays([bool]$both) {
+    $p = ([KdSurface]::WorkArea()).Split(' ') | ForEach-Object { [int]$_ }
+    $l = $p[0]; $t = $p[1]; $r = $p[2]; $b = $p[3]
+    $cut = $l + [int][Math]::Floor(($r - $l) * 60 / 100)
+    if ($both) {
+        $text = "SIM1 $l $t $($cut - $l) $($b - $t) 120 primary`nSIM2 $cut $t $($r - $cut) $($b - $t) 96`n"
+        $script:wantRects = "$l $t $cut $b;$cut $t $r $b"
+    }
+    else {
+        $text = "SIM1 $l $t $($r - $l) $($b - $t) 120 primary`n"
+        $script:wantRects = "$l $t $r $b"
+    }
+    $tmp = "$displays.tmp"
+    [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.ASCIIEncoding))
+    for ($i = 0; $i -lt 50; $i++) {
+        try { Move-Item -Path $tmp -Destination $displays -Force -ErrorAction Stop; return }
+        catch { Start-Sleep -Milliseconds 20 }
+    }
+    throw 'could not write the display file'
+}
 
 # Cycle: restricted, then free. Short runs (script check) use short cycles.
 if ($Minutes -ge 10) { $restrictedSecs = 240; $freeSecs = 60 } else { $restrictedSecs = 45; $freeSecs = 15 }
@@ -41,6 +71,7 @@ $script:prevAt = [int64]0
 $script:gaps = 0
 $script:wrongWindow = 0
 $script:wrongSize = 0
+$script:layoutChanges = 0
 
 function Proc-Stats([uint32]$id) {
     $p = Get-Process -Id $id
@@ -111,6 +142,7 @@ try {
     Start-SafetyNet ($Minutes + 20)
     Write-Host "== Install (window size: $sizeMode; planned: $Minutes min = $cycles cycles of $restrictedSecs s restricted + $freeSecs s free) =="
     Install-Kindora
+    if ($AllMonitors) { Set-Displays $true }
     $agentPid = Get-AgentPid
     Start-SurfaceHelper 'soak'
     $null = Wait-Until { @(Get-Sup 'agent_server_verified' "server_pid=$agentPid( |$)").Count -ge 1 } 20000 "supervisor verified the agent service (pid $agentPid)"
@@ -128,9 +160,21 @@ try {
     for ($c = 1; $c -le $cycles; $c++) {
         Write-Host "== cycle $c of $cycles =="
         $openDelays.Add([int](Open-Surface $id 600)); $id++
+        if ($AllMonitors) {
+            # One monitor removed, then added again, in the same surface process.
+            $null = Wait-Until { [KdSurface]::AllRects($windowClass) -eq $script:wantRects } 8000 "cycle ${c}: one window per monitor" 50
+            $shownPid = Get-SurfacePid
+            Set-Displays $false
+            $null = Wait-Until { [KdSurface]::AllRects($windowClass) -eq $script:wantRects } 8000 "cycle ${c}: monitor removed -> one window" 50
+            Set-Displays $true
+            $null = Wait-Until { [KdSurface]::AllRects($windowClass) -eq $script:wantRects } 8000 "cycle ${c}: monitor added -> two windows" 50
+            Assert-True ((Get-SurfacePid) -eq $shownPid) "cycle ${c}: the layout changed without a new surface process"
+            $script:layoutChanges += 2
+        }
         Hold "restricted" $true $restrictedSecs
         Assert-True (Test-Window) "cycle ${c}: the window is still shown at the end of the restricted phase"
         if ($FullSize -and [KdSurface]::Rect($windowClass) -ne [KdSurface]::WorkArea()) { $script:wrongSize++; Write-Host "  UNEXPECTED: window rect $([KdSurface]::Rect($windowClass)) is not the work area $([KdSurface]::WorkArea())" }
+        if ($AllMonitors -and [KdSurface]::AllRects($windowClass) -ne $script:wantRects) { $script:wrongSize++; Write-Host "  UNEXPECTED: windows $([KdSurface]::AllRects($windowClass)) are not the monitors $($script:wantRects)" }
         Write-Control (Release-Json $id); $id++
         $null = Wait-Window $false 20000 "cycle ${c}: window closes on release"
         $null = Wait-Until { @(Get-SurfaceProcs).Count -eq 0 } 8000 "cycle ${c}: surface process gone"
@@ -181,6 +225,11 @@ try {
     Check ($script:wrongWindow -eq 0) 'the window state was as expected at every sample'
     $sizeShown = @(Get-Surface 'surface_shown' " size=$sizeMode( |`$)").Count
     Measure-Note "window size: $sizeMode; shown with that size $sizeShown times; work area $([KdSurface]::WorkArea()); wrong size at the end of a restricted phase: $($script:wrongSize)"
+    if ($AllMonitors) {
+        $logged = @(Get-Surface 'surface_layout').Count
+        Measure-Note "all-monitors mode on two SIMULATED monitors ($($script:wantRects)): $($script:layoutChanges) layout changes requested, $logged logged by the surface processes"
+        Check ($logged -eq $script:layoutChanges) "every layout change was applied exactly once ($logged of $($script:layoutChanges))"
+    }
     Check ($sizeShown -eq $shown -and $script:wrongSize -eq 0) "every window had the $sizeMode size"
     $sorted = @($openDelays | Sort-Object)
     Measure-Note "open delay over $($sorted.Count) restrictions: min $($sorted[0]) ms, median $($sorted[[int]($sorted.Count / 2)]) ms, max $($sorted[-1]) ms"

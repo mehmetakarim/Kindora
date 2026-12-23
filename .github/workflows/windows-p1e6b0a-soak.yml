@@ -19,6 +19,10 @@ on:
         description: "Tam boyutlu pencere (P1.E.6B.1, --dev-surface-full-size)"
         required: false
         default: "false"
+      all_monitors:
+        description: "Monitör başına pencere, iki benzetilmiş monitör (P1.E.6B.2, --dev-surface-all-monitors)"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
@@ -33,6 +37,7 @@ env:
   RUST_TOOLCHAIN: "1.94.0"
   SOAK_MINUTES: ${{ inputs.minutes || '60' }}
   SOAK_FULL_SIZE: ${{ inputs.full_size || 'false' }}
+  SOAK_ALL_MONITORS: ${{ inputs.all_monitors || 'false' }}
 
 jobs:
   endurance:
@@ -62,7 +67,9 @@ jobs:
       - name: Dayanıklılık çalıştırması
         shell: pwsh
         run: |
-          if ($env:SOAK_FULL_SIZE -eq 'true') {
+          if ($env:SOAK_ALL_MONITORS -eq 'true') {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b0a-endurance.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe -Minutes $env:SOAK_MINUTES -AllMonitors
+          } elseif ($env:SOAK_FULL_SIZE -eq 'true') {
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b0a-endurance.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe -Minutes $env:SOAK_MINUTES -FullSize
           } else {
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b0a-endurance.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe -Minutes $env:SOAK_MINUTES

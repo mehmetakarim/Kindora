@@ -11,8 +11,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use windows_session::surface::layout::{Monitor, Rect};
 use windows_session::surface::win32::{
-    primary_work_area, start_with, SurfaceHandle, WINDOW_CLASS, WINDOW_HEIGHT, WINDOW_WIDTH,
+    primary_work_area, real_monitors, start_with, SurfaceHandle, WINDOW_CLASS, WINDOW_HEIGHT,
+    WINDOW_WIDTH,
 };
 use windows_session::surface::{
     Observation, StatusSource, SurfaceOptions, SurfaceState, INVISIBLE_DEADLINE, MAX_PROOF_AGE,
@@ -20,10 +22,10 @@ use windows_session::surface::{
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-    IsWindowVisible, PostMessageW, SendMessageTimeoutW, GWL_EXSTYLE, GWL_STYLE, SMTO_ABORTIFHUNG,
-    SM_CXSCREEN, SM_CYSCREEN, WM_CLOSE, WM_NULL, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
-    WS_MAXIMIZE, WS_POPUP, WS_SYSMENU,
+    FindWindowExW, FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
+    GetWindowRect, IsWindowVisible, PostMessageW, SendMessageTimeoutW, GWL_EXSTYLE, GWL_STYLE,
+    SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, WM_CLOSE, WM_NULL, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOPMOST, WS_MAXIMIZE, WS_POPUP, WS_SYSMENU,
 };
 
 /// Süreçte tek ekran olabilir: testler sırayla çalışır.
@@ -135,6 +137,19 @@ impl Rig {
 
     /// `full_size`: P1.E.6B.1 tam boyutlu görünüm (yalnız DEV/CI bayrağı).
     fn start_sized(name: &str, stall_ui: bool, stall_query: bool, full_size: bool) -> Rig {
+        Rig::start_opts(
+            name,
+            stall_ui,
+            stall_query,
+            SurfaceOptions {
+                full_size,
+                ..SurfaceOptions::default()
+            },
+        )
+    }
+
+    /// `base`: görünüm seçenekleri (takılma dosyaları burada eklenir).
+    fn start_opts(name: &str, stall_ui: bool, stall_query: bool, base_opts: SurfaceOptions) -> Rig {
         assert!(find_window().is_none(), "önceki testten pencere kalmış");
         let script = Arc::new(Mutex::new(Script::Free));
         let stall =
@@ -144,10 +159,10 @@ impl Rig {
             std::env::temp_dir().join(format!("kindora-e6a-{}-{name}.diag", std::process::id()));
         let _ = std::fs::remove_file(&diag);
         let opts = SurfaceOptions {
-            full_size,
             stall_ui: stall_ui.then(|| stall.clone()),
             stall_query: stall_query.then(|| stall.clone()),
             stall_diag: (stall_ui || stall_query).then(|| diag.clone()),
+            ..base_opts
         };
         let base = Instant::now();
         let terminated_at = Arc::new(AtomicU64::new(0));
@@ -646,4 +661,494 @@ fn full_size_window_fails_open_like_the_normal_window() {
             (WINDOW_WIDTH, WINDOW_HEIGHT)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// P1.E.6B.2 — monitör başına pencere, DPI ve ekran düzeni değişiklikleri
+// (ADR-0016 §24). Pencereler ve Win32 çağrıları gerçektir; monitör düzeni
+// benzetim dosyasından gelir (CI'da tek sanal ekran vardır). Benzetilen
+// monitörler gerçek çalışma alanının parçalarıdır. Gerçek ikinci monitör,
+// gerçek ölçek değişikliği ve gerçek tak-çıkar burada SINANMAZ.
+// ---------------------------------------------------------------------------
+
+/// Bu sürecin ekran pencereleri: (tanıtıcı, sol, üst, genişlik, yükseklik).
+fn windows() -> Vec<(HWND, Rect)> {
+    let class: Vec<u16> = WINDOW_CLASS.encode_utf16().chain(Some(0)).collect();
+    let mut out = Vec::new();
+    let mut prev: HWND = std::ptr::null_mut();
+    loop {
+        // SAFETY: sınıf adıyla sıralı arama; yalnız bu sürecin kaydettiği sınıf.
+        let h =
+            unsafe { FindWindowExW(std::ptr::null_mut(), prev, class.as_ptr(), std::ptr::null()) };
+        if h.is_null() {
+            break;
+        }
+        let mut rc: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: çıktı işaretçisi geçerli.
+        unsafe { GetWindowRect(h, &mut rc) };
+        out.push((
+            h,
+            Rect {
+                x: rc.left,
+                y: rc.top,
+                w: rc.right - rc.left,
+                h: rc.bottom - rc.top,
+            },
+        ));
+        prev = h;
+    }
+    out.sort_by_key(|(_, r)| (r.x, r.y));
+    out
+}
+
+fn rects() -> Vec<Rect> {
+    windows().into_iter().map(|(_, r)| r).collect()
+}
+
+/// Benzetim dosyası: yazılırken yarım okunmasın diye geçici addan taşınır.
+struct Displays(PathBuf);
+
+impl Displays {
+    fn new(name: &str) -> Displays {
+        let p = std::env::temp_dir().join(format!(
+            "kindora-e6b2-{}-{name}.displays",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&p);
+        Displays(p)
+    }
+
+    fn set(&self, monitors: &[Monitor]) {
+        let mut text = String::new();
+        if monitors.is_empty() {
+            text.push_str("none\n");
+        }
+        for m in monitors {
+            text.push_str(&format!(
+                "{} {} {} {} {} {}{}\n",
+                m.name,
+                m.work.x,
+                m.work.y,
+                m.work.w,
+                m.work.h,
+                m.dpi,
+                if m.primary { " primary" } else { "" }
+            ));
+        }
+        let tmp = self.0.with_extension("tmp");
+        std::fs::write(&tmp, text).unwrap();
+        // Okuyan iş parçacığı dosyayı o an açık tutuyorsa yeniden denenir.
+        let mut tries = 0;
+        while let Err(e) = std::fs::rename(&tmp, &self.0) {
+            tries += 1;
+            assert!(tries < 50, "benzetim dosyası yazılamadı: {e}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn remove(&self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+
+    fn opts(&self, all_monitors: bool) -> SurfaceOptions {
+        SurfaceOptions {
+            full_size: true,
+            all_monitors,
+            display_file: Some(self.0.clone()),
+            ..SurfaceOptions::default()
+        }
+    }
+}
+
+impl Drop for Displays {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn mon(name: &str, r: Rect, dpi: u32, primary: bool) -> Monitor {
+    Monitor {
+        name: name.into(),
+        work: r,
+        dpi,
+        primary,
+    }
+}
+
+/// Gerçek birincil çalışma alanının parçası: `from`–`to` (yüzde, yatay).
+fn slice(from: i32, to: i32) -> Rect {
+    let (x, y, w, h) = primary_work_area().expect("çalışma alanı okunamadı");
+    Rect {
+        x: x + w * from / 100,
+        y,
+        w: w * to / 100 - w * from / 100,
+        h,
+    }
+}
+
+fn wait_rects(what: &str, want: &[Rect]) -> Duration {
+    let mut want = want.to_vec();
+    want.sort_by_key(|r| (r.x, r.y));
+    let started = Instant::now();
+    while rects() != want {
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "zaman aşımı: {what}; pencereler {:?}, beklenen {want:?}",
+            rects()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    started.elapsed()
+}
+
+fn assert_harmless(hwnd: HWND) {
+    // SAFETY: kendi penceremizin özellikleri okunur.
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(ex & WS_EX_TOPMOST, 0, "pencere en üstte olmamalı");
+        assert_ne!(ex & WS_EX_NOACTIVATE, 0, "odak almamalı");
+        assert_eq!(style & WS_CAPTION, WS_CAPTION, "başlık çubuğu olmalı");
+        assert_ne!(style & WS_SYSMENU, 0, "kapatma düğmesi olmalı");
+        assert_eq!(style & WS_POPUP, 0, "çerçevesiz (popup) olmamalı");
+        assert_ne!(IsWindowVisible(hwnd), 0);
+        assert_ne!(GetForegroundWindow(), hwnd, "pencere odağı almamalı");
+    }
+}
+
+/// İki (farklı ölçekli) monitör: monitör başına bir pencere, her biri yalnız
+/// kendi çalışma alanında; hiçbiri en üstte değil, odak almıyor, kapatılabilir.
+#[test]
+fn all_monitors_opens_one_harmless_window_per_work_area() {
+    let _serial = serial();
+    let d = Displays::new("two");
+    let (a, b) = (slice(0, 60), slice(60, 100));
+    d.set(&[mon("SIM2", b, 96, false), mon("SIM1", a, 120, true)]);
+    let rig = Rig::start_opts("two", false, false, d.opts(true));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(find_window().is_none(), "FREE iken pencere yok");
+    // SAFETY: durum sorgusu.
+    let foreground_before = unsafe { GetForegroundWindow() };
+    rig.show(42);
+    let opened = wait_rects("iki pencere", &[a, b]);
+    println!("iki monitör: pencereler {:?} ({opened:?})", rects());
+    rig.expect_state(SurfaceState::Visible, "beklenen durum");
+    let wins = windows();
+    assert_eq!(wins.len(), 2);
+    for (h, _) in &wins {
+        assert_harmless(*h);
+        assert!(responds(*h, Duration::from_millis(1_000)));
+    }
+    assert!(!a.overlaps(&b) && !wins[0].1.overlaps(&wins[1].1), "taşma");
+    // SAFETY: durum sorgusu.
+    assert_eq!(unsafe { GetForegroundWindow() }, foreground_before);
+    // Küme tek ekrandır: bir "ekran", iki pencere.
+    let s = rig.handle().stats();
+    assert_eq!((s.windows_created, s.windows_closed), (1, 0));
+    let m = rig.handle().ui_metrics();
+    assert_eq!(m.monitor_windows_created, 2, "{m:?}");
+    // Geri sayım yenilenirken pencereler yeniden oluşturulmaz, taşınmaz.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        windows().iter().map(|w| w.0).collect::<Vec<_>>(),
+        wins.iter().map(|w| w.0).collect::<Vec<_>>()
+    );
+    let m = rig.handle().ui_metrics();
+    assert_eq!(
+        (
+            m.monitor_windows_created,
+            m.monitor_windows_moved,
+            m.layout_changes
+        ),
+        (2, 0, 0),
+        "{m:?}"
+    );
+    assert!(m.gap_max_ms < 1_000, "{m:?}");
+    rig.set(Script::Free);
+    wait("FREE ile kapanmadı", Duration::from_secs(5), || {
+        windows().is_empty()
+    });
+    assert_eq!(rig.handle().stats().windows_closed, 1);
+    assert_eq!(rig.handle().terminations(), 0);
+}
+
+/// Benzetim dosyası yokken düzen Windows'tan okunur: etkin her monitöre bir
+/// pencere; birincil monitörünki onun çalışma alanını kaplar.
+#[test]
+fn all_monitors_uses_the_real_monitors_of_the_machine() {
+    let _serial = serial();
+    let real = real_monitors();
+    println!("gerçek monitörler: {real:?}");
+    assert!(!real.is_empty(), "monitör sayımı boş döndü");
+    assert_eq!(real.iter().filter(|m| m.primary).count(), 1);
+    let rig = Rig::start_opts(
+        "real",
+        false,
+        false,
+        SurfaceOptions {
+            all_monitors: true,
+            ..SurfaceOptions::default()
+        },
+    );
+    rig.show(42);
+    let want: Vec<Rect> = real.iter().map(|m| m.work).collect();
+    wait_rects("gerçek monitörlerin pencereleri", &want);
+    let (x, y, w, h) = primary_work_area().unwrap();
+    assert!(rects().contains(&Rect { x, y, w, h }), "{:?}", rects());
+    for (h, _) in windows() {
+        assert_harmless(h);
+    }
+}
+
+/// Monitör ekleme/çıkarma, çözünürlük, ölçek, görev çubuğu ve ana monitör
+/// değişiklikleri: pencereler yeniden yerleşir; ekran (ve süreç) yeniden
+/// başlamaz; geride monitörü olmayan pencere kalmaz.
+#[test]
+fn layout_changes_rearrange_the_windows_without_restarting_the_surface() {
+    let _serial = serial();
+    let d = Displays::new("dyn");
+    let whole = slice(0, 100);
+    d.set(&[mon("SIM1", whole, 96, true)]);
+    let rig = Rig::start_opts("dyn", false, false, d.opts(true));
+    rig.show(42);
+    wait_rects("tek monitör", &[whole]);
+    let first = windows()[0].0;
+
+    // İkinci monitör bağlandı.
+    let (a, b) = (slice(0, 50), slice(50, 100));
+    d.set(&[mon("SIM1", a, 96, true), mon("SIM2", b, 96, false)]);
+    let t = wait_rects("ikinci monitör eklendi", &[a, b]);
+    println!("monitör eklendi → yeniden yerleşim: {t:?}");
+    let two = windows();
+    assert_eq!(
+        two[0].0, first,
+        "var olan pencere taşınır, yeniden oluşturulmaz"
+    );
+    let second = two[1].0;
+
+    // Çözünürlük ve ölçek değişti; görev çubuğu büyüdü (çalışma alanı kısaldı).
+    let a2 = Rect {
+        h: a.h - 40,
+        ..slice(0, 70)
+    };
+    let b2 = Rect {
+        y: b.y + 24,
+        h: b.h - 24,
+        ..slice(70, 100)
+    };
+    d.set(&[mon("SIM1", a2, 144, true), mon("SIM2", b2, 120, false)]);
+    let t = wait_rects("çözünürlük / ölçek / görev çubuğu", &[a2, b2]);
+    println!("çözünürlük, ölçek, çalışma alanı → yeniden yerleşim: {t:?}");
+    assert_eq!(
+        windows().iter().map(|w| w.0).collect::<Vec<_>>(),
+        vec![first, second]
+    );
+    for (h, _) in windows() {
+        assert_harmless(h);
+        assert!(responds(h, Duration::from_millis(1_000)));
+    }
+
+    // Ana monitör değişti (adlar aynı, alanlar yer değiştirdi).
+    d.set(&[mon("SIM2", a, 96, true), mon("SIM1", b, 96, false)]);
+    wait_rects("ana monitör değişti", &[a, b]);
+    let swapped = windows();
+    assert_eq!((swapped[0].0, swapped[1].0), (second, first));
+
+    // İkinci monitör çıkarıldı: penceresi yok edilir, kalan yerinde durur.
+    d.set(&[mon("SIM1", whole, 96, true)]);
+    let t = wait_rects("ikinci monitör çıkarıldı", &[whole]);
+    println!("monitör çıkarıldı → pencere kalktı: {t:?}");
+    assert_eq!(windows()[0].0, first);
+
+    // Bütün monitörler değişti: yeni pencere açılmadan eskisi kalkmaz.
+    let c = slice(20, 80);
+    d.set(&[mon("SIM9", c, 96, true)]);
+    wait_rects("monitörler değişti", &[c]);
+    assert_ne!(windows()[0].0, first);
+    rig.expect_state(SurfaceState::Visible, "beklenen durum");
+
+    // Baştan beri tek "ekran": hiç kapanmadı, watchdog hiç öldürmedi.
+    let s = rig.handle().stats();
+    assert_eq!((s.windows_created, s.windows_closed), (1, 0), "{s:?}");
+    assert_eq!(rig.handle().terminations(), 0);
+    let m = rig.handle().ui_metrics();
+    println!("yeniden yerleşim ölçümleri: {m:?}");
+    assert_eq!(m.layout_changes, 5, "{m:?}");
+    assert_eq!(m.monitor_windows_created, 3, "{m:?}");
+    assert_eq!(m.monitor_windows_destroyed, 2, "{m:?}");
+    assert!(
+        m.gap_max_ms < 1_000,
+        "yeniden yerleşim UI'ı takmamalı: {m:?}"
+    );
+
+    // Benzetim kaldırıldı: gerçek monitörlere dönülür.
+    d.remove();
+    let want: Vec<Rect> = real_monitors().iter().map(|m| m.work).collect();
+    wait_rects("gerçek monitörlere dönüş", &want);
+
+    // Hiç monitör yok (yalnız benzetimde): hiçbir pencere kalmaz.
+    d.set(&[]);
+    wait("pencere kaldı", Duration::from_secs(6), || {
+        windows().is_empty()
+    });
+    assert_eq!(rig.handle().stats().windows_closed, 1);
+}
+
+/// Tek monitör kipi (P1.E.6B.1) bozulmadı: tek pencere, birincil monitörde;
+/// ana monitör değişince onu izler, ikinci monitöre pencere açmaz.
+#[test]
+fn single_monitor_mode_keeps_one_window_on_the_primary_monitor() {
+    let _serial = serial();
+    let d = Displays::new("primary");
+    let (a, b) = (slice(0, 50), slice(50, 100));
+    d.set(&[mon("SIM1", a, 96, true), mon("SIM2", b, 96, false)]);
+    let rig = Rig::start_opts("primary", false, false, d.opts(false));
+    rig.show(42);
+    wait_rects("birincil monitör", &[a]);
+    let h = windows()[0].0;
+    d.set(&[mon("SIM1", a, 96, false), mon("SIM2", b, 120, true)]);
+    wait_rects("yeni birincil monitör", &[b]);
+    assert_eq!(windows()[0].0, h, "aynı pencere taşınır");
+    assert_eq!(rig.handle().stats().windows_created, 1);
+}
+
+/// Kullanıcı pencerelerden birini kapatır: bütün küme kapanır, aynı kısıtlama
+/// için yeniden açılmaz; yeni kısıtlama yine her monitörde gösterilir.
+#[test]
+fn closing_one_window_closes_every_window_of_the_surface() {
+    let _serial = serial();
+    let d = Displays::new("close");
+    let (a, b) = (slice(0, 50), slice(50, 100));
+    d.set(&[mon("SIM1", a, 96, true), mon("SIM2", b, 96, false)]);
+    let rig = Rig::start_opts("close", false, false, d.opts(true));
+    rig.show(42);
+    wait_rects("iki pencere", &[a, b]);
+    let second = windows()[1].0;
+    // SAFETY: kendi penceremize kapatma isteği (kapatma düğmesinin yaptığı).
+    unsafe { PostMessageW(second, WM_CLOSE, 0, 0) };
+    let t = wait("pencereler kapanmadı", Duration::from_secs(3), || {
+        windows().is_empty()
+    });
+    println!("bir pencere kapatıldı → hepsi kalktı: {t:?}");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(windows().is_empty(), "aynı kısıtlama için yeniden açıldı");
+    let s = rig.handle().stats();
+    assert_eq!((s.windows_created, s.dismissed_by_user), (1, 1), "{s:?}");
+    rig.show(43);
+    wait_rects("yeni kısıtlama", &[a, b]);
+    assert_eq!(rig.handle().stats().windows_created, 2);
+}
+
+/// Fail-open bütün pencerelere uygulanır: güvenilir `RESTRICTED` dışındaki her
+/// durumda monitörlerin hepsindeki pencere kalkar.
+#[test]
+fn every_window_is_removed_when_the_trusted_state_is_lost() {
+    let _serial = serial();
+    let d = Displays::new("open");
+    let (a, b, c) = (slice(0, 30), slice(30, 60), slice(60, 100));
+    d.set(&[
+        mon("SIM1", a, 96, true),
+        mon("SIM2", b, 120, false),
+        mon("SIM3", c, 144, false),
+    ]);
+    let rig = Rig::start_opts("open", false, false, d.opts(true));
+    let mut id = 300;
+    for (name, script) in [
+        ("FREE (süre doldu / DEV release)", Script::Free),
+        ("DISABLED", Script::Disabled),
+        ("UNAVAILABLE", Script::Unavailable),
+        ("UNSUPPORTED", Script::Unsupported),
+        ("agent / bağlantı kaybı", Script::Disconnected),
+        ("bayat anlık görüntü", Script::Stale),
+        ("geçersiz yanıt", Script::Invalid),
+        (
+            "agent yeniden başladı",
+            Script::Restricted {
+                epoch: "cccccccc",
+                id: 1,
+            },
+        ),
+    ] {
+        id += 1;
+        rig.show(id);
+        wait_rects(name, &[a, b, c]);
+        let before = windows();
+        rig.set(script);
+        let t = wait(name, INVISIBLE_DEADLINE, || {
+            before
+                .iter()
+                .all(|(h, _)| !windows().iter().any(|(n, _)| n == h))
+        });
+        println!("üç monitör, {name} → bütün pencereler kalktı: {t:?}");
+        assert!(t < Duration::from_secs(3), "{name}: {t:?}");
+        rig.set(Script::Free);
+        wait(name, Duration::from_secs(5), || windows().is_empty());
+    }
+    assert_eq!(rig.handle().terminations(), 0);
+    drop(rig);
+    assert!(windows().is_empty(), "durdurmadan sonra pencere kaldı");
+}
+
+/// UI iş parçacığı takılıyken (birden çok pencere açık) güvenilir durum
+/// kaybolursa watchdog aynı eşiklerle karar verir.
+#[test]
+fn watchdog_covers_every_window_when_the_ui_thread_stalls() {
+    let _serial = serial();
+    let d = Displays::new("stall");
+    let (a, b) = (slice(0, 50), slice(50, 100));
+    d.set(&[mon("SIM1", a, 96, true), mon("SIM2", b, 96, false)]);
+    let rig = Rig::start_opts("stall", true, false, d.opts(true));
+    rig.show(42);
+    wait_rects("iki pencere", &[a, b]);
+    std::fs::write(&rig.stall, b"stall").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let lost_at = rig.base.elapsed();
+    rig.set(Script::Disconnected);
+    wait("watchdog karar vermedi", INVISIBLE_DEADLINE, || {
+        rig.terminated_at.load(Ordering::SeqCst) != 0
+    });
+    let decided = Duration::from_millis(rig.terminated_at.load(Ordering::SeqCst) - 1) - lost_at;
+    println!("iki pencere, UI takılması: durum kaybı → watchdog kararı: {decided:?}");
+    assert!(decided < INVISIBLE_DEADLINE, "{decided:?}");
+    assert!(
+        decided + Duration::from_secs(1) >= WATCHDOG_TERMINATE_AFTER,
+        "watchdog erken davrandı: {decided:?}"
+    );
+    assert!(rig.visible_at_termination.load(Ordering::SeqCst));
+    wait("pencereler kalkmadı", Duration::from_secs(5), || {
+        windows().is_empty()
+    });
+}
+
+/// Yanlış pozitif yok: ekran düzeni art arda değişirken sağlıklı UI döngüsü
+/// takılmış sayılmaz (watchdog kararı yok, uzun adım boşluğu yok).
+#[test]
+fn repeated_layout_changes_do_not_trip_the_watchdog() {
+    let _serial = serial();
+    let d = Displays::new("churn");
+    let whole = slice(0, 100);
+    d.set(&[mon("SIM1", whole, 96, true)]);
+    let rig = Rig::start_opts("churn", false, false, d.opts(true));
+    rig.show(42);
+    wait_rects("tek monitör", &[whole]);
+    for i in 0..12 {
+        let cut = 30 + (i % 4) * 10;
+        let (a, b) = (slice(0, cut), slice(cut, 100));
+        d.set(&[
+            mon("SIM1", a, [96, 120, 144][i as usize % 3], true),
+            mon("SIM2", b, 96, false),
+        ]);
+        wait_rects("iki monitör", &[a, b]);
+        d.set(&[mon("SIM1", whole, 96, true)]);
+        wait_rects("tek monitör", &[whole]);
+    }
+    let m = rig.handle().ui_metrics();
+    println!("24 düzen değişikliği: {m:?}");
+    assert_eq!(m.layout_changes, 24, "{m:?}");
+    assert_eq!(m.gap_buckets[3] + m.gap_buckets[4], 0, "{m:?}");
+    assert!(m.gap_max_ms < 1_000, "{m:?}");
+    let s = rig.handle().stats();
+    assert_eq!((s.windows_created, s.windows_closed), (1, 0), "{s:?}");
+    assert_eq!(rig.handle().terminations(), 0);
+    rig.expect_state(SurfaceState::Visible, "beklenen durum");
 }

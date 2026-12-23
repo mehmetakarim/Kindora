@@ -1,0 +1,81 @@
+# Kindora P1E.6B.2 — monitör başına ayrı, TOPMOST OLMAYAN tam boyutlu pencere
+# (yalnız ayrı DEV/CI bayrağıyla), monitör başına DPI ve ekran düzeni
+# değişiklikleri.
+# Runner'da TEK sanal ekran vardır: monitör düzeni DEV/CI benzetim dosyasıyla
+# verilir (monitörler gerçek çalışma alanının parçalarıdır). Pencereler,
+# süreçler, agent, watchdog'lar ve süreler gerçektir; çalışma alanı ve (runner
+# izin verirse) çözünürlük değişikliği de gerçektir.
+# Gerçek ikinci monitör, tak-çıkar ve gerçek ölçek değişikliği NOT RUN yazılır;
+# PASS sayılmaz. TOPMOST, kanca, girdi engelleme, oturum kilidi YOKTUR.
+
+name: windows-p1e6b2
+
+on:
+  push:
+    branches: [main, wp-e6b2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-p1e6b2-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  multi-monitor:
+    name: Windows — monitör başına pencere, DPI ve ekran değişiklikleri
+    runs-on: windows-2022
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Yasak API denetimi (kanca, girdi engelleme, TOPMOST, oturum kilidi, odak yok)
+        run: |
+          if grep -rnE "SetWindowsHookEx|BlockInput|LockWorkStation|RegisterHotKey|ClipCursor|SetCapture|HWND_TOPMOST|SetForegroundWindow|SetActiveWindow|SetFocus|BringWindowToTop|SwitchToThisWindow" crates/windows-session/src; then
+            echo "Yasak API bulundu"; exit 1
+          fi
+          # WS_EX_TOPMOST yalnız belge/yorumda geçebilir; pencere biçeminde kullanılmamalı.
+          if grep -rnE "WS_EX_TOPMOST" crates/windows-session/src | grep -vE "^\S+:[0-9]+:\s*//"; then
+            echo "WS_EX_TOPMOST kodda kullanılıyor"; exit 1
+          fi
+          # Her SetWindowPos çağrısı sırayı (Z) ve odağı değiştirmemelidir.
+          calls=$(grep -c "SetWindowPos(" crates/windows-session/src/surface/win32.rs)
+          safe=$(grep -cE "SWP_NOACTIVATE \| SWP_NOZORDER \| SWP_NOOWNERZORDER" crates/windows-session/src/surface/win32.rs)
+          echo "SetWindowPos çağrısı: $calls, sıra/odak korumalı bayrak satırı: $safe"
+          if [ "$calls" -ne "$safe" ]; then echo "SetWindowPos sıra/odak koruması eksik"; exit 1; fi
+          echo "OK: kanca, girdi engelleme, TOPMOST, oturum kilidi, odak alma çağrısı yok"
+
+      - name: Rust toolchain (rustup, sabit sürüm)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt --target x86_64-pc-windows-msvc
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Biçim ve Clippy (Windows hedefi)
+        run: |
+          cargo fmt --all --check
+          cargo clippy -p ipc-protocol -p agent-core -p windows-session -p windows-agent --all-targets --locked -- -D warnings
+
+      - name: Rust testleri (çalışma alanının tamamı; gerçek pencereler dahil)
+        run: cargo test --workspace --locked -- --nocapture
+
+      - name: Derle (agent + helper + CI yardımcıları)
+        run: |
+          cargo build --workspace --locked
+          cargo build -p restriction-store --examples --locked
+
+      - name: Monitör başına pencere — gerçek LocalService agent'ıyla senaryolar
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci/p1e6b2-multi-monitor.ps1 -BinDir target/debug -Fixture target/debug/examples/p1e3_fixture.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

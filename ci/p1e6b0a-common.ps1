@@ -151,6 +151,21 @@ public static class KdSurface {
         uint pid; GetWindowThreadProcessId(h, out pid); return pid;
     }
     public static bool Exists(string cls) { return FindWindowW(cls, null) != IntPtr.Zero; }
+    // "left top right bottom;..." of EVERY visible window of the class, sorted
+    // by position (P1E.6B.2: one window per monitor).
+    public static string AllRects(string cls) {
+        var rows = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<long, string>>();
+        IntPtr h = IntPtr.Zero;
+        while ((h = FindWindowExW(IntPtr.Zero, h, cls, null)) != IntPtr.Zero) {
+            if (!IsWindowVisible(h)) { continue; }
+            RECT r; GetWindowRect(h, out r);
+            rows.Add(new System.Collections.Generic.KeyValuePair<long, string>(((long)r.Left << 20) + r.Top, r.Left + " " + r.Top + " " + r.Right + " " + r.Bottom));
+        }
+        rows.Sort((a, b) => a.Key.CompareTo(b.Key));
+        var parts = new System.Collections.Generic.List<string>();
+        foreach (var kv in rows) { parts.Add(kv.Value); }
+        return string.Join(";", parts.ToArray());
+    }
     // "width height screenW screenH exStyle style isForeground"
     public static string Describe(string cls) {
         IntPtr h = FindWindowW(cls, null);
