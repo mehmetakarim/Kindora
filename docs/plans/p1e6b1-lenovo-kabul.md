@@ -42,7 +42,7 @@
 
 **Varsayım (Lenovo'da envanterle doğrulanacak; doğrulanana kadar hiçbir adım buna dayanmaz):**
 
-- Lenovo'da hâlâ `p1d-windows-test.1` kurulu, veritabanı şema v1, helper görevi kurulu.
+- ~~Lenovo'da hâlâ `p1d-windows-test.1` kurulu~~ — **yanlış çıktı** (envanter, 2026-12-23): servis, süreç ve kurulum klasörü yok; yalnız veritabanı (şema v1, WAL) duruyor. O-3 bu yüzden güncelleme değil **yeni kurulum** olacak.
 - Hesap yönetici (UAC'li), tek monitör, %100 ölçek.
 - `C:\Program Files\KindoraDev` sahibi güvenilen bir kimlik (Administrators / SYSTEM). CI çalıştırıcısında böyleydi; Lenovo'da **hiç ölçülmedi**.
 
@@ -143,12 +143,12 @@ Test başlamadan önce açık tutulacaklar: bir yönetici PowerShell (5. yol haz
 
 ### 3.5 Betikler, SHA-256 ve aktarım
 
-Geçici dal `wp-lenovo-l0`, commit `5a15e8a` (`main` değişmedi). Dosyalar depoda LF satır sonuyla ve yalnız ASCII'dir; karmalar bu hâl içindir (GitHub'dan ham dosya olarak indirildiğinde aynıdır).
+Geçici dal `wp-lenovo-l0` (`main` değişmedi). Yedek betiği `d574ca0` sürümüdür (servis kurulu değilken yedek; önceki karma `c1cc7157…` artık geçersiz); diğer üç betik `5a15e8a`'dan beri değişmedi. Dosyalar depoda LF satır sonuyla ve yalnız ASCII'dir; karmalar bu hâl içindir (GitHub'dan ham dosya olarak indirildiğinde aynıdır).
 
 | Betik | Değiştirir mi | SHA-256 |
 |---|---|---|
 | `inventory-kindora-lenovo.ps1` | Hayır (salt okunur) | `3795593eb3e4f5495968394582e81cd4a41cdd202975f8509d318f301dad0c61` |
-| `backup-kindora-lenovo.ps1` | Servisi kısa süre durdurur; `C:\KindoraDevBackup` oluşturur (O-2) | `c1cc71570646bdcb297861b7965020a3143dafbe3628fcd71ff4bcb3f91a2433` |
+| `backup-kindora-lenovo.ps1` | Servis kuruluysa kısa süre durdurur; `C:\KindoraDevBackup` oluşturur (O-2) | `c3bacda1dac1968d4927f4666d50c8532a443814531e21cabf986e4e9118bed9` |
 | `dev-mode-kindora-lenovo.ps1` | Servis `binPath`; v1 ise veritabanı geçişi (O-4) | `11dc208c93a7898ecc495744c238acae8337f1d4918e450af9f89362cbc958e8` |
 | `restore-kindora-lenovo.ps1` | Canlı veritabanını yedekle değiştirir (G-C, ayrı onay) | `bb98eb2f61ea878ee80755ad2afe16da9af55d203fa5de899ad151d6aa37bff4` |
 
@@ -192,6 +192,25 @@ Get-FileHash .\inventory-kindora-lenovo.ps1 -Algorithm SHA256
 
 Aynı iş akışında `cargo test -p restriction-store`: 25 test PASS (yedeğin WAL içeriğiyle tutarlı anlık görüntü olması, yedek hatasında yarım dosya kalmaması, geçiş ortasında hatada v1'in değişmemesi, v1 tablolarının satır / karma eşitliği).
 
+**O-2 uyarlaması — servis kurulu değilken soğuk yedek (2026-12-23).** Gerçek Lenovo envanteri (operatör raporu): Windows 11 Pro 26H2; `KindoraAgentDev` **kurulu değil**; Kindora süreci yok; `C:\Program Files\KindoraDev` yok; LocalService veri klasöründe `kindora.db` var, başlığa göre şema v1, WAL kipi. Önceki betik servis yokken çıkış kodu 1 veriyordu; O-2 onayı verildiği hâlde yedek alınamadı. Yeni davranış:
+
+- Servis yoksa hiçbir servis **oluşturulmaz veya başlatılmaz**. Herhangi bir `kindora*` süreci çalışıyorsa ya da başka adla bir Kindora servisi varsa **reddedilir**.
+- Her kipte (servisli / servissiz) `kindora.db`, `-wal`, `-shm` önce **paylaşımsız** ve yalnız okuma için açılır. Başka bir sürecin açık tanıtıcısı varsa açılış başarısız olur → hiçbir şey kopyalanmaz, yarım klasör kaldırılır, çıkış kodu 1. Açılış başarılıysa kopya boyunca başka kimse dosyaları açamaz; üç dosya aynı anda tutulur ve birlikte kopyalanır.
+- Canlı dosyalara yazılmaz: kopyadan önce ve sonra karma, boyut ve değişiklik zamanı karşılaştırılır.
+- Servis kuruluyken davranış aynıdır (durdur → kopyala → çalışıyorduysa başlat); manifestte `service_installed` alanı eklendi.
+
+[51374147689](https://github.com/mehmetakarim/Kindora/actions/runs/51374147689) (`d574ca0`): **PASS** — 27 PASS, 2 NOT RUN (önceki 22 senaryo yeni betikle yeniden PASS; servis çalışırken B-02, servis durmuşken B-03).
+
+| # | Senaryo (servis kurulu değil) | Sonuç (`d574ca0`) |
+|---|---|---|
+| N-01 | Temiz veritabanı: onaysız çalıştırma hiçbir şey değiştirmedi; yedek alındı; servis / kurulum klasörü / agent **oluşmadı**; canlı dosyalar bayt, boyut ve zaman olarak aynı; içerik karması canlıyla eşit, `integrity_check` tamam; klasör yalnız SYSTEM + Administrators; `-Verify` (5.1 ve 7) salt okunur | PASS |
+| N-02 | Başka bir tanıtıcı veritabanını açık tutarken: reddedildi (kod 1), yedek klasörü kalmadı, canlı veri aynı | PASS |
+| N-03 | `kindora-agent.exe` adlı bir süreç çalışırken: reddedildi (kod 1), nedeni yazıldı | PASS |
+| N-04 | Kalmış `-wal` / `-shm` ile: üç dosya birlikte ve bayt bayt aynı; WAL dahil içerik canlıyla eşit; canlı dosyalar değişmedi | PASS |
+| N-05 | Envanter servis yokken veritabanı başlığını okuyor; canlı veri aynı | PASS |
+
+Sınır: paylaşımsız açılış, dosyada **veri okuma/yazma/silme** tanıtıcısı olan her süreci yakalar; yalnız öznitelik okuyan tanıtıcıları (ör. dizin tarayan bir araç) yakalamaz — bunlar içeriği değiştiremez. Türkçe Windows 11 26H2'de ve gerçek veritabanı boyutunda **sınanmadı**.
+
 **Bu doğrulamanın kapsamadıkları (hepsi NOT RUN):** gerçek Lenovo; yükseltilmemiş kabuk; `\Kindora\` görevi ve çalışan helper; yayımlanmış P1.D ikilisi kuruluyken yedek ve `-Enable` reddi; aylar süren gerçek veriyle büyük veritabanı; Türkçe Windows; yedek sırasında güç kesintisi; değiştiren betiklerin PowerShell 7 ile çalıştırılması (yalnız ayrıştırma ve salt okunur kipler sınandı).
 
 ### 3.7 Ön koşul denetim listesi
@@ -199,10 +218,10 @@ Aynı iş akışında `cargo test -p restriction-store`: 25 test PASS (yedeğin 
 | # | Ön koşul | Durum |
 |---|---|---|
 | P-1 | `HEAD` = `origin/main` = `e4e15ed`; 15 / 15 CI PASS | **PASS** (2026-12-23) |
-| P-2 | Envanter iki kipte alındı ve incelendi | NOT RUN |
+| P-2 | Envanter alındı ve incelendi | Kısmen: operatör özet bildirdi (servis ve kurulum yok, veritabanı v1 / WAL); tam çıktı (hesap türü, monitör, ACL) henüz incelenmedi |
 | P-3 | Hesap türü, konsol oturumu, tek monitör teyit edildi | NOT RUN |
 | P-4 | Yedek / DEV / geri dönüş betikleri sentetik Windows CI'da doğrulandı | **PASS** (`5a15e8a`, §3.6) |
-| P-5 | Y-1 soğuk kopya alındı, karmalar eşit | NOT RUN (O-2) |
+| P-5 | Y-1 soğuk kopya alındı, karmalar eşit | NOT RUN — O-2 **onaylandı**; ilk deneme betik servis bulamadığı için reddetti (hiçbir şey değişmedi), uyarlanmış betikle yeniden denenecek |
 | P-6 | Geri dönüş adımları bu belgede ve CI'da doğrulanmış | **PASS** (sentetik; Lenovo'da NOT RUN) |
 | P-7 | Kurulum klasörü sahibi / ACL'i P1.E.4 modeliyle uyumlu | NOT RUN (envanter) |
 | P-8 | Paket SHA-256'ları Lenovo'da eşleşti | NOT RUN |

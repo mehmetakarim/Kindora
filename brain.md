@@ -92,7 +92,7 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. **Lenovo DEV kabulü — Gate L0 (tamamlanmadı)** ([plan](docs/plans/p1e6b1-lenovo-kabul.md)): araçlar geçici `wp-lenovo-l0` dalında (`main`'de yok), sentetik Windows CI'da doğrulandı (22 PASS, 2 NOT RUN; ilk çalıştırma FAIL — plan §3.6). Sıradaki tek adım: operatör `inventory-kindora-lenovo.ps1` betiğini (salt okunur) Lenovo'da normal ve yönetici PowerShell'de çalıştırıp çıktıyı bildirir. Yedek (O-2), kurulum (O-3), DEV / geçiş (O-4) ve testler (O-5…O-8) ayrı ayrı onay ister. Geliştirme makinesinden Lenovo'ya erişim yok. Bu kabul olmadan E.6B.2 önerilmez.
+1. **Lenovo DEV kabulü — Gate L0 (tamamlanmadı)** ([plan](docs/plans/p1e6b1-lenovo-kabul.md)): araçlar geçici `wp-lenovo-l0` dalında (`main`'de yok). Lenovo envanteri: Windows 11 Pro 26H2; servis, süreç ve kurulum klasörü **yok**; veritabanı şema v1 (WAL). O-2 (soğuk yedek) onaylı; yedek betiği servissiz duruma uyarlandı ve sentetik CI'da doğrulandı (plan §3.6). Sıradaki adım: operatör yeni `backup-kindora-lenovo.ps1` ile Y-1 yedeğini alır ve çıktıyı bildirir. Kurulum (O-3), DEV / geçiş (O-4) ve testler (O-5…O-8) ayrı ayrı onay ister. Geliştirme makinesinden Lenovo'ya erişim yok. Bu kabul olmadan E.6B.2 önerilmez.
 2. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
 3. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
 
