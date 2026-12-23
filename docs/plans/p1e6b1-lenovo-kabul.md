@@ -1,6 +1,6 @@
 # P1.E.6B.1 — Lenovo DEV kabul planı (gerçek konsol kurtarma kabulü)
 
-> Durum: **Gate L0 hazırlığı sürüyor.** Lenovo'da henüz hiçbir şey çalıştırılmadı, kurulmadı, değiştirilmedi.
+> Durum: **Gate L0 tamamlanmadı.** Araçlar sentetik Windows CI'da doğrulandı (§3.6); Lenovo'da henüz hiçbir şey çalıştırılmadı, kurulmadı, değiştirilmedi. Gate L0, gerçek Lenovo envanteri doğrulanmadan tamamlanmış sayılmaz.
 > Bağlam: [ADR-0016 §23.7](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) — teknik CI kabulü PASS, gerçek konsol kurtarma kabulü **NOT RUN**.
 > Bu belge plan ve sonuç tablosudur; kurallar [AGENTS.md](../../AGENTS.md) içindedir.
 
@@ -69,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\inventory-kindora-lenovo.p
 
 Topladıkları: Windows sürümü/build; hesap türü; konsol oturumu ve kimliği; servis adı/hesabı/durumu/`binPath`; görev yapılandırması; kurulu dosyaların sürümü ve SHA-256'sı; şema sürümü; kurulum klasörü sahibi ve ACL'i; çalışan Kindora süreçleri; monitör sayısı / çözünürlük / DPI; IPC üzerinden agent durumu.
 
-**Durum: NOT RUN** (operatör çalıştıracak). Envanter sonucu gelmeden §3.2–§3.4 kesinleşmez ve DEV kurulumuna geçilmez.
+**Durum: Lenovo'da NOT RUN** (operatör çalıştıracak). Sentetik CI sonucu §3.6'da; yükseltilmemiş kabukta ve gerçek cihazda **sınanmadı**. Envanter sonucu gelmeden DEV kurulumuna geçilmez.
 
 ### 3.2 Yedekleme (Y-1 ve Y-2)
 
@@ -141,16 +141,69 @@ Ek olarak her testten **önce** zaman sınırlı bir dış temizleyici başlatı
 
 Test başlamadan önce açık tutulacaklar: bir yönetici PowerShell (5. yol hazır yazılmış) ve Görev Yöneticisi.
 
-### 3.5 Ön koşul denetim listesi
+### 3.5 Betikler, SHA-256 ve aktarım
+
+Geçici dal `wp-lenovo-l0`, commit `5a15e8a` (`main` değişmedi). Dosyalar depoda LF satır sonuyla ve yalnız ASCII'dir; karmalar bu hâl içindir (GitHub'dan ham dosya olarak indirildiğinde aynıdır).
+
+| Betik | Değiştirir mi | SHA-256 |
+|---|---|---|
+| `inventory-kindora-lenovo.ps1` | Hayır (salt okunur) | `3795593eb3e4f5495968394582e81cd4a41cdd202975f8509d318f301dad0c61` |
+| `backup-kindora-lenovo.ps1` | Servisi kısa süre durdurur; `C:\KindoraDevBackup` oluşturur (O-2) | `c1cc71570646bdcb297861b7965020a3143dafbe3628fcd71ff4bcb3f91a2433` |
+| `dev-mode-kindora-lenovo.ps1` | Servis `binPath`; v1 ise veritabanı geçişi (O-4) | `11dc208c93a7898ecc495744c238acae8337f1d4918e450af9f89362cbc958e8` |
+| `restore-kindora-lenovo.ps1` | Canlı veritabanını yedekle değiştirir (G-C, ayrı onay) | `bb98eb2f61ea878ee80755ad2afe16da9af55d203fa5de899ad151d6aa37bff4` |
+
+Lenovo'da çalıştırmadan önce karma denetimi:
+
+```powershell
+Get-FileHash .\inventory-kindora-lenovo.ps1 -Algorithm SHA256
+```
+
+### 3.6 Sentetik Windows CI doğrulaması (Lenovo kabulü değildir)
+
+İş akışı `windows-lenovo-l0` (yalnız `wp-lenovo-l0` dalında), betik [ci/p1e6b1-lenovo-tools.ps1](../../ci/p1e6b1-lenovo-tools.ps1): GitHub `windows-2022`, gerçek `NT AUTHORITY\LocalService` servisi, **sentetik veri**, Windows PowerShell 5.1 (envanter, `-Verify` ve `-Status` ayrıca PowerShell 7.6.11 ile).
+
+- [51365687029](https://github.com/mehmetakarim/Kindora/actions/runs/51365687029) (`3c4cb8e`): **FAIL** — 22 senaryodan 20 PASS, 2 FAIL. D-04 test beklentisi yanlıştı (yedeğin kendi yeniden başlatması sayılmamıştı). R-03 gerçek kusurdu: geri yüklemenin oluşturduğu `-wal` / `-shm` dosyalarını agent açamadı (`persistent=false`) — [NOTE-012](../solutions.md).
+- [51366711100](https://github.com/mehmetakarim/Kindora/actions/runs/51366711100) (`5a15e8a`, düzeltmeyle): **PASS** — 22 PASS, 2 NOT RUN. Yeniden çalıştırmanın geçmesi ilk FAIL kaydını silmez.
+
+| # | Senaryo | Sonuç (`5a15e8a`) |
+|---|---|---|
+| T-01 / T-02 | Dört betik yalnız ASCII; PowerShell 5.1 ve 7'de ayrıştırılıyor | PASS |
+| I-01 | Envanter, Kindora kurulu değilken (5.1); hiçbir şey değişmedi | PASS |
+| I-02 | Envanter, yükseltilmiş, kurulu, şema v1 — 5.1 ve 7: servis / hesap / `binPath` / SHA-256 / şema / sahip / IPC / monitör; ad ve SID maskeli; parmak izi (servis, PID, dosyalar, ACL, veri klasörü, görevler) değişmedi | PASS |
+| I-03 | Envanterden sonra agent veritabanını yeniden kalıcı açıyor | PASS |
+| I-04 | Envanter, **yükseltilmemiş** kabuktan | **NOT RUN** (çalıştırıcı hep yükseltilmiş) |
+| I-05 | Envanter, `\Kindora\` görevi ve çalışan helper varken | **NOT RUN** (sentetik ortamda kurulu değil) |
+| B-01 | Onay yazılmadan yedek: hiçbir şey değişmedi | PASS |
+| B-02 | Yedek, servis çalışırken: v1, `integrity_check` tamam, önceki bütün kayıtlar var; klasör yalnız yönetici; servis yeniden kalıcı | PASS |
+| B-03 | Yedek, servis durmuşken: içerik karması ve dosya karması canlıyla eşit | PASS |
+| B-04 | Bir baytı değişmiş / dosyası eksik / manifestsiz yedek doğrulamadan geçmiyor | PASS |
+| B-05 | `-wal` / `-shm` kalmış veritabanının yedeği (agent öldürüldü): WAL dahil, içerik canlıyla eşit, canlı dosyalar değişmedi | PASS |
+| D-01 | `-Status` salt okunur (5.1 ve 7) | PASS |
+| D-02 | `-Enable` reddediyor: yedek yok · bozuk yedek · v1 ve izin yok · 24 saatten eski yedek · DEV dosyası var · klasöre Users yazabiliyor · onay yok — her birinde `binPath` ve servis aynı | PASS |
+| D-03 | Geçiş yapılamıyor (agent yedeği yazamıyor → `DB_BACKUP_FAILED`, `reason=backup_failed`): veritabanı v1 ve sağlam, yarım dosya yok, bayraklar geri alındı | PASS |
+| D-04 | `-Enable` + doğrulanmış yedek: tek agent yedeği, tek v1 → v2 geçişi, önceki kayıtlar duruyor, geçiş bayrağı kaldırıldı, kısıtlama **uygulanmadı** | PASS |
+| D-05 | v2'de `-Enable` yinelenebilir: geçiş yok, yeni `.bak` yok | PASS |
+| D-06 | `-Disable` (G-A): bayraksız servis, v2'de kalıcı ölçüm, DEV dosyası silindi | PASS |
+| R-01 | Geri yükleme bozuk yedeği ve onaysız çalıştırmayı reddediyor | PASS |
+| R-02 | G-C: v2 verisi `replaced-…` altında sağlam saklandı; canlı içerik yedeğe eşit (v1); dosya sahibi korundu; agent kalıcı yazıyor | PASS |
+| R-03 | `-wal` / `-shm` içeren yedeğin geri yüklenmesi; agent betiğin oluşturduğu dosyaları açıp WAL'ı kurtarıyor | PASS (ilk çalıştırmada FAIL) |
+| R-04 | `-RestoreProgram`: program dosyaları yedeğe eşit, servis kalıcı | PASS |
+| Z-01 | Son envanter; bu araçlarla hiç kısıtlama uygulanmadı | PASS |
+
+Aynı iş akışında `cargo test -p restriction-store`: 25 test PASS (yedeğin WAL içeriğiyle tutarlı anlık görüntü olması, yedek hatasında yarım dosya kalmaması, geçiş ortasında hatada v1'in değişmemesi, v1 tablolarının satır / karma eşitliği).
+
+**Bu doğrulamanın kapsamadıkları (hepsi NOT RUN):** gerçek Lenovo; yükseltilmemiş kabuk; `\Kindora\` görevi ve çalışan helper; yayımlanmış P1.D ikilisi kuruluyken yedek ve `-Enable` reddi; aylar süren gerçek veriyle büyük veritabanı; Türkçe Windows; yedek sırasında güç kesintisi; değiştiren betiklerin PowerShell 7 ile çalıştırılması (yalnız ayrıştırma ve salt okunur kipler sınandı).
+
+### 3.7 Ön koşul denetim listesi
 
 | # | Ön koşul | Durum |
 |---|---|---|
 | P-1 | `HEAD` = `origin/main` = `e4e15ed`; 15 / 15 CI PASS | **PASS** (2026-12-23) |
 | P-2 | Envanter iki kipte alındı ve incelendi | NOT RUN |
 | P-3 | Hesap türü, konsol oturumu, tek monitör teyit edildi | NOT RUN |
-| P-4 | Yedek / DEV / geri dönüş betikleri Windows CI'da doğrulandı | NOT RUN (dal push'u onay ister) |
+| P-4 | Yedek / DEV / geri dönüş betikleri sentetik Windows CI'da doğrulandı | **PASS** (`5a15e8a`, §3.6) |
 | P-5 | Y-1 soğuk kopya alındı, karmalar eşit | NOT RUN (O-2) |
-| P-6 | Geri dönüş adımları bu belgede ve CI'da doğrulanmış | Taslak |
+| P-6 | Geri dönüş adımları bu belgede ve CI'da doğrulanmış | **PASS** (sentetik; Lenovo'da NOT RUN) |
 | P-7 | Kurulum klasörü sahibi / ACL'i P1.E.4 modeliyle uyumlu | NOT RUN (envanter) |
 | P-8 | Paket SHA-256'ları Lenovo'da eşleşti | NOT RUN |
 | P-9 | Kaydedilmemiş kullanıcı işi yok; masaüstü uygulaması kapalı | Her oturumda operatör |
@@ -161,7 +214,7 @@ Her biri ayrı, açık kullanıcı onayı ister; biri diğerini kapsamaz.
 
 | # | Adım | Neyi değiştirir |
 |---|---|---|
-| O-1 | Doğrulama betiklerini geçici dalda Windows CI'da çalıştırmak | Uzak depoya geçici dal (`main` değil) |
+| O-1 | Doğrulama betiklerini geçici dalda Windows CI'da çalıştırmak — **verildi (2026-12-23), yapıldı** | Uzak depoya geçici dal (`main` değil) |
 | O-2 | Y-1 soğuk kopya | Servis kısa süre durur; `C:\KindoraDevBackup` oluşur |
 | O-3 | `e4e15ed` ikililerinin kurulması | `C:\Program Files\KindoraDev` ikilileri, servis yeniden başlar |
 | O-4 | `--dev-restriction` (+ gerekiyorsa tek seferlik `--dev-restriction-migrate`) | Servis `binPath`; v1 ise veritabanı **v2'ye geçer** (geri alınamaz; dönüş yalnız yedekle) |
