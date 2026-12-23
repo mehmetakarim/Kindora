@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_session::surface::win32::{
-    start_with, SurfaceHandle, WINDOW_CLASS, WINDOW_HEIGHT, WINDOW_WIDTH,
+    primary_work_area, start_with, SurfaceHandle, WINDOW_CLASS, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use windows_session::surface::{
     Observation, StatusSource, SurfaceOptions, SurfaceState, INVISIBLE_DEADLINE, MAX_PROOF_AGE,
@@ -130,6 +130,11 @@ struct Rig {
 impl Rig {
     /// `stall_ui` / `stall_query`: takılma dosyası hangi iş parçacığını durdurur.
     fn start(name: &str, stall_ui: bool, stall_query: bool) -> Rig {
+        Rig::start_sized(name, stall_ui, stall_query, false)
+    }
+
+    /// `full_size`: P1.E.6B.1 tam boyutlu görünüm (yalnız DEV/CI bayrağı).
+    fn start_sized(name: &str, stall_ui: bool, stall_query: bool, full_size: bool) -> Rig {
         assert!(find_window().is_none(), "önceki testten pencere kalmış");
         let script = Arc::new(Mutex::new(Script::Free));
         let stall =
@@ -139,6 +144,7 @@ impl Rig {
             std::env::temp_dir().join(format!("kindora-e6a-{}-{name}.diag", std::process::id()));
         let _ = std::fs::remove_file(&diag);
         let opts = SurfaceOptions {
+            full_size,
             stall_ui: stall_ui.then(|| stall.clone()),
             stall_query: stall_query.then(|| stall.clone()),
             stall_diag: (stall_ui || stall_query).then(|| diag.clone()),
@@ -526,4 +532,118 @@ fn a_healthy_ui_loop_keeps_ticking_without_gaps() {
     assert!(m.gap_max_ms < 1_000, "{m:?}");
     assert_eq!(m.injected_stalls, 0);
     assert_eq!(m.gap_buckets[3] + m.gap_buckets[4], 0, "{m:?}");
+}
+
+// ---- P1.E.6B.1: tek monitörde, en üstte olmayan tam boyutlu görünüm ---------
+
+/// Tam boyutlu görünüm birincil monitörün çalışma alanını kaplar; `TOPMOST`
+/// değildir, odak almaz, başlık çubuğu ve kapatma düğmesi vardır; kullanıcı
+/// kapatabilir ve aynı kısıtlama için yeniden açılmaz.
+#[test]
+fn full_size_window_covers_the_primary_work_area_and_stays_harmless() {
+    let _serial = serial();
+    let rig = Rig::start_sized("full", false, false, true);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(find_window().is_none(), "FREE iken pencere yok");
+    // SAFETY: durum sorgusu.
+    let foreground_before = unsafe { GetForegroundWindow() };
+    let opened = rig.show(42);
+    println!("tam boyut açılma gecikmesi: {opened:?}");
+    rig.expect_state(SurfaceState::Visible, "beklenen durum");
+    let hwnd = find_window().unwrap();
+    let area = primary_work_area().expect("çalışma alanı okunamadı");
+    // SAFETY: kendi penceremizin özellikleri okunur.
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(ex & WS_EX_TOPMOST, 0, "pencere en üstte olmamalı");
+        assert_ne!(ex & WS_EX_NOACTIVATE, 0, "odak almamalı");
+        assert_eq!(style & WS_CAPTION, WS_CAPTION, "başlık çubuğu olmalı");
+        assert_ne!(style & WS_SYSMENU, 0, "kapatma düğmesi olmalı");
+        assert_eq!(style & WS_POPUP, 0, "çerçevesiz (popup) olmamalı");
+        let mut rc: RECT = std::mem::zeroed();
+        assert_ne!(GetWindowRect(hwnd, &mut rc), 0);
+        let got = (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        println!("tam boyut pencere {got:?}, çalışma alanı {area:?}");
+        assert_eq!(
+            got, area,
+            "pencere birincil monitörün çalışma alanını kaplamalı"
+        );
+        assert_ne!(GetForegroundWindow(), hwnd, "pencere odağı almamalı");
+        assert_eq!(
+            GetForegroundWindow(),
+            foreground_before,
+            "ön plandaki pencere değişmemeli"
+        );
+    }
+    assert!(responds(hwnd, Duration::from_millis(1_000)));
+    // Kalan süre her saniye yeniden çizilir; pencere yeniden oluşturulmaz.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(find_window(), Some(hwnd));
+    assert_eq!(rig.handle().stats().windows_created, 1);
+    let m = rig.handle().ui_metrics();
+    println!("tam boyut UI ölçümleri: {m:?}");
+    assert!(m.gap_max_ms < 1_000, "{m:?}");
+    // Kullanıcı normal yöntemle kapatır; aynı kısıtlama için yeniden açılmaz.
+    // SAFETY: kendi penceremize kapatma isteği.
+    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    wait("kapanmadı", Duration::from_secs(3), || {
+        find_window().is_none()
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        find_window().is_none(),
+        "aynı kısıtlama için yeniden açıldı"
+    );
+    assert_eq!(rig.handle().stats().windows_created, 1);
+    assert_eq!(rig.handle().stats().dismissed_by_user, 1);
+}
+
+/// Tam boyutlu görünümde de yalnız güvenilir `RESTRICTED` pencereyi açık tutar:
+/// diğer her durum pencereyi kaldırır (fail-open); bayraksız varsayılan normal
+/// boyuttur.
+#[test]
+fn full_size_window_fails_open_like_the_normal_window() {
+    let _serial = serial();
+    let rig = Rig::start_sized("fullopen", false, false, true);
+    let mut id = 100;
+    for (name, script) in [
+        ("FREE", Script::Free),
+        ("DISABLED", Script::Disabled),
+        ("UNAVAILABLE", Script::Unavailable),
+        ("UNSUPPORTED", Script::Unsupported),
+        ("agent kaybı", Script::Disconnected),
+        ("bayat anlık görüntü", Script::Stale),
+        ("geçersiz yanıt", Script::Invalid),
+    ] {
+        id += 1;
+        rig.show(id);
+        rig.set(script);
+        let t = wait(name, INVISIBLE_DEADLINE, || find_window().is_none());
+        println!("tam boyut, {name} → kapanış: {t:?}");
+        assert!(t < INVISIBLE_DEADLINE, "{name}: {t:?}");
+    }
+    // Dönem değişimi (agent yeniden başladı): eski pencere kalkar.
+    rig.show(200);
+    rig.set(Script::Restricted {
+        epoch: "bbbbbbbb",
+        id: 1,
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rig.handle().terminations(), 0);
+    drop(rig);
+    assert!(find_window().is_none());
+    // Bayraksız varsayılan: normal boyut.
+    let rig = Rig::start("fulldefault", false, false);
+    rig.show(42);
+    let hwnd = find_window().unwrap();
+    // SAFETY: kendi penceremizin özellikleri okunur.
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut rc);
+        assert_eq!(
+            (rc.right - rc.left, rc.bottom - rc.top),
+            (WINDOW_WIDTH, WINDOW_HEIGHT)
+        );
+    }
 }
