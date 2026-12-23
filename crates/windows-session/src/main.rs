@@ -28,6 +28,13 @@ Kullanım:
         pencere oluşturmaz; ekran sürecini başlatır, izler ve güvenilir durum
         yoksa ya da süreç yanıt vermezse sonlandırır. Agent'ın durumunu
         değiştirmez. Varsayılan kapalıdır.
+      --dev-surface-full-size: DEV/CI, yalnız --dev-restriction-surface ile.
+        Pencere BİRİNCİL monitörün çalışma alanını kaplar (görev çubuğu açıkta).
+      --dev-surface-all-monitors: DEV/CI, yalnız --dev-restriction-surface ile.
+        Etkin HER monitörün çalışma alanına ayrı bir pencere; monitör, ölçek,
+        çözünürlük veya görev çubuğu değişince pencereler yeniden yerleşir.
+        İki kipte de pencereler en üstte değildir, odak almaz, girdi
+        engellemez ve kapatılabilir (biri kapatılınca hepsi kapanır).
   kindora-helper surface
       Elle kullanım için değildir. Yalnız `activity --dev-restriction-surface`
       tarafından başlatılır; başka yolla başlatılırsa pencere oluşturmadan
@@ -83,6 +90,12 @@ fn parse(args: &[String], surface_role: bool) -> Result<Args, String> {
             "--dev-surface-stall-diag" => surface.stall_diag = Some(PathBuf::from(value()?)),
             // Yalnız DEV/CI: tek monitörde, en üstte olmayan tam boyutlu pencere.
             "--dev-surface-full-size" => surface.full_size = true,
+            // Yalnız DEV/CI: etkin her monitöre ayrı tam boyutlu pencere
+            // (P1.E.6B.2). TOPMOST değil, odak almaz, kapatılabilir.
+            "--dev-surface-all-monitors" => surface.all_monitors = true,
+            "--dev-surface-display-file" => {
+                surface.display_file = Some(PathBuf::from(value()?));
+            }
             #[cfg(unix)]
             "--socket" => cfg.socket_path = value()?.into(),
             other => return Err(format!("bilinmeyen argüman: {other}")),
@@ -92,7 +105,9 @@ fn parse(args: &[String], surface_role: bool) -> Result<Args, String> {
         && (surface.stall_ui.is_some()
             || surface.stall_query.is_some()
             || surface.stall_diag.is_some()
-            || surface.full_size)
+            || surface.full_size
+            || surface.all_monitors
+            || surface.display_file.is_some())
     {
         return Err("--dev-surface-* yalnız --dev-restriction-surface ile kullanılır".into());
     }

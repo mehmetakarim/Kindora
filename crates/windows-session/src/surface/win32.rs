@@ -6,7 +6,16 @@
 //! `WS_EX_NOACTIVATE` taşır (odak almaz); girdi okumaz, kanca kurmaz, başka
 //! pencereye veya sürece dokunmaz. Gerektiğinde oluşturulur, gizlenmesi
 //! gerektiğinde **yok edilir** (gizli pencere bırakılmaz).
+//!
+//! P1.E.6B.2 (ADR-0016 §24): "ekran" artık bir pencere **kümesidir**. Tam
+//! boyutlu kiplerde her pencere tek bir monitörün çalışma alanını kaplar;
+//! monitör düzeni değişince (bağlama/çıkarma, çözünürlük, ölçek, ana monitör,
+//! görev çubuğu) süreç yeniden başlatılmadan pencereler yeniden yerleştirilir.
+//! Küme tek bir birim gibi davranır: kanıt kaybında hepsi kalkar, kullanıcı
+//! birini kapatırsa hepsi kapanır, watchdog "herhangi biri görünür mü" diye
+//! bakar. Süreç monitör başına DPI farkındadır (Per-Monitor v2).
 
+use super::layout::{self, Mode, Monitor, Op, Target, BASE_DPI};
 use super::{
     render, render_full, watchdog_action, Controller, Desired, Observation, StatusSource,
     SurfaceOptions, Verdict, WatchdogAction, POLL_INTERVAL, UI_TICK, WATCHDOG_EXIT_CODE,
@@ -14,27 +23,35 @@ use super::{
 };
 use crate::log_event;
 use ipc_protocol::now_ms;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, InvalidateRect,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
+    CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+    EnumDisplayMonitors, FillRect, GetMonitorInfoW, GetObjectW, GetStockObject, InvalidateRect,
     SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, COLOR_WINDOW, DEFAULT_CHARSET,
-    DEFAULT_GUI_FONT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, HBRUSH, HDC, PAINTSTRUCT,
-    SRCCOPY, TRANSPARENT,
+    DEFAULT_GUI_FONT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, HBRUSH, HDC, HMONITOR,
+    LOGFONTW, MONITORINFO, MONITORINFOEXW, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, MSG, SPI_GETWORKAREA,
-    SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_OVERLAPPED, WS_SYSMENU,
+    GetWindowRect, IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT,
+    MONITORINFOF_PRIMARY, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 /// Pencere sınıfı (testler ve CI pencereyi bununla bulur).
@@ -47,13 +64,50 @@ const WM_FORCE_HIDE: u32 = WM_APP + 1;
 /// Test kancalarının bir takılmayı en çok sürdürebileceği süre.
 const MAX_STALL: Duration = Duration::from_secs(120);
 
+/// Pencere kaydı sayısı. Aynı anda en çok [`layout::MAX_WINDOWS`] pencere
+/// istenir; yeniden yerleşimde yeniler eskiler yok edilmeden oluşturulduğu
+/// için iki katı yer ayrılır.
+const SLOTS: usize = 2 * layout::MAX_WINDOWS;
+/// Ekran düzeni iletisi gelmese de düzenin yeniden okunma aralığı (ms).
+const LAYOUT_RECHECK_MS: u64 = 2_000;
+/// Düzenin yeniden okunma nedenleri (`Inner::layout_dirty` bitleri).
+const DIRTY_DISPLAY: u32 = 1;
+const DIRTY_SETTING: u32 = 2;
+const DIRTY_DPI: u32 = 4;
+
+/// Açık bir pencerenin kilitsiz okunan kaydı. `hwnd == 0`: boş.
+#[derive(Default)]
+struct Slot {
+    hwnd: AtomicIsize,
+    /// Pencerenin monitörünün DPI'ı (tam boyutlu görünümün yazı alt sınırı).
+    dpi: AtomicU32,
+    /// Tam boyutlu görünüm mü (bir monitörün çalışma alanını kaplıyor).
+    full: AtomicBool,
+}
+
+/// Çizilecek metinler: normal pencere tek blok, tam boyut altı blok.
+#[derive(Default, PartialEq, Eq)]
+struct Texts {
+    normal: Vec<u16>,
+    full: Vec<Vec<u16>>,
+}
+
 /// İş parçacıkları arasında paylaşılan durum.
 struct Inner {
     controller: Mutex<Controller>,
-    /// Çizilecek metin blokları (normal pencere: tek blok; tam boyut: altı).
-    text: Mutex<Vec<Vec<u16>>>,
-    /// Tam boyutlu görünüm (P1.E.6B.1; yalnız DEV/CI bayrağıyla).
-    full_size: bool,
+    text: Mutex<Texts>,
+    /// Görünüm: normal · birincil monitör (P1.E.6B.1) · her monitör (P1.E.6B.2).
+    mode: Mode,
+    /// Monitör düzeni benzetim dosyasından mı okunuyor (yalnız DEV/CI).
+    simulated: bool,
+    /// Benzetilen düzen; `None`: gerçek monitörler. Dosyayı yalnız
+    /// `surface-dev-flags` iş parçacığı okur; kilit yalnız kopyalamak için
+    /// tutulur (dosya okunurken tutulmaz).
+    sim: Mutex<Option<Arc<Vec<Monitor>>>>,
+    sim_gen: AtomicU64,
+    /// Pencere yordamının "düzen değişmiş olabilir" işareti (`DIRTY_*`).
+    layout_dirty: AtomicU32,
+    slots: [Slot; SLOTS],
     base: Instant,
     /// Watchdog'un kilitsiz okuduğu değerler. `proof_ms`: kanıtın alındığı an
     /// (`base`'ten beri ms) + 1; 0 = kanıt yok. `untrusted_since_ms`: kanıtın
@@ -61,7 +115,6 @@ struct Inner {
     proof_ms: AtomicU64,
     untrusted_since_ms: AtomicU64,
     ui_beat_ms: AtomicU64,
-    hwnd: AtomicIsize,
     shutdown: Arc<AtomicBool>,
     terminations: AtomicU64,
     /// DEV takılma bayrakları. Dosyaları yalnız `surface-dev-flags` iş
@@ -83,6 +136,10 @@ struct UiCounters {
     gap_max_ms: AtomicU64,
     step_max_us: AtomicU64,
     injected_stalls: AtomicU64,
+    layout_changes: AtomicU64,
+    monitor_windows_created: AtomicU64,
+    monitor_windows_moved: AtomicU64,
+    monitor_windows_destroyed: AtomicU64,
 }
 
 /// [`UiCounters`] anlık görüntüsü.
@@ -97,6 +154,12 @@ pub struct UiMetrics {
     pub step_max_us: u64,
     /// Test bayrağıyla bilerek takılan adım sayısı (dağılıma katılmaz).
     pub injected_stalls: u64,
+    /// Pencere kümesini değiştiren yeniden yerleşim sayısı (ilk açılış hariç).
+    pub layout_changes: u64,
+    /// Oluşturulan / yeniden yerleştirilen / yok edilen tekil pencereler.
+    pub monitor_windows_created: u64,
+    pub monitor_windows_moved: u64,
+    pub monitor_windows_destroyed: u64,
 }
 
 impl UiCounters {
@@ -114,6 +177,10 @@ impl UiCounters {
             gap_max_ms: l(&self.gap_max_ms),
             step_max_us: l(&self.step_max_us),
             injected_stalls: l(&self.injected_stalls),
+            layout_changes: l(&self.layout_changes),
+            monitor_windows_created: l(&self.monitor_windows_created),
+            monitor_windows_moved: l(&self.monitor_windows_moved),
+            monitor_windows_destroyed: l(&self.monitor_windows_destroyed),
         }
     }
 }
@@ -127,9 +194,79 @@ struct UiGap {
     lock_us: u64,
 }
 
+/// UI iş parçacığının sorgu iş parçacığına yazdırdığı kayıtlar.
+enum UiNote {
+    Gap(UiGap),
+    /// Pencere kümesi yeniden yerleştirildi.
+    Layout(Vec<(&'static str, String)>),
+}
+
 impl Inner {
     fn ms(&self) -> u64 {
         self.base.elapsed().as_millis() as u64
+    }
+
+    /// Açık pencereler (kilitsiz).
+    fn open_windows(&self) -> Vec<isize> {
+        self.slots
+            .iter()
+            .map(|s| s.hwnd.load(Ordering::SeqCst))
+            .filter(|h| *h != 0)
+            .collect()
+    }
+
+    /// İşletim sistemine göre kümeden **herhangi bir** pencere görünür mü.
+    fn any_visible(&self) -> bool {
+        self.slots.iter().any(|s| {
+            let h = s.hwnd.load(Ordering::SeqCst);
+            // SAFETY: yalnız durum sorgusu; ileti göndermez, bloke olmaz.
+            h != 0 && unsafe { IsWindowVisible(h as HWND) } != 0
+        })
+    }
+
+    fn slot_of(&self, hwnd: HWND) -> Option<&Slot> {
+        let h = hwnd as isize;
+        (h != 0)
+            .then(|| {
+                self.slots
+                    .iter()
+                    .find(|s| s.hwnd.load(Ordering::SeqCst) == h)
+            })
+            .flatten()
+    }
+
+    /// Pencereyi kaydeder; boş kayıt yoksa `false`.
+    fn register(&self, hwnd: HWND, target: &Target) -> bool {
+        for s in &self.slots {
+            if s.hwnd
+                .compare_exchange(0, hwnd as isize, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                s.dpi.store(target.dpi, Ordering::SeqCst);
+                s.full.store(target.is_full(), Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Kaydı siler. Dönüş: bu pencere kayıtlıydı ve **başka pencere kalmadı**.
+    fn unregister(&self, hwnd: HWND) -> bool {
+        match self.slot_of(hwnd) {
+            Some(s) => {
+                s.hwnd.store(0, Ordering::SeqCst);
+                self.open_windows().is_empty()
+            }
+            None => false,
+        }
+    }
+}
+
+/// Kümedeki bütün pencereleri yok eder (yalnız UI iş parçacığından çağrılır).
+fn destroy_all(inner: &Inner) {
+    for h in inner.open_windows() {
+        // SAFETY: kendi penceremiz, bu iş parçacığında oluşturuldu.
+        unsafe { DestroyWindow(h as HWND) };
     }
 }
 
@@ -148,11 +285,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_PAINT => {
             let inner = current();
-            let blocks = inner
+            let (full, dpi) = inner
                 .as_ref()
-                .and_then(|i| i.text.lock().ok().map(|t| t.clone()))
+                .and_then(|i| i.slot_of(hwnd))
+                .map_or((false, BASE_DPI), |s| {
+                    (s.full.load(Ordering::SeqCst), s.dpi.load(Ordering::SeqCst))
+                });
+            let (normal, blocks) = inner
+                .as_ref()
+                .and_then(|i| {
+                    i.text
+                        .lock()
+                        .ok()
+                        .map(|t| (t.normal.clone(), t.full.clone()))
+                })
                 .unwrap_or_default();
-            let full = inner.is_some_and(|i| i.full_size);
             // SAFETY: standart boyama; yapılar bu çağrı boyunca yaşar.
             unsafe {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -160,58 +307,152 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
                 if full {
-                    paint_full(hdc, &rc, &blocks);
+                    paint_full(hdc, &rc, &blocks, dpi);
                 } else {
-                    rc.left += 16;
-                    rc.top += 14;
-                    rc.right -= 16;
-                    SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
-                    SetBkMode(hdc, TRANSPARENT as _);
-                    if let Some(text) = blocks.first().filter(|t| t.len() > 1) {
-                        DrawTextW(
-                            hdc,
-                            text.as_ptr(),
-                            (text.len() - 1) as i32,
-                            &mut rc,
-                            DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-                        );
-                    }
+                    paint_normal(hdc, rc, &normal, GetDpiForWindow(hwnd));
                 }
                 EndPaint(hwnd, &ps);
             }
             0
         }
         // Tam boyutta arka planı boyama kendisi çizer (titreme olmasın).
-        WM_ERASEBKGND if current().is_some_and(|i| i.full_size) => 1,
-        // Kullanıcı pencereyi kapattı: yalnız pencere kapanır; agent'ın
-        // kısıtlama durumuna dokunulmaz.
+        WM_ERASEBKGND
+            if current().is_some_and(|i| {
+                i.slot_of(hwnd)
+                    .is_some_and(|s| s.full.load(Ordering::SeqCst))
+            }) =>
+        {
+            1
+        }
+        // Kullanıcı bir pencereyi kapattı: küme tek birimdir, **bütün**
+        // pencereler kapanır (geride gözetimi belirsiz pencere kalmaz).
+        // Agent'ın kısıtlama durumuna dokunulmaz.
         WM_CLOSE => {
-            if let Some(i) = current() {
-                if let Ok(mut c) = i.controller.lock() {
-                    c.dismissed_by_user();
+            match current() {
+                Some(i) => {
+                    if let Ok(mut c) = i.controller.lock() {
+                        c.dismissed_by_user();
+                    }
+                    log_event(
+                        "surface_dismissed_by_user",
+                        &[("windows", i.open_windows().len().to_string())],
+                    );
+                    destroy_all(&i);
                 }
-                log_event("surface_dismissed_by_user", &[]);
+                // SAFETY: kendi penceremiz.
+                None => unsafe {
+                    DestroyWindow(hwnd);
+                },
             }
-            // SAFETY: kendi penceremiz.
-            unsafe { DestroyWindow(hwnd) };
             0
         }
         WM_FORCE_HIDE => {
-            // SAFETY: kendi penceremiz.
-            unsafe { DestroyWindow(hwnd) };
+            match current() {
+                Some(i) => destroy_all(&i),
+                // SAFETY: kendi penceremiz.
+                None => unsafe {
+                    DestroyWindow(hwnd);
+                },
+            }
             0
         }
         WM_DESTROY => {
             if let Some(i) = current() {
-                i.hwnd.store(0, Ordering::SeqCst);
-                if let Ok(mut c) = i.controller.lock() {
-                    c.window_hidden();
+                // Yalnız kümenin **son** penceresi kalkınca "ekran kapandı".
+                if i.unregister(hwnd) {
+                    if let Ok(mut c) = i.controller.lock() {
+                        c.window_hidden();
+                    }
+                }
+            }
+            0
+        }
+        // Ekran düzeni değişmiş olabilir: yalnız işaret konur; düzen sonraki UI
+        // adımında (en çok 200 ms) yeniden okunur ve uygulanır.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if let Some(i) = current() {
+                let bit = if msg == WM_DISPLAYCHANGE {
+                    DIRTY_DISPLAY
+                } else {
+                    DIRTY_SETTING
+                };
+                i.layout_dirty.fetch_or(bit, Ordering::SeqCst);
+            }
+            // SAFETY: Windows'un verdiği parametrelerle varsayılan işleyici.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_DPICHANGED => {
+            let full = current().is_some_and(|i| {
+                i.layout_dirty.fetch_or(DIRTY_DPI, Ordering::SeqCst);
+                i.slot_of(hwnd)
+                    .is_some_and(|s| s.full.load(Ordering::SeqCst))
+            });
+            // Tam boyutlu pencereyi yerleşim konumlandırır. Normal pencere
+            // Windows'un önerdiği (yeni ölçeğe göre) dikdörtgene alınır.
+            if !full && lparam != 0 {
+                // SAFETY: WM_DPICHANGED'de lparam önerilen RECT'i gösterir.
+                unsafe {
+                    let r = &*(lparam as *const RECT);
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                    );
+                    InvalidateRect(hwnd, std::ptr::null(), 1);
                 }
             }
             0
         }
         // SAFETY: Windows'un verdiği parametrelerle varsayılan işleyici.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Normal boyutlu pencerenin metni. %100 ölçekte sistem yazı tipi olduğu gibi
+/// kullanılır; başka ölçekte aynı yazı tipi DPI oranında büyütülür.
+///
+/// # Safety
+/// `hdc` geçerli bir boyama bağlamı olmalıdır.
+unsafe fn paint_normal(hdc: HDC, mut rc: RECT, text: &[u16], dpi: u32) {
+    rc.left += layout::scale(16, dpi);
+    rc.top += layout::scale(14, dpi);
+    rc.right -= layout::scale(16, dpi);
+    // SAFETY: oluşturulan yazı tipi bu işlev içinde seçilir, bırakılır, silinir.
+    unsafe {
+        let stock = GetStockObject(DEFAULT_GUI_FONT);
+        let mut scaled = std::ptr::null_mut();
+        if dpi != BASE_DPI && dpi != 0 {
+            let mut lf: LOGFONTW = std::mem::zeroed();
+            let got = GetObjectW(
+                stock,
+                std::mem::size_of::<LOGFONTW>() as i32,
+                &mut lf as *mut LOGFONTW as *mut core::ffi::c_void,
+            );
+            if got != 0 {
+                lf.lfHeight = layout::scale(lf.lfHeight, dpi);
+                lf.lfWidth = 0;
+                scaled = CreateFontIndirectW(&lf);
+            }
+        }
+        let old = SelectObject(hdc, if scaled.is_null() { stock } else { scaled });
+        SetBkMode(hdc, TRANSPARENT as _);
+        if text.len() > 1 {
+            DrawTextW(
+                hdc,
+                text.as_ptr(),
+                (text.len() - 1) as i32,
+                &mut rc,
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+            );
+        }
+        SelectObject(hdc, old);
+        if !scaled.is_null() {
+            DeleteObject(scaled);
+        }
     }
 }
 
@@ -232,7 +473,8 @@ const FULL_DEV: u32 = rgb(0x8A, 0x5A, 0x0C);
 /// Tam boyutlu görünümün blok yerleşimi: (üst, alt) istemci yüksekliğinin
 /// binde biri; yazı yüksekliği istemci yüksekliğinin binde biri (en az piksel);
 /// kalınlık; renk. Sıra [`super::FullText::blocks`] ile aynıdır. Yazı boyutu
-/// pencere yüksekliğiyle ölçeklenir; hareket (animasyon) yoktur.
+/// pencere yüksekliğiyle ölçeklenir, alt sınırı monitörün DPI'ıyla
+/// ([`layout::full_font_px`]); hareket (animasyon) yoktur.
 const FULL_LAYOUT: [(i32, i32, i32, i32, i32, u32); 6] = [
     (20, 80, 26, 14, 600, FULL_DEV),
     (150, 290, 110, 40, 700, FULL_PRIMARY),
@@ -246,7 +488,7 @@ const FULL_LAYOUT: [(i32, i32, i32, i32, i32, u32); 6] = [
 ///
 /// # Safety
 /// `hdc` geçerli bir boyama bağlamı olmalıdır.
-unsafe fn paint_full(hdc: HDC, rc: &RECT, blocks: &[Vec<u16>]) {
+unsafe fn paint_full(hdc: HDC, rc: &RECT, blocks: &[Vec<u16>], dpi: u32) {
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
     if w <= 0 || h <= 0 {
         return;
@@ -273,7 +515,7 @@ unsafe fn paint_full(hdc: HDC, rc: &RECT, blocks: &[Vec<u16>]) {
             if text.len() <= 1 {
                 continue;
             }
-            let px = (h * size / 1000).max(min_px);
+            let px = layout::full_font_px(h, size, min_px, dpi);
             let font = CreateFontW(
                 -px,
                 0,
@@ -362,26 +604,113 @@ pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
     ))
 }
 
+/// Süreci monitör başına DPI farkında yapar (Per-Monitor v2): koordinatlar
+/// gerçek pikseldir, başlık çubuğu ve kapatma düğmesi her monitörün ölçeğinde
+/// çizilir. Süreçte bir kez denenir; farkındalık zaten ayarlıysa değişmez.
+fn ensure_dpi_awareness() -> &'static str {
+    static RESULT: OnceLock<&'static str> = OnceLock::new();
+    RESULT.get_or_init(|| {
+        // SAFETY: parametre sabit bir bağlam değeridir.
+        let ok =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if ok != 0 {
+            "per_monitor_v2"
+        } else {
+            "unchanged"
+        }
+    })
+}
+
+unsafe extern "system" fn monitor_cb(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _clip: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
+    // SAFETY: `data`, `real_monitors` içindeki vektörün işaretçisidir ve
+    // EnumDisplayMonitors çağrısı boyunca yaşar; yapı boyutu ayarlanır.
+    unsafe {
+        let out = &mut *(data as *mut Vec<Monitor>);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
+            let (mut dx, mut dy) = (0u32, 0u32);
+            let dpi = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 {
+                dx
+            } else {
+                BASE_DPI
+            };
+            let len = info
+                .szDevice
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(info.szDevice.len());
+            let w = info.monitorInfo.rcWork;
+            out.push(Monitor {
+                name: String::from_utf16_lossy(&info.szDevice[..len]),
+                work: layout::Rect {
+                    x: w.left,
+                    y: w.top,
+                    w: w.right - w.left,
+                    h: w.bottom - w.top,
+                },
+                dpi,
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+    }
+    1
+}
+
+/// Windows'un bildirdiği etkin monitörler ve çalışma alanları. Sayım hiçbir
+/// şey döndürmezse birincil çalışma alanı tek monitör olarak denenir; o da
+/// okunamazsa liste boştur (çağıran normal boyutlu pencereye düşer).
+pub fn real_monitors() -> Vec<Monitor> {
+    let mut out: Vec<Monitor> = Vec::new();
+    // SAFETY: geri çağırma yalnız bu çağrı sırasında, bu iş parçacığında çalışır.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(monitor_cb),
+            &mut out as *mut Vec<Monitor> as LPARAM,
+        );
+    }
+    if out.is_empty() {
+        if let Some((x, y, w, h)) = primary_work_area() {
+            out.push(Monitor {
+                name: layout::KEY_PRIMARY.into(),
+                work: layout::Rect { x, y, w, h },
+                dpi: BASE_DPI,
+                primary: true,
+            });
+        }
+    }
+    out
+}
+
 /// Pencereyi oluşturur; **göstermez**. Çağıran önce kaydı günceller, sonra
 /// [`show_window`] ile gösterir: pencereyi görünür bulan herkes tutarlı bir
 /// iç durum görür.
 ///
-/// `full_size`: pencere yalnız **birincil** monitörün çalışma alanını kaplar.
-/// İki görünümde de biçem aynıdır: başlık çubuğu ve kapatma düğmesi vardır,
-/// `WS_EX_TOPMOST` yoktur, `WS_EX_NOACTIVATE` vardır (odak almaz). Çalışma
-/// alanı okunamazsa normal boyut kullanılır (ekranı kaplamaz: güvenli yön).
-fn create_window(full_size: bool) -> HWND {
+/// Hedefin dikdörtgeni varsa pencere tam olarak o çalışma alanını kaplar
+/// (tek monitör; görev çubuğu açıkta kalır); yoksa normal boyutludur. İki
+/// görünümde de biçem aynıdır: başlık çubuğu ve kapatma düğmesi vardır,
+/// `WS_EX_TOPMOST` yoktur, `WS_EX_NOACTIVATE` vardır (odak almaz).
+fn create_window(target: &Target) -> HWND {
     let class = wide(WINDOW_CLASS);
-    let area = full_size.then(primary_work_area).flatten();
-    let title = wide(if area.is_some() {
+    let title = wide(if target.is_full() {
         WINDOW_TITLE_FULL
     } else {
         WINDOW_TITLE
     });
-    let (x, y, w, h) = area.unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT, WINDOW_WIDTH, WINDOW_HEIGHT));
+    let (x, y, w, h) = target.rect.map_or(
+        (CW_USEDEFAULT, CW_USEDEFAULT, WINDOW_WIDTH, WINDOW_HEIGHT),
+        |r| (r.x, r.y, r.w, r.h),
+    );
     // SAFETY: dizeler çağrı boyunca yaşar; üst pencere ve menü yok.
     unsafe {
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
             class.as_ptr(),
             title.as_ptr(),
@@ -394,8 +723,41 @@ fn create_window(full_size: bool) -> HWND {
             std::ptr::null_mut(),
             GetModuleHandleW(std::ptr::null()),
             std::ptr::null(),
-        )
+        );
+        // Normal pencere, açıldığı monitörün ölçeğine getirilir (%100'de aynı).
+        if !hwnd.is_null() && !target.is_full() {
+            let dpi = GetDpiForWindow(hwnd);
+            if dpi != 0 && dpi != BASE_DPI {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    layout::scale(WINDOW_WIDTH, dpi),
+                    layout::scale(WINDOW_HEIGHT, dpi),
+                    SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                );
+            }
+        }
+        hwnd
     }
+}
+
+/// Pencerenin ekrandaki dikdörtgeni.
+fn window_rect(hwnd: HWND) -> Option<layout::Rect> {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: çıktı işaretçisi geçerli.
+    (unsafe { GetWindowRect(hwnd, &mut rc) } != 0).then_some(layout::Rect {
+        x: rc.left,
+        y: rc.top,
+        w: rc.right - rc.left,
+        h: rc.bottom - rc.top,
+    })
 }
 
 /// Pencereyi odak almadan gösterir.
@@ -428,9 +790,12 @@ const DEV_FLAG_POLL: Duration = Duration::from_millis(50);
 /// `stall_diag` dosyası varken bu iş parçacığının kendisi takılır (yavaş veya
 /// donmuş dosya sistemi / tanılama benzetimi): atomikler güncellenmez, UI ve
 /// sorgu iş parçacıkları bundan etkilenmemelidir.
-fn dev_flags_thread(inner: Arc<Inner>, opts: SurfaceOptions) {
+fn dev_flags_thread(inner: Arc<Inner>, opts: SurfaceOptions, mut display_seen: Option<String>) {
     let exists = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| p.exists());
     while !inner.shutdown.load(Ordering::SeqCst) {
+        if let Some(path) = &opts.display_file {
+            load_display_file(&inner, path, &mut display_seen);
+        }
         if exists(&opts.stall_diag) {
             log_event("surface_diag_stall_started", &[]);
             let started = Instant::now();
@@ -455,14 +820,161 @@ fn dev_flags_thread(inner: Arc<Inner>, opts: SurfaceOptions) {
     }
 }
 
+/// Yalnız DEV/CI: monitör benzetim dosyasını okur; içerik değiştiyse düzeni
+/// değiştirir. UI iş parçacığından **çağrılmaz**; dosya okunurken kilit
+/// tutulmaz. `seen`: son okunan içerik (`None`: dosya yoktu).
+fn load_display_file(inner: &Inner, path: &std::path::Path, seen: &mut Option<String>) {
+    let text = std::fs::read_to_string(path).ok();
+    if text == *seen && inner.sim_gen.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let (next, status) = match &text {
+        None => (None, "absent_using_real_monitors".to_string()),
+        Some(t) => match layout::parse_display_file(t) {
+            Ok(m) => {
+                let n = m.len();
+                (Some(Arc::new(m)), format!("simulated:{n}"))
+            }
+            Err(e) => (None, format!("invalid_using_real_monitors:{e}")),
+        },
+    };
+    *seen = text;
+    if let Ok(mut sim) = inner.sim.lock() {
+        *sim = next;
+    }
+    inner.sim_gen.fetch_add(1, Ordering::SeqCst);
+    log_event("surface_display_file", &[("status", status)]);
+}
+
+/// UI iş parçacığının pencere kümesi.
+struct Win {
+    hwnd: HWND,
+    target: Target,
+}
+
+#[derive(Default)]
+struct UiState {
+    wins: Vec<Win>,
+    /// Önceki adımın anı.
+    last_tick: u64,
+    /// Düzenin son okunduğu an ve o andaki benzetim sürümü.
+    last_layout_ms: u64,
+    sim_gen: u64,
+}
+
+/// Şu anki monitörler ve "hiç monitör yoksa pencere de olmasın mı" (yalnız
+/// benzetilen düzen için doğru).
+fn current_monitors(inner: &Inner) -> (Vec<Monitor>, bool) {
+    if inner.simulated {
+        if let Some(m) = inner.sim.lock().ok().and_then(|s| s.clone()) {
+            return (m.as_ref().clone(), true);
+        }
+    }
+    (real_monitors(), false)
+}
+
+/// Pencere kümesini monitör düzenine getirir. Dönüş: bu adımda oluşturulan
+/// (henüz gösterilmemiş) pencereler ve kayıt alanları (değişiklik yoksa boş).
+fn apply_layout(
+    inner: &Inner,
+    ui: &mut UiState,
+    force: bool,
+) -> (Vec<HWND>, Vec<(&'static str, String)>) {
+    let (monitors, allow_empty) = current_monitors(inner);
+    let wanted = layout::targets(inner.mode, &monitors, allow_empty);
+    let existing: Vec<Target> = ui.wins.iter().map(|w| w.target.clone()).collect();
+    let (mut created, mut moved, mut destroyed, mut failed) = (Vec::new(), 0u64, 0u64, 0u64);
+    for op in layout::plan(&existing, &wanted, force) {
+        match op {
+            Op::Create(target) => {
+                let hwnd = create_window(&target);
+                if hwnd.is_null() {
+                    failed += 1;
+                    continue;
+                }
+                if !inner.register(hwnd, &target) {
+                    // SAFETY: az önce bu iş parçacığında oluşturulan pencere.
+                    unsafe { DestroyWindow(hwnd) };
+                    failed += 1;
+                    continue;
+                }
+                created.push(hwnd);
+                ui.wins.push(Win { hwnd, target });
+            }
+            Op::Move { index, target } => {
+                let win = &mut ui.wins[index];
+                let mut changed = win.target != target;
+                if let Some(r) = target.rect {
+                    if window_rect(win.hwnd) != Some(r) {
+                        changed = true;
+                        // Yalnız konum ve boyut: sıra (Z) ve odak değişmez.
+                        // SAFETY: kendi penceremiz, bu iş parçacığında oluşturuldu.
+                        unsafe {
+                            SetWindowPos(
+                                win.hwnd,
+                                std::ptr::null_mut(),
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                            );
+                        }
+                    }
+                }
+                if let Some(slot) = inner.slot_of(win.hwnd) {
+                    slot.dpi.store(target.dpi, Ordering::SeqCst);
+                    slot.full.store(target.is_full(), Ordering::SeqCst);
+                }
+                win.target = target;
+                if changed {
+                    moved += 1;
+                    // SAFETY: kendi penceremiz; tümü yeniden boyanır.
+                    unsafe { InvalidateRect(win.hwnd, std::ptr::null(), 0) };
+                }
+            }
+            Op::Destroy { index } => {
+                let win = ui.wins.remove(index);
+                // SAFETY: kendi penceremiz, bu iş parçacığında oluşturuldu.
+                unsafe { DestroyWindow(win.hwnd) };
+                destroyed += 1;
+            }
+        }
+    }
+    let c = &inner.ui;
+    c.monitor_windows_created
+        .fetch_add(created.len() as u64, Ordering::Relaxed);
+    c.monitor_windows_moved.fetch_add(moved, Ordering::Relaxed);
+    c.monitor_windows_destroyed
+        .fetch_add(destroyed, Ordering::Relaxed);
+    if created.is_empty() && moved == 0 && destroyed == 0 && failed == 0 {
+        return (created, Vec::new());
+    }
+    let fields = vec![
+        ("mode", inner.mode.as_str().to_string()),
+        (
+            "source",
+            if allow_empty { "simulated" } else { "windows" }.to_string(),
+        ),
+        ("monitors", monitors.len().to_string()),
+        ("windows", ui.wins.len().to_string()),
+        ("created", created.len().to_string()),
+        ("moved", moved.to_string()),
+        ("destroyed", destroyed.to_string()),
+        ("failed", failed.to_string()),
+        ("layout", layout::describe(&wanted)),
+    ];
+    (created, fields)
+}
+
 /// UI adımları arasındaki bu süreyi aşan boşluk tanılama için kaydedilir.
 const UI_GAP_LOG_MS: u64 = 1000;
 
 /// UI iş parçacığının bir adımı: kararı uygular.
 ///
-/// Bu adımda dosya sistemi çağrısı ve kayıt yazımı **yoktur** (yalnız pencere
-/// durumu değiştiğinde bir satır yazılır). `last_tick`: önceki adımın anı.
-fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sender<UiGap>) {
+/// Bu adımda dosya sistemi çağrısı **yoktur**; kayıt yalnız ekran açılıp
+/// kapandığında yazılır (yeniden yerleşim kayıtlarını sorgu iş parçacığı yazar).
+fn ui_tick(inner: &Inner, ui: &mut UiState, notes: &mpsc::Sender<UiNote>) {
     let entered = inner.ms();
     let step_started = Instant::now();
     let injected = stalled(&inner.stall_ui, &inner.shutdown);
@@ -471,10 +983,8 @@ fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sen
         log_event("surface_ui_stall_ended", &[]);
     }
     inner.ui_beat_ms.store(inner.ms(), Ordering::SeqCst);
-    // Pencere, pencere yordamında (kullanıcı / watchdog) yok edilmiş olabilir.
-    if inner.hwnd.load(Ordering::SeqCst) == 0 {
-        *hwnd = std::ptr::null_mut();
-    }
+    // Pencereler, pencere yordamında (kullanıcı / watchdog) yok edilmiş olabilir.
+    ui.wins.retain(|w| inner.slot_of(w.hwnd).is_some());
     let now = Instant::now();
     let lock_started = Instant::now();
     let desired = match inner.controller.lock() {
@@ -483,10 +993,10 @@ fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sen
     };
     let lock_us = lock_started.elapsed().as_micros() as u64;
     // Ölçüm: adım aralığı ve adımın buraya kadarki süresi (yalnız atomikler).
-    let prev = std::mem::replace(last_tick, entered);
+    let prev = std::mem::replace(&mut ui.last_tick, entered);
     if injected {
         // Bilerek takılan adım ve ondan sonraki aralık dağılıma katılmaz.
-        *last_tick = inner.ms();
+        ui.last_tick = inner.ms();
     } else {
         let step_us = step_started.elapsed().as_micros() as u64;
         inner.ui.ticks.fetch_add(1, Ordering::Relaxed);
@@ -501,81 +1011,118 @@ fn ui_tick(inner: &Inner, hwnd: &mut HWND, last_tick: &mut u64, gaps: &mpsc::Sen
             inner.ui.gap_max_ms.fetch_max(gap, Ordering::Relaxed);
             if gap > UI_GAP_LOG_MS {
                 // Kaydı sorgu iş parçacığı yazar; gönderme bloke olmaz.
-                let _ = gaps.send(UiGap {
+                let _ = notes.send(UiNote::Gap(UiGap {
                     at_ms: now_ms(),
                     gap_ms: gap,
                     step_us,
                     lock_us,
-                });
+                }));
             }
         }
     }
     match desired {
         Desired::Show(view) => {
-            let text: Vec<Vec<u16>> = if inner.full_size {
-                render_full(&view)
+            let text = Texts {
+                normal: wide(&render(&view)),
+                full: render_full(&view)
                     .blocks()
                     .iter()
                     .map(|b| wide(b))
-                    .collect()
-            } else {
-                vec![wide(&render(&view))]
+                    .collect(),
             };
             let changed = inner.text.lock().is_ok_and(|mut t| {
                 let changed = *t != text;
                 *t = text;
                 changed
             });
-            if hwnd.is_null() {
-                let created = create_window(inner.full_size);
-                if created.is_null() {
-                    log_event(
-                        "surface_window_failed",
-                        &[("error", std::io::Error::last_os_error().to_string())],
-                    );
-                    return;
-                }
-                *hwnd = created;
-                inner.hwnd.store(created as isize, Ordering::SeqCst);
-                let created_n = inner.controller.lock().map_or(0, |mut c| {
-                    c.window_shown();
-                    c.stats.windows_created
-                });
-                show_window(created);
-                log_event(
-                    "surface_shown",
-                    &[
+            // Düzen: ilk açılışta, ekran değişikliği bildiriminde, benzetim
+            // dosyası değişince ve seyrek aralıkla yeniden okunur.
+            let dirty = inner.layout_dirty.swap(0, Ordering::SeqCst);
+            let sim_gen = inner.sim_gen.load(Ordering::SeqCst);
+            let sim_changed = sim_gen != ui.sim_gen;
+            let first = ui.wins.is_empty();
+            let periodic = entered.saturating_sub(ui.last_layout_ms) >= LAYOUT_RECHECK_MS;
+            let mut fresh: Vec<HWND> = Vec::new();
+            if first || dirty != 0 || sim_changed || periodic {
+                ui.sim_gen = sim_gen;
+                ui.last_layout_ms = entered;
+                let (created, mut fields) = apply_layout(inner, ui, dirty != 0 || sim_changed);
+                fresh = created;
+                if first && !fresh.is_empty() {
+                    let created_n = inner.controller.lock().map_or(0, |mut c| {
+                        c.window_shown();
+                        c.stats.windows_created
+                    });
+                    for h in &fresh {
+                        show_window(*h);
+                    }
+                    let full = ui.wins.iter().any(|w| w.target.is_full());
+                    let mut shown = vec![
                         ("request_id", view.request_id.to_string()),
                         ("remaining_ms", view.remaining_ms.to_string()),
                         ("snapshot_age_ms", view.snapshot_age_ms.to_string()),
                         ("windows_created", created_n.to_string()),
-                        (
-                            "size",
-                            if inner.full_size { "full" } else { "normal" }.into(),
-                        ),
-                    ],
-                );
-            } else if changed {
-                // SAFETY: kendi penceremiz; tüm istemci alanı yeniden boyanır.
-                // Tam boyutta arka plan silinmez (boyama tek seferde aktarır).
-                unsafe { InvalidateRect(*hwnd, std::ptr::null(), i32::from(!inner.full_size)) };
+                        ("size", if full { "full" } else { "normal" }.into()),
+                    ];
+                    shown.append(&mut fields);
+                    log_event("surface_shown", &shown);
+                } else if !fields.is_empty() {
+                    for h in &fresh {
+                        show_window(*h);
+                    }
+                    let reason = if dirty & DIRTY_DISPLAY != 0 {
+                        "display_change"
+                    } else if dirty & DIRTY_DPI != 0 {
+                        "dpi_change"
+                    } else if dirty & DIRTY_SETTING != 0 {
+                        "setting_change"
+                    } else if sim_changed {
+                        "simulated_change"
+                    } else if first {
+                        "no_window"
+                    } else {
+                        "periodic_check"
+                    };
+                    // Pencere açılamadıysa her adımda kayıt üretilmez.
+                    if !(first && fresh.is_empty() && ui.wins.is_empty() && !sim_changed) {
+                        inner.ui.layout_changes.fetch_add(1, Ordering::Relaxed);
+                        fields.insert(0, ("reason", reason.to_string()));
+                        let _ = notes.send(UiNote::Layout(fields));
+                    }
+                }
+            }
+            if changed {
+                for w in &ui.wins {
+                    if fresh.contains(&w.hwnd) {
+                        continue;
+                    }
+                    // SAFETY: kendi penceremiz; tüm istemci alanı yeniden boyanır.
+                    // Tam boyutta arka plan silinmez (boyama tek seferde aktarır).
+                    unsafe {
+                        InvalidateRect(w.hwnd, std::ptr::null(), i32::from(!w.target.is_full()))
+                    };
+                }
             }
         }
         Desired::Hide(reason) => {
-            if !hwnd.is_null() {
-                // SAFETY: kendi penceremiz, bu iş parçacığında oluşturuldu.
-                unsafe { DestroyWindow(*hwnd) };
-                *hwnd = std::ptr::null_mut();
-                log_event("surface_hidden", &[("reason", reason)]);
+            if !ui.wins.is_empty() {
+                let n = ui.wins.len();
+                for w in ui.wins.drain(..) {
+                    // SAFETY: kendi penceremiz, bu iş parçacığında oluşturuldu.
+                    unsafe { DestroyWindow(w.hwnd) };
+                }
+                log_event(
+                    "surface_hidden",
+                    &[("reason", reason), ("windows", n.to_string())],
+                );
             }
         }
     }
 }
 
-fn ui_thread(inner: Arc<Inner>, gaps: mpsc::Sender<UiGap>) {
+fn ui_thread(inner: Arc<Inner>, notes: mpsc::Sender<UiNote>) {
     register_class();
-    let mut hwnd: HWND = std::ptr::null_mut();
-    let mut last_tick = 0u64;
+    let mut ui = UiState::default();
     // SAFETY: iş parçacığı zamanlayıcısı (pencere yok) ve standart ileti döngüsü.
     unsafe {
         let timer = SetTimer(std::ptr::null_mut(), 0, UI_TICK.as_millis() as u32, None);
@@ -590,7 +1137,7 @@ fn ui_thread(inner: Arc<Inner>, gaps: mpsc::Sender<UiGap>) {
                     PostQuitMessage(0);
                     continue;
                 }
-                ui_tick(&inner, &mut hwnd, &mut last_tick, &gaps);
+                ui_tick(&inner, &mut ui, &notes);
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -598,29 +1145,42 @@ fn ui_thread(inner: Arc<Inner>, gaps: mpsc::Sender<UiGap>) {
         }
         KillTimer(std::ptr::null_mut(), timer);
         // Temiz kapanış: pencere bırakılmaz.
-        let open = inner.hwnd.load(Ordering::SeqCst);
-        if open != 0 {
-            DestroyWindow(open as HWND);
-            log_event("surface_hidden", &[("reason", "helper_stopping".into())]);
+        let open = inner.open_windows();
+        if !open.is_empty() {
+            destroy_all(&inner);
+            log_event(
+                "surface_hidden",
+                &[
+                    ("reason", "helper_stopping".into()),
+                    ("windows", open.len().to_string()),
+                ],
+            );
         }
     }
 }
 
-fn log_ui_gaps(gaps: &mpsc::Receiver<UiGap>) {
-    while let Ok(g) = gaps.try_recv() {
-        log_event(
-            "surface_ui_gap",
-            &[
-                ("at_ms", g.at_ms.to_string()),
-                ("gap_ms", g.gap_ms.to_string()),
-                ("step_us", g.step_us.to_string()),
-                ("lock_us", g.lock_us.to_string()),
-            ],
-        );
+fn log_ui_gaps(notes: &mpsc::Receiver<UiNote>) {
+    while let Ok(note) = notes.try_recv() {
+        match note {
+            UiNote::Gap(g) => log_event(
+                "surface_ui_gap",
+                &[
+                    ("at_ms", g.at_ms.to_string()),
+                    ("gap_ms", g.gap_ms.to_string()),
+                    ("step_us", g.step_us.to_string()),
+                    ("lock_us", g.lock_us.to_string()),
+                ],
+            ),
+            UiNote::Layout(fields) => log_event("surface_layout", &fields),
+        }
     }
 }
 
-fn query_thread(inner: Arc<Inner>, mut source: Box<dyn StatusSource>, gaps: mpsc::Receiver<UiGap>) {
+fn query_thread(
+    inner: Arc<Inner>,
+    mut source: Box<dyn StatusSource>,
+    gaps: mpsc::Receiver<UiNote>,
+) {
     let mut last_verdict = String::new();
     let mut last_stats = Instant::now();
     while !inner.shutdown.load(Ordering::SeqCst) {
@@ -711,6 +1271,17 @@ fn log_stats(inner: &Inner) {
             ("ui_gap_max_ms", ui.gap_max_ms.to_string()),
             ("ui_step_max_us", ui.step_max_us.to_string()),
             ("ui_injected_stalls", ui.injected_stalls.to_string()),
+            ("open_windows", inner.open_windows().len().to_string()),
+            ("layout_changes", ui.layout_changes.to_string()),
+            (
+                "monitor_windows_created_moved_destroyed",
+                format!(
+                    "{}/{}/{}",
+                    ui.monitor_windows_created,
+                    ui.monitor_windows_moved,
+                    ui.monitor_windows_destroyed
+                ),
+            ),
         ],
     );
 }
@@ -723,9 +1294,8 @@ fn watchdog_thread(inner: Arc<Inner>, terminate: Arc<dyn Fn() + Send + Sync>) {
     while !inner.shutdown.load(Ordering::SeqCst) {
         thread::sleep(WATCHDOG_TICK);
         let now = inner.ms();
-        let hwnd = inner.hwnd.load(Ordering::SeqCst);
-        // SAFETY: yalnız durum sorgusu; ileti göndermez, bloke olmaz.
-        let visible = hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0;
+        // Kümeden herhangi bir pencere görünürse "ekran görünür".
+        let visible = inner.any_visible();
         let proof = inner.proof_ms.load(Ordering::SeqCst);
         let untrusted_for = if proof != 0 {
             // Kanıt var ama sorgu iş parçacığı takılmış olabilir: yaşı sayılır.
@@ -759,8 +1329,11 @@ fn watchdog_thread(inner: Arc<Inner>, terminate: Arc<dyn Fn() + Send + Sync>) {
                             ("ui_beat_age_ms", beat_age.to_string()),
                         ],
                     );
-                    // SAFETY: ileti kuyruğa konur; çağrı bloke olmaz.
-                    unsafe { PostMessageW(hwnd as HWND, WM_FORCE_HIDE, 0, 0) };
+                    // Her pencereye gönderilir (ilki bütün kümeyi kapatır).
+                    for hwnd in inner.open_windows() {
+                        // SAFETY: ileti kuyruğa konur; çağrı bloke olmaz.
+                        unsafe { PostMessageW(hwnd as HWND, WM_FORCE_HIDE, 0, 0) };
+                    }
                 }
             }
             WatchdogAction::Terminate => {
@@ -790,7 +1363,7 @@ fn terminate_process() {
 /// Ekranın kilitsiz okunan anlık durumu (dış gözetmenin kalp atışı için).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Beat {
-    /// İşletim sistemine göre pencere görünür mü.
+    /// İşletim sistemine göre kümeden herhangi bir pencere görünür mü.
     pub visible: bool,
     /// UI iş parçacığının son adımından beri geçen süre.
     pub ui_age_ms: u64,
@@ -806,9 +1379,7 @@ pub struct BeatSource(Arc<Inner>);
 impl BeatSource {
     pub fn beat(&self) -> Beat {
         let now = self.0.ms();
-        let hwnd = self.0.hwnd.load(Ordering::SeqCst);
-        // SAFETY: yalnız durum sorgusu; ileti göndermez, bloke olmaz.
-        let visible = hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0;
+        let visible = self.0.any_visible();
         let proof = self.0.proof_ms.load(Ordering::SeqCst);
         Beat {
             visible,
@@ -904,15 +1475,20 @@ pub fn start_with(
     opts: SurfaceOptions,
     terminate: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<SurfaceHandle> {
+    let dpi_awareness = ensure_dpi_awareness();
     let inner = Arc::new(Inner {
         controller: Mutex::new(Controller::new()),
-        text: Mutex::new(Vec::new()),
-        full_size: opts.full_size,
+        text: Mutex::new(Texts::default()),
+        mode: opts.mode(),
+        simulated: opts.display_file.is_some(),
+        sim: Mutex::new(None),
+        sim_gen: AtomicU64::new(0),
+        layout_dirty: AtomicU32::new(0),
+        slots: Default::default(),
         base: Instant::now(),
         proof_ms: AtomicU64::new(0),
         untrusted_since_ms: AtomicU64::new(0),
         ui_beat_ms: AtomicU64::new(0),
-        hwnd: AtomicIsize::new(0),
         shutdown: Arc::new(AtomicBool::new(false)),
         terminations: AtomicU64::new(0),
         stall_ui: AtomicBool::new(false),
@@ -934,8 +1510,15 @@ pub fn start_with(
             ("mode", "dev_diagnostic_window".into()),
             (
                 "size",
-                if opts.full_size { "full" } else { "normal" }.into(),
+                if opts.mode() == Mode::Normal {
+                    "normal"
+                } else {
+                    "full"
+                }
+                .into(),
             ),
+            ("windows", opts.mode().as_str().into()),
+            ("dpi_awareness", dpi_awareness.into()),
             ("poll_ms", POLL_INTERVAL.as_millis().to_string()),
             (
                 "max_proof_age_ms",
@@ -949,12 +1532,21 @@ pub fn start_with(
     );
     let mut threads = Vec::new();
     // Yalnız DEV/CI bayrağı verildiyse: dosyaları izleyen ayrı iş parçacığı.
-    if opts.stall_ui.is_some() || opts.stall_query.is_some() || opts.stall_diag.is_some() {
+    if opts.stall_ui.is_some()
+        || opts.stall_query.is_some()
+        || opts.stall_diag.is_some()
+        || opts.display_file.is_some()
+    {
+        // Benzetilen düzen ilk pencereden önce okunur (bu iş parçacığında).
+        let mut display_seen = None;
+        if let Some(path) = &opts.display_file {
+            load_display_file(&inner, path, &mut display_seen);
+        }
         let (i, o) = (inner.clone(), opts);
         threads.push(
             thread::Builder::new()
                 .name("surface-dev-flags".into())
-                .spawn(move || dev_flags_thread(i, o))?,
+                .spawn(move || dev_flags_thread(i, o, display_seen))?,
         );
     }
     let (gap_tx, gap_rx) = mpsc::channel();

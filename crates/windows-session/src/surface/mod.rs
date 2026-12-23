@@ -37,6 +37,7 @@
 //!
 //! Bu dosyadaki mantık platformdan bağımsızdır ve saat dışarıdan verilir.
 
+pub mod layout;
 #[cfg(windows)]
 pub mod process;
 pub mod supervisor;
@@ -510,6 +511,14 @@ pub struct SurfaceOptions {
     /// (P1.E.6B.1). `TOPMOST` değildir, odak almaz, kapatılabilir. Varsayılan
     /// (false): normal boyutlu tanılama penceresi.
     pub full_size: bool,
+    /// Yalnız DEV/CI: etkin **her** monitörün çalışma alanına ayrı bir pencere
+    /// (P1.E.6B.2). Pencereler `full_size` ile aynı biçemdedir (`TOPMOST`
+    /// değil, odak almaz, kapatılabilir). `full_size`'ı kapsar.
+    pub all_monitors: bool,
+    /// Yalnız test: monitör düzeni Windows yerine bu dosyadan okunur
+    /// ([`layout::parse_display_file`]). Dosya yoksa veya bozuksa gerçek
+    /// monitörler kullanılır. Dosyayı UI iş parçacığı okumaz.
+    pub display_file: Option<PathBuf>,
     /// Yalnız test: bu dosya varken UI iş parçacığı ileti işlemez (takılma benzetimi).
     pub stall_ui: Option<PathBuf>,
     /// Yalnız test: bu dosya varken sorgu iş parçacığı sorgu yapmaz.
@@ -518,6 +527,19 @@ pub struct SurfaceOptions {
     /// parçacığı takılır (yavaş / donmuş dosya sistemi benzetimi). UI ve sorgu
     /// iş parçacıkları bundan etkilenmemelidir (OBS-016).
     pub stall_diag: Option<PathBuf>,
+}
+
+impl SurfaceOptions {
+    /// Seçilen görünüm.
+    pub fn mode(&self) -> layout::Mode {
+        if self.all_monitors {
+            layout::Mode::AllMonitors
+        } else if self.full_size {
+            layout::Mode::FullPrimary
+        } else {
+            layout::Mode::Normal
+        }
+    }
 }
 
 /// Bağlantı hatasından sonra yeniden bağlanma beklemesi (alt / üst sınır).

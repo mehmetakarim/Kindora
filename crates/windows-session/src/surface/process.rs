@@ -2,8 +2,9 @@
 //! yalnız Windows).
 //!
 //! `kindora-helper surface` ayrı bir kullanıcı oturumu sürecidir. Yaptığı tek
-//! iş: agent'ın salt okunur `GET_RESTRICTION` yanıtına göre **bir** tanılama
-//! penceresi göstermek ve pencerenin kapanması gerektiğinde çıkmaktır.
+//! iş: agent'ın salt okunur `GET_RESTRICTION` yanıtına göre tanılama ekranını
+//! (bir pencere; P1.E.6B.2'den beri DEV bayrağıyla monitör başına bir pencere)
+//! göstermek ve ekranın kapanması gerektiğinde çıkmaktır.
 //!
 //! - Etkinlik raporu göndermez, kısıtlama uygulamaz/kaldırmaz, SQLite açmaz,
 //!   DEV dosyasına dokunmaz.
@@ -331,7 +332,8 @@ pub fn run_surface_process(cfg: HelperConfig, opts: SurfaceOptions) -> i32 {
             }
         });
 
-    // Süreç = bir pencere ömrü. Pencere kapanınca (her nedenle) çıkılır.
+    // Süreç = bir ekran ömrü. Ekran (pencere kümesinin tamamı) kapanınca, her
+    // nedenle, çıkılır. Monitör düzeni değişince süreç yeniden başlamaz.
     let started = Instant::now();
     let code = loop {
         thread::sleep(Duration::from_millis(100));
@@ -407,6 +409,12 @@ impl HelperLauncher {
         }
         if opts.full_size {
             args.push("--dev-surface-full-size".into());
+        }
+        if opts.all_monitors {
+            args.push("--dev-surface-all-monitors".into());
+        }
+        if let Some(p) = &opts.display_file {
+            args.extend(["--dev-surface-display-file".into(), p.display().to_string()]);
         }
         if let Some(p) = &opts.stall_diag {
             args.extend(["--dev-surface-stall-diag".into(), p.display().to_string()]);
