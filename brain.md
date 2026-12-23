@@ -5,7 +5,7 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-23 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.6B.1 (tek monitörde tam boyutlu DEV penceresi; kurtarma ön kapısı; teknik CI kabulü)
+- **Güncelleyen:** Claude Code — P1.E.6B.1 Lenovo DEV kabulü, Gate L0 hazırlığı (envanter betiği + kabul planı; Lenovo'da henüz hiçbir şey çalıştırılmadı)
 
 ## Git durumu (son kontrol)
 
@@ -92,7 +92,7 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. Kullanıcı kararı: E.6B.1 **gerçek konsol kurtarma kabulü** için gerçek cihazda (Lenovo) DEV kurulumuna onay. Onay verilirse adım adım elle test planı hazırlanır (Ctrl+Alt+Del, Görev Yöneticisi, Alt+Tab, oturum kapatma, birlikte donma). Bu kabul olmadan E.6B.2 önerilmez.
+1. **Lenovo DEV kabulü — Gate L0** ([plan](docs/plans/p1e6b1-lenovo-kabul.md)): operatör `packaging/p1e6b1-lenovo/inventory-kindora-lenovo.ps1` betiğini Lenovo'da normal ve yönetici PowerShell'de çalıştırıp çıktıyı bildirir. Sonra: yedek / DEV / geri dönüş betikleri yazılır ve geçici dalda Windows CI'da doğrulanır (push onayı O-1). Kurulumu veya veriyi değiştiren her adım (O-2…O-8) ayrı onay ister; v1 → v2 geçişi yedeksiz yapılmaz. Geliştirme makinesinden Lenovo'ya erişim yok. Bu kabul olmadan E.6B.2 önerilmez.
 2. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
 3. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
 
