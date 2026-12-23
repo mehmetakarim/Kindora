@@ -71,30 +71,60 @@ Topladıkları: Windows sürümü/build; hesap türü; konsol oturumu ve kimliğ
 
 **Durum: NOT RUN** (operatör çalıştıracak). Envanter sonucu gelmeden §3.2–§3.4 kesinleşmez ve DEV kurulumuna geçilmez.
 
-### 3.2 Yedekleme planı (taslak — betikleri Lenovo'dan önce Windows CI'da doğrulanacak)
+### 3.2 Yedekleme (Y-1 ve Y-2)
+
+Betik: [backup-kindora-lenovo.ps1](../../packaging/p1e6b1-lenovo/backup-kindora-lenovo.ps1) — **onay O-2 olmadan çalıştırılmaz.**
 
 İki bağımsız katman:
 
 | Katman | Nasıl | Doğrulama | Sınır |
 |---|---|---|---|
-| **Y-1 soğuk kopya** (geçişten önce, elle) | Yönetici: servis durdurulur → `kindora.db`, `-wal`, `-shm` yalnız yöneticinin okuyabildiği `C:\KindoraDevBackup\<zaman>\data\` klasörüne kopyalanır → servis başlatılır | Kaynak ve kopya SHA-256 eşitliği; SQLite başlığı ve şema sürümü (kopyadan); servis yeniden başlayınca `persistent=true` | Lenovo'da SQLite aracı yok: `integrity_check` bu katmanda **çalıştırılamaz**. Kopya cihazdan çıkarılmaz (çocuğa ait kullanım verisi) |
+| **Y-1 soğuk kopya** (geçişten önce, betikle) | Servis durdurulur → `kindora.db`, `-wal`, `-shm` bayt bayt `C:\KindoraDevBackup\<UTC zaman>\data\` klasörüne kopyalanır (yalnız Administrators / SYSTEM okur) → servis çalışıyorduysa yeniden başlatılır | Kaynak = kopya SHA-256; SQLite başlığı; `MANIFEST.txt` ile yeniden karma (`-Verify`); servis sonrası `persistent=true` | Lenovo'da SQLite aracı yok: `integrity_check` bu katmanda **çalıştırılamaz**. Kopya cihazdan çıkarılmaz (çocuğa ait kullanım verisi) |
 | **Y-2 agent yedeği** (geçiş anında, otomatik) | `--dev-restriction-migrate` ile agent `VACUUM INTO` yedeği alır: `kindora.db.pre-v2-<zaman>.bak` | Agent: `integrity_check`, şema 1, kaynakla içerik karması eşitliği; kayıtta `DB_BACKUP_CREATED … content_hash=…` ardından `DB_MIGRATED from=1 to=2` | Yedek doğrulanamazsa geçiş **başlamaz**, özellik kapalı kalır (ADR-0016 §16.4) |
 
-Ayrıca Y-1 ile birlikte kaydedilir: kurulu ikililerin kopyası, `sc.exe qc KindoraAgentDev` çıktısı, görev XML'i (`Export-ScheduledTask`), dosya karmaları.
+Y-1 ayrıca şunları kaydeder: kurulu dosyaların kopyası (`program\`), `sc.exe qc` / `qfailure` çıktısı, `\Kindora\` görev XML'leri.
 
-- Servisin durması ölçümü kısa süre keser (belirsiz süre aktif sayılmaz; ADR-0014). Bu yüzden Y-1 **onay O-2** ister.
-- Veritabanı şema v2 ise geçiş gerekmez; `--dev-restriction-migrate` **kullanılmaz**.
+```powershell
+# Yönetici PowerShell. "YEDEK" yazarak onaylanır; yazılmazsa hiçbir şey değişmez.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\backup-kindora-lenovo.ps1
+# Var olan bir yedeği yeniden doğrulamak (salt okunur):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\backup-kindora-lenovo.ps1 -Verify 'C:\KindoraDevBackup\<zaman>'
+```
 
-### 3.3 Geri dönüş planı (taslak — CI'da doğrulanacak)
+- Servisin durması ölçümü kısa süre keser (belirsiz süre aktif sayılmaz; ADR-0014).
+- Çıkış kodları: 0 tamam · 1 hata · 2 onaylanmadı · 3 yedeklenecek veritabanı yok.
 
-| Düzey | Ne zaman | Adımlar | Veri |
+### 3.3 DEV hazırlığı ve geri dönüş
+
+Betikler: [dev-mode-kindora-lenovo.ps1](../../packaging/p1e6b1-lenovo/dev-mode-kindora-lenovo.ps1) (O-4, G-A) ve [restore-kindora-lenovo.ps1](../../packaging/p1e6b1-lenovo/restore-kindora-lenovo.ps1) (G-C). Hiçbiri kısıtlama **uygulamaz** (DEV denetim dosyasını yazmaz) ve veritabanını SQLite ile açmaz.
+
+**DEV özelliğini açma (`-Enable`)** şu koşulların **hepsi** sağlanmadıkça reddeder ve hiçbir şeyi değiştirmez:
+
+- `-BackupDir` ile verilen Y-1 yedeği `MANIFEST.txt` ile doğrulanıyor ve 24 saatten yeni;
+- kurulu agent `--dev-restriction` bayrağını tanıyor (eski P1.D ikilisi reddedilir);
+- kurulum klasörü ve agent dosyası P1.E.4 sahip / ACL ön denetimini geçiyor (asıl denetim agent'ındır);
+- klasörde DEV denetim dosyası yok;
+- şema v2, ya da v1 ve `-AllowMigration` açıkça verilmiş.
+
+Sonra: `binPath`'e `--dev-restriction` eklenir; yalnız v1 veritabanında tek başlangıç için `--dev-restriction-migrate` de eklenir ve geçişten sonra **kaldırılır**. Özellik açılmazsa (`RESTRICTION_ENABLED` yok) bayraklar geri alınır.
+
+```powershell
+# Durum (salt okunur):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\dev-mode-kindora-lenovo.ps1 -Status
+# Açma — "DEV" yazarak onaylanır. -AllowMigration yalnız şema v1 ise ve O-4 verildiyse:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\dev-mode-kindora-lenovo.ps1 -Enable -BackupDir 'C:\KindoraDevBackup\<zaman>' -AllowMigration
+# Kapatma (G-A) — "KAPAT" yazarak onaylanır:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\dev-mode-kindora-lenovo.ps1 -Disable
+```
+
+| Düzey | Ne zaman | Nasıl | Veri |
 |---|---|---|---|
-| **G-A bayrakları kaldır** (olağan bitiş) | Her test oturumunun sonunda ve herhangi bir FAIL'de | DEV dosyası silinir; helper durdurulur; `binPath` bayraksız `service` yapılır; servis yeniden başlar; görev helper'ı bayraksız başlatır | Dokunulmaz. Yeni agent v2 dosyada kalıcı ölçer |
-| **G-B kurulumu yenile** | G-A işe yaramazsa | Aynı paketle `install-kindora-test.ps1` yeniden çalıştırılır (bayrakları kendisi sıfırlar) | Dokunulmaz |
-| **G-C tam geri dönüş** (P1.D ikilileri + v1 verisi) | Yalnız kullanıcı isterse | Servis durur → güncel `kindora.db*` **kopyalanarak** saklanır (silinmez) → Y-1 kopyası mevcut dosyanın **üzerine** yazılır (güvenlik tanımlayıcısı korunur; NOTE-012) → `-wal`/`-shm` kaldırılır → eski ikililer geri konur → `persistent=true` denetlenir | Geçişten sonra toplanan süre yeni dosyada kalmaz (saklanan kopyada durur). **Ayrı onay** |
+| **G-A bayrakları kaldır** (olağan bitiş) | Her test oturumunun sonunda ve herhangi bir FAIL'de | `dev-mode-kindora-lenovo.ps1 -Disable`: DEV dosyası silinir, DEV bayraklı helper durdurulur, `binPath` bayraksız olur, servis yeniden başlar, varsa görev helper'ı yeniden başlatır | Dokunulmaz. Yeni agent v2 dosyada kalıcı ölçer |
+| **G-B kurulumu yenile** | G-A işe yaramazsa | Aynı paketle `install-kindora-test.ps1` (bayrakları kendisi sıfırlar) | Dokunulmaz |
+| **G-C tam geri dönüş** | Yalnız kullanıcı isterse (**ayrı onay**) | `restore-kindora-lenovo.ps1 -BackupDir <Y-1> [-RestoreProgram]` — `GERIYUKLE` yazarak onaylanır: güncel veritabanı `C:\KindoraDevBackup\replaced-<zaman>\` altına **kopyalanıp doğrulanır** (silinmez), yedek mevcut dosyanın **üzerine** yazılır (sahip ve izinler korunur; NOTE-012), `-wal`/`-shm` yedektekiyle değişir | Yedekten sonra kaydedilen süre canlı dosyada kalmaz; `replaced-…` kopyasında durur |
 
-- Yayımlanmış P1.D ikilisi v2 dosyada yalnız bellek içi çalışır (ADR-0016 §16.4); bu yüzden olağan geri dönüş G-A'dır, eski ikiliye dönüş değil.
-- İşaret (`request_id`) kalıcı yükselir; testlerde kimlik olarak Unix saniyesi kullanılır (her zaman artar, sonraki kullanımı kilitlemez).
+- Yayımlanmış P1.D ikilisi v2 dosyada yalnız bellek içi çalışır (ADR-0016 §16.4); bu yüzden olağan geri dönüş G-A'dır.
+- İşaret (`request_id`) kalıcı yükselir; testlerde kimlik olarak Unix saniyesi kullanılır (her zaman artar).
 
 ### 3.4 Kurtarma yolları (her testten önce operatöre hatırlatılır)
 

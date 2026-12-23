@@ -395,7 +395,9 @@ exit 0
         $i = Inspect $db
         Write-Host "  live: $i"
         Assert-True ($i -match 'user_version=2 integrity=ok') 'live database is an intact schema v2 database'
-        Assert-True ([int](Field $i 'agent_starts') -eq [int](Field $pre 'agent_starts') + 2) 'every earlier start is still there after the migration (+2 starts of the enable)'
+        # +3: the restart at the end of the cold backup and the two starts of the enable.
+        Assert-True ([int](Field $i 'agent_starts') -eq [int](Field $pre 'agent_starts') + 3) 'every earlier start is still there after the migration (+3 later starts)'
+        Assert-True ([int](Field $i 'agent_starts') -eq [int](Field $bi 'agent_starts') + 2) 'the migrated database continues the agent backup (+2 starts)'
         Assert-True ($i -match 'last_request_id=0 restricted=false') 'no request was processed, not restricted'
         $null = Start-Agent
         $inv2 = Run-Tool $ps5 $inv
@@ -467,7 +469,9 @@ exit 0
         Assert-True (Test-Path "$db-wal") '-wal was restored'
         $i = Inspect $db
         Assert-True ($i -match 'user_version=1 integrity=ok' -and (Field $i 'content_hash') -eq (Field $want 'content_hash')) 'live content equals the WAL backup'
-        Write-Host ("  db owner={0} wal owner={1}" -f (Get-Acl $db).Owner, (Get-Acl "$db-wal").Owner)
+        Write-Host ("  db  sddl={0}" -f (Get-Acl $db).Sddl)
+        Write-Host ("  wal sddl={0}" -f (Get-Acl "$db-wal").Sddl)
+        Assert-True ((Get-Acl "$db-wal").Owner -eq (Get-Acl $db).Owner) 'the restored -wal has the owner of the database file'
         $null = Start-Agent
         Stop-Agent
         $after = Inspect $db

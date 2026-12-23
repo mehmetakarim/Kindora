@@ -68,23 +68,16 @@ function Test-Backup([string]$folder) {
     if ($files -eq 0) { $ok = $false }
     return $ok
 }
-# Gives a file created by this script the owner and permissions of the
-# database file, so the LocalService agent can open it.
+# A file created here by an administrator inherits the folder permissions with
+# the administrator as owner, and the LocalService agent cannot open it
+# (NOTE-012; reproduced on Windows CI). Give it the owner of the database file
+# and full access for that owner, as a file created by the agent itself has.
 function Copy-Security([string]$from, [string]$to) {
-    $sddl = [System.IO.File]::GetAccessControl($from, $sections).GetSecurityDescriptorSddlForm($sections)
-    $acl = New-Object System.Security.AccessControl.FileSecurity
-    try {
-        $acl.SetSecurityDescriptorSddlForm($sddl, $sections)
-        [System.IO.File]::SetAccessControl($to, $acl)
-    }
-    catch {
-        # Owner could not be set: copy the permissions only.
-        $access = [System.Security.AccessControl.AccessControlSections]::Access
-        $acl = New-Object System.Security.AccessControl.FileSecurity
-        $acl.SetSecurityDescriptorSddlForm([System.IO.File]::GetAccessControl($from, $access).GetSecurityDescriptorSddlForm($access), $access)
-        [System.IO.File]::SetAccessControl($to, $acl)
-        Say "Not: sahip kopyalanamadi, yalniz izinler kopyalandi: $(Split-Path $to -Leaf)"
-    }
+    $sid = (Get-Acl -LiteralPath $from).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $out = & icacls.exe $to /setowner "*$sid" /Q 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "sahip ayarlanamadi ($(Split-Path $to -Leaf)): $out" }
+    $out = & icacls.exe $to /grant "*${sid}:(F)" /Q 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "izin verilemedi ($(Split-Path $to -Leaf)): $out" }
 }
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
