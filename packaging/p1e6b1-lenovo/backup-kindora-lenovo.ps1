@@ -2,15 +2,21 @@
 # database and of the installed DEV files (plan: Y-1).
 #
 # What it does (administrator PowerShell; it does not elevate itself):
-#   1. stops the service KindoraAgentDev (measurement pauses for a short time),
-#   2. copies kindora.db (+ -wal, -shm when present) byte for byte into
-#      <BackupRoot>\<UTC time>\data, readable by administrators only,
+#   1. stops the service KindoraAgentDev when it is installed and running
+#      (measurement pauses for a short time). When the service is NOT
+#      installed, nothing is created or started: the backup is taken only if no
+#      Kindora process runs and no Kindora service exists under another name,
+#   2. opens kindora.db (+ -wal, -shm when present) EXCLUSIVELY for reading -
+#      this fails while any other process has one of them open, and then
+#      nothing is copied - and copies them together, byte for byte, into
+#      <BackupRoot>\<UTC time>\data, readable by SYSTEM and Administrators only,
 #   3. copies the installed files into ...\program and saves the service
 #      configuration and the \Kindora\ task definitions,
 #   4. writes MANIFEST.txt (SHA-256 of every file) and verifies: every source
 #      and copy hash is equal, the copy starts with a SQLite header,
-#   5. starts the service again if it was running.
-# The database is never opened with SQLite (NOTE-012) and nothing is deleted.
+#   5. starts the service again if it was running before.
+# The database is never opened with SQLite (NOTE-012), never written to, and
+# nothing is deleted.
 # An integrity_check is NOT possible here (no SQLite tool on the device); the
 # agent runs one on its own backup when a migration is enabled.
 #
@@ -37,6 +43,44 @@ $adminOnly = 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
 
 function Say([string]$m) { Write-Host "[kindora-backup] $m" }
 function Sha([string]$p) { return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() }
+function Hex([byte[]]$b) { return (($b | ForEach-Object { $_.ToString('x2') }) -join '') }
+# Copies the database files while holding every one of them open with NO
+# sharing. The open fails if any other process has a handle to a file, so a
+# successful open proves that nobody else reads or writes the database during
+# the copy. Read access only: the live files are not modified.
+# Returns the manifest lines; throws without copying anything on any doubt.
+function Copy-Exclusive([string[]]$sources, [string]$outDir) {
+    $handles = @()
+    $lines = @()
+    try {
+        foreach ($src in $sources) {
+            $h = $null
+            for ($try = 1; $try -le 6 -and -not $h; $try++) {
+                try { $h = New-Object IO.FileStream($src, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None) }
+                catch { if ($try -eq 6) { throw "dosya baska bir surec tarafindan kullaniliyor olabilir (tek basina acilamadi): $(Split-Path $src -Leaf) - $($_.Exception.InnerException.Message)" }; Start-Sleep -Milliseconds 500 }
+            }
+            $handles += $h
+        }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        for ($i = 0; $i -lt $sources.Count; $i++) {
+            $name = Split-Path $sources[$i] -Leaf
+            $h = $handles[$i]
+            $before = Hex ($sha.ComputeHash($h))
+            $null = $h.Seek(0, [IO.SeekOrigin]::Begin)
+            $dst = Join-Path $outDir $name
+            $out = New-Object IO.FileStream($dst, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try { $h.CopyTo($out) } finally { $out.Close() }
+            $copy = Sha $dst
+            $null = $h.Seek(0, [IO.SeekOrigin]::Begin)
+            $after = Hex ($sha.ComputeHash($h))
+            if ($before -ne $copy -or $before -ne $after) { throw "kopya kaynakla ayni degil: $name" }
+            $lines += "$copy  data\$name"
+            Say ("kopyalandi: {0} ({1} bayt) sha256={2}" -f $name, $h.Length, $copy)
+        }
+    }
+    finally { foreach ($h in $handles) { if ($h) { $h.Close() } } }
+    return , $lines
+}
 function Wait-Service([string]$state, [int]$ms) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $ms) {
@@ -91,19 +135,36 @@ if ($Verify -ne '') {
 }
 
 $service = Get-Service $svc -ErrorAction SilentlyContinue
-if (-not $service) { Say "HATA: servis bulunamadi: $svc"; exit 1 }
+$installed = [bool]$service
 $db = Join-Path $dataDir $dbName
 if (-not (Test-Path -LiteralPath $db)) { Say "Yedeklenecek veritabani yok: $db"; exit 3 }
 
+if (-not $installed) {
+    # No service: nothing is created or started. Refuse on any sign that
+    # something could still be using the database.
+    $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'kindora*' })
+    if ($procs.Count -gt 0) {
+        Say ("RET: servis kurulu degil ama Kindora sureci calisiyor: " + (($procs | ForEach-Object { "$($_.Name) pid=$($_.ProcessId)" }) -join ', ') + ". Hicbir sey degistirilmedi.")
+        exit 1
+    }
+    $other = @(Get-CimInstance Win32_Service | Where-Object { $_.Name -like '*kindora*' -or $_.PathName -like '*kindora*' })
+    if ($other.Count -gt 0) {
+        Say ("RET: baska adla bir Kindora servisi var: " + (($other | ForEach-Object { $_.Name }) -join ', ') + ". Hicbir sey degistirilmedi.")
+        exit 1
+    }
+    Say "Servis $svc kurulu degil: servis olusturulmayacak ve baslatilmayacak."
+}
+
 if (-not $Yes) {
-    Write-Host "Servis $svc kisa sure DURDURULACAK (olcum bu surede yapilmaz) ve veritabani kopyalanacak:"
+    if ($installed) { Write-Host "Servis $svc kisa sure DURDURULACAK (olcum bu surede yapilmaz) ve veritabani kopyalanacak:" }
+    else { Write-Host "Servis $svc kurulu degil. Veritabani yalniz okunarak kopyalanacak; hicbir servis olusturulmaz veya baslatilmaz:" }
     Write-Host "  kaynak: $dataDir"
     Write-Host "  hedef : $BackupRoot"
     $answer = Read-Host 'Onaylamak icin YEDEK yazin'
     if ($answer -cne 'YEDEK') { Say 'Onaylanmadi; hicbir sey degistirilmedi.'; exit 2 }
 }
 
-$wasRunning = ($service.Status -ne 'Stopped')
+$wasRunning = ($installed -and $service.Status -ne 'Stopped')
 $startsBefore = Count-Starts
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
 $target = Join-Path $BackupRoot $stamp
@@ -129,18 +190,14 @@ try {
     New-Item -ItemType Directory -Path $dataOut, $progOut | Out-Null
 
     $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($suffix in @('', '-wal', '-shm')) {
-        $src = $db + $suffix
-        if (-not (Test-Path -LiteralPath $src)) { continue }
-        $dst = Join-Path $dataOut ($dbName + $suffix)
-        $before = Sha $src
-        Copy-Item -LiteralPath $src -Destination $dst
-        $copy = Sha $dst
-        $after = Sha $src
-        if ($before -ne $copy -or $before -ne $after) { throw "kopya kaynakla ayni degil: $dbName$suffix" }
-        $lines.Add("$copy  data\$dbName$suffix")
-        Say ("kopyalandi: {0}{1} ({2} bayt) sha256={3}" -f $dbName, $suffix, (Get-Item -LiteralPath $dst).Length, $copy)
-    }
+    $sources = @()
+    foreach ($suffix in @('', '-wal', '-shm')) { if (Test-Path -LiteralPath ($db + $suffix)) { $sources += ($db + $suffix) } }
+    $stateBefore = @($sources | ForEach-Object { $f = Get-Item -LiteralPath $_ -Force; "$($f.Name)|$($f.Length)|$($f.LastWriteTimeUtc.Ticks)" }) -join ';'
+    foreach ($l in (Copy-Exclusive $sources $dataOut)) { $lines.Add($l) }
+    $present = @()
+    foreach ($suffix in @('', '-wal', '-shm')) { if (Test-Path -LiteralPath ($db + $suffix)) { $present += ($db + $suffix) } }
+    $stateAfter = @($present | ForEach-Object { $f = Get-Item -LiteralPath $_ -Force; "$($f.Name)|$($f.Length)|$($f.LastWriteTimeUtc.Ticks)" }) -join ';'
+    if ($stateBefore -ne $stateAfter) { throw 'canli veritabani dosyalari kopya sirasinda degisti' }
     $header = Read-Header (Join-Path $dataOut $dbName)
     if (-not $header.Ok) { throw 'kopya bir SQLite dosyasi degil' }
 
@@ -153,9 +210,13 @@ try {
             $lines.Add("$h  program\$($f.Name)")
         }
     }
-    $qc = Join-Path $target 'service-qc.txt'
-    (sc.exe qc $svc | Out-String) + (sc.exe qfailure $svc | Out-String) | Set-Content -LiteralPath $qc -Encoding ASCII
-    $lines.Add("$(Sha $qc)  service-qc.txt")
+    $binPath = '-'
+    if ($installed) {
+        $qc = Join-Path $target 'service-qc.txt'
+        (sc.exe qc $svc | Out-String) + (sc.exe qfailure $svc | Out-String) | Set-Content -LiteralPath $qc -Encoding ASCII
+        $lines.Add("$(Sha $qc)  service-qc.txt")
+        $binPath = (Get-CimInstance Win32_Service -Filter "Name='$svc'").PathName
+    }
     $n = 0
     foreach ($t in @(Get-ScheduledTask -TaskPath $taskPath -ErrorAction SilentlyContinue)) {
         $n++
@@ -163,11 +224,11 @@ try {
         Export-ScheduledTask -TaskPath $taskPath -TaskName $t.TaskName | Set-Content -LiteralPath $x -Encoding Unicode
         $lines.Add("$(Sha $x)  task-$n.xml")
     }
-    $binPath = (Get-CimInstance Win32_Service -Filter "Name='$svc'").PathName
     $meta = @(
         'Kindora DEV cold backup (P1.E.6B.1 Lenovo acceptance, Y-1). Contains usage data: keep on this device.',
         "created_utc=$stamp",
         "schema_user_version_header=$($header.Version)",
+        "service_installed=$installed",
         "service_was_running=$wasRunning",
         "service_bin_path=$binPath",
         "source_data_dir=$dataDir",
@@ -178,6 +239,12 @@ try {
 catch {
     $failed = $true
     Say "HATA: $($_.Exception.Message)"
+    # A failed run leaves no folder that could be mistaken for a backup. Only
+    # the folder created by this run is removed; the live data is not touched.
+    if ((Test-Path -LiteralPath $target) -and -not (Test-Path -LiteralPath (Join-Path $target 'MANIFEST.txt'))) {
+        Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+        Say 'Yarim kalan yedek klasoru kaldirildi; hicbir yedek alinmadi.'
+    }
 }
 finally {
     if ($wasRunning) {
@@ -193,7 +260,8 @@ finally {
         }
         else { Say "UYARI: servis yeniden BASLAMADI: $svc"; $failed = $true }
     }
-    else { Say 'Servis betikten once de durmustu; baslatilmadi.' }
+    elseif ($installed) { Say 'Servis betikten once de durmustu; baslatilmadi.' }
+    else { Say 'Servis kurulu degil; hicbir servis olusturulmadi veya baslatilmadi.' }
 }
 if ($failed) { exit 1 }
 if (-not (Test-Backup $target)) { exit 1 }

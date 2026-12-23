@@ -491,6 +491,122 @@ exit 0
         Assert-True ($r.Text -match 'today: active=\d+s') '-ShowUsageTotals prints the totals'
         Assert-True (@(Get-Events 'RESTRICTION_APPLIED').Count -eq 0) 'no restriction was ever applied by these tools'
     }
+
+    # ---- O-2 on a machine WITHOUT the service (the real Lenovo state) --------
+    function Remove-Install {
+        $s = Get-Service $svc -ErrorAction SilentlyContinue
+        if ($s) {
+            sc.exe delete $svc | Out-Null
+            Wait-Until { $null -eq (Get-Service $svc -ErrorAction SilentlyContinue) } 20000 'service deleted'
+        }
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+    }
+    function Data-State {
+        return (@(Get-ChildItem $dataDir -Force | Sort-Object Name | ForEach-Object { "$($_.Name)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)|$(Sha $_.FullName)" }) -join "`n")
+    }
+    function Backup-Count {
+        if (-not (Test-Path $backupRoot)) { return 0 }
+        return @(Get-ChildItem $backupRoot -Directory).Count
+    }
+    function Assert-NoServiceUntouched {
+        Assert-True ($null -eq (Get-Service $svc -ErrorAction SilentlyContinue)) 'no service was created'
+        Assert-True (-not (Test-Path $dir)) 'no install folder was created'
+        Assert-True (@(Get-Process -Name 'kindora-agent' -ErrorAction SilentlyContinue).Count -eq 0) 'no agent was started'
+    }
+
+    Stop-Agent
+    Remove-Install
+    Scenario 'N-01' 'no service installed, clean database: cold backup works and creates nothing else' {
+        Assert-True (-not (Test-Path "$db-wal")) 'precondition: no -wal after the clean stop'
+        $state = Data-State
+        $live = Inspect $db
+        $r = Run-Tool $ps5 $bak
+        Assert-True ($r.Code -ne 0 -and (Data-State) -eq $state) 'no typed confirmation -> nothing changed'
+        Start-Sleep -Seconds 2
+        $r = Run-Tool $ps5 $bak @('-Yes')
+        Assert-True ($r.Code -eq 0) 'backup exits 0'
+        $b = Backup-Dir $r
+        Assert-NoServiceUntouched
+        Assert-True ((Data-State) -eq $state) 'live data files are byte-identical with unchanged size and time'
+        $i = Inspect (Join-Path $b 'data\kindora.db')
+        Write-Host "  backup: $i"
+        Assert-True ($i -match 'integrity=ok' -and (Field $i 'content_hash') -eq (Field $live 'content_hash')) 'backup is intact and equals the live content'
+        Assert-True ((Field $i 'user_version') -eq (Field $live 'user_version')) 'same schema version'
+        $m = (Get-Content (Join-Path $b 'MANIFEST.txt') | Out-String)
+        Assert-True ($m -match 'service_installed=False' -and $m -match 'service_was_running=False') 'manifest records that no service was installed'
+        Assert-True (-not (Test-Path (Join-Path $b 'service-qc.txt'))) 'no service configuration file is invented'
+        $sddl = (Get-Acl $b).Sddl
+        Assert-True ($sddl -match '^O:BA.*D:P(AI)?\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)$') "backup folder: SYSTEM and Administrators only ($sddl)"
+        Assert-True ((Get-Acl (Join-Path $b 'data\kindora.db')).Sddl -notmatch ';;;(BU|AU|WD|IU|LS)\)') 'the copied database is not readable by Users or LocalService'
+        $state2 = Data-State
+        Assert-True ((Run-Tool $ps5 $bak @('-Verify', $b)).Code -eq 0) '-Verify passes (5.1)'
+        if ($ps7) { Assert-True ((Run-Tool $ps7 $bak @('-Verify', $b)).Code -eq 0) '-Verify passes (7)' }
+        Assert-True ((Data-State) -eq $state2 -and (Backup-Count) -ge 1) '-Verify changed nothing'
+        Assert-NoServiceUntouched
+    }
+    Scenario 'N-02' 'no service installed: refuse while another handle has the database open' {
+        $state = Data-State; $count = Backup-Count
+        $hold = New-Object IO.FileStream($db, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+        try {
+            Start-Sleep -Seconds 2
+            $r = Run-Tool $ps5 $bak @('-Yes')
+        }
+        finally { $hold.Close() }
+        Assert-True ($r.Code -eq 1) 'refused (exit 1)'
+        Assert-True ((Backup-Count) -eq $count) 'no backup folder is left behind'
+        Assert-True ((Data-State) -eq $state) 'live data unchanged'
+        Assert-NoServiceUntouched
+    }
+    Scenario 'N-03' 'no service installed: refuse while a Kindora process is running' {
+        $state = Data-State; $count = Backup-Count
+        $fake = Join-Path $work 'kindora-agent.exe'
+        Copy-Item (Join-Path $env:SystemRoot 'System32\cmd.exe') $fake
+        $p = Start-Process -FilePath $fake -ArgumentList '/c', 'ping -n 60 127.0.0.1 > nul' -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Seconds 2
+            Assert-True (-not $p.HasExited) 'a process named kindora-agent.exe is running'
+            $r = Run-Tool $ps5 $bak @('-Yes')
+        }
+        finally { & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-Null }
+        Assert-True ($r.Code -eq 1 -and $r.Text -match 'Kindora sureci calisiyor') 'refused (exit 1) and says why'
+        Assert-True ((Backup-Count) -eq $count) 'no backup folder is left behind'
+        Assert-True ((Data-State) -eq $state) 'live data unchanged'
+        Wait-Until { @(Get-Process -Name 'kindora-agent' -ErrorAction SilentlyContinue).Count -eq 0 } 10000 'fake process gone'
+    }
+    Scenario 'N-04' 'no service installed, leftover -wal/-shm: all files are kept together' {
+        # Produce the leftover files with the real agent, then remove the service again.
+        New-Item -ItemType Directory $dir | Out-Null
+        Copy-Item (Join-Path $BinDir 'kindora-agent.exe'), (Join-Path $BinDir 'kindora-helper.exe') $dir
+        sc.exe --% create KindoraAgentDev binPath= "\"C:\Program Files\KindoraDev\kindora-agent.exe\" service" start= demand obj= "NT AUTHORITY\LocalService" DisplayName= "Kindora Agent (DEV TEST)"
+        Assert-True ($LASTEXITCODE -eq 0) 'sc.exe create'
+        $null = Start-Agent
+        Start-Sleep -Seconds 20
+        Kill-Agent
+        Remove-Install
+        Assert-True (Test-Path "$db-wal") "precondition: -wal is left behind ($((Get-Item "$db-wal").Length) bytes)"
+        $state = Data-State
+        $live = Inspect $db
+        Start-Sleep -Seconds 2
+        $r = Run-Tool $ps5 $bak @('-Yes')
+        Assert-True ($r.Code -eq 0) 'backup exits 0'
+        $b = Backup-Dir $r
+        Assert-NoServiceUntouched
+        Assert-True ((Data-State) -eq $state) 'live database, -wal and -shm are unchanged'
+        foreach ($f in Get-ChildItem $dataDir -Force -File | Where-Object { $_.Name -match '^kindora\.db(-wal|-shm)?$' }) {
+            Assert-True ((Sha (Join-Path $b "data\$($f.Name)")) -eq (Sha $f.FullName)) "$($f.Name) is in the backup, byte-identical"
+        }
+        $i = Inspect (Join-Path $b 'data\kindora.db')
+        Write-Host "  backup: $i"
+        Assert-True ($i -match 'integrity=ok' -and (Field $i 'content_hash') -eq (Field $live 'content_hash')) 'backup with its WAL is intact and equals the live content'
+        Assert-True ((Run-Tool $ps5 $bak @('-Verify', $b)).Code -eq 0) '-Verify passes'
+    }
+    Scenario 'N-05' 'no service installed: the inventory still reports the database (read-only)' {
+        $state = Data-State
+        $r = Run-Tool $ps5 $inv
+        Assert-True ($r.Code -eq 0 -and $r.Text -notmatch 'ERROR:') 'inventory ok'
+        Assert-True ($r.Text -match 'No Kindora service is installed' -and $r.Text -match 'sqlite_magic_ok=True schema_user_version=\d ') 'no service, database header read'
+        Assert-True ((Data-State) -eq $state) 'live data unchanged'
+    }
 }
 finally {
     $ErrorActionPreference = 'Continue'
