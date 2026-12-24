@@ -70,7 +70,7 @@ try {
     $started.Add($script:dp)
     $null = Wait-Until { @(Get-DesktopLog | Where-Object { $_.Contains('event=agent_link state=Connected') }).Count -ge 1 } 60000 'desktop connected via helper' 250
     $null = Wait-View 'FREE' 0 15000
-    $kids = Desktop-Children
+    $kids = @(Desktop-Children)
     Assert-True ($kids.Count -eq 1) "exactly one helper child of the desktop (found $($kids.Count))"
     Assert-True ($kids[0].CommandLine -match ' bridge\s*$') "the helper child runs the bridge role ($($kids[0].CommandLine))"
     $helperPid = $kids[0].ProcessId
@@ -145,7 +145,7 @@ try {
     Write-Host '== T-06 read-only: no restriction screen, no write to the DEV file, one bridge helper =='
     Assert-True (-not [KdSurface]::Exists($windowClass)) 'no restriction surface window exists (the desktop does not rebuild it)'
     Assert-True ((Sha $control) -eq $controlHash -and (Get-Item $control).LastWriteTimeUtc -eq $controlTime) 'the DEV control file is exactly as the test wrote it'
-    $kids = Desktop-Children
+    $kids = @(Desktop-Children)
     Assert-True ($kids.Count -eq 1 -and $kids[0].ProcessId -eq $helperPid) 'still the same single helper child'
     $surf = @(Get-CimInstance Win32_Process -Filter "Name='kindora-helper.exe'" | Where-Object { $_.CommandLine -match ' surface( |$)' })
     Assert-True ($surf.Count -eq 0) 'no surface process was started'
