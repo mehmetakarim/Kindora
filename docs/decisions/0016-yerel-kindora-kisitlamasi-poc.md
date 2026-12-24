@@ -1369,7 +1369,18 @@ Pencere sayısı fail-open sürelerini değiştirmedi: karar tek, süreler aynı
 
 | Adım | Koşul |
 |---|---|
-| `main` birleştirmesi | Kullanıcının açık onayı. Teknik ön koşul karşılandı (dalda CI PASS). §23.7 uyarınca E.6B.1'in gerçek konsol kabulü tamamlanmadan E.6B.2 "kabul edildi" **sayılmaz**; birleştirme yalnız kodu taşır (bayraklar varsayılan kapalı) |
-| Lenovo'da E.6B.2 denemesi | Ayrı açık onay; kurulumdan hemen önce onay; yedek ve geri alma yolu hazır ([plan](../plans/p1e6b1-lenovo-kabul.md), `wp-lenovo-l0`); E.6B.1'in açık kalan senaryoları (birlikte donma, gerçek oturum kapatma, diğer kurtarma senaryoları) ya tamamlanmış ya da NOT RUN olarak açıkça kabul edilmiş olmalı |
+| `main` birleştirmesi | **Yapıldı (2026-12-24, kullanıcı onayıyla; §24.10).** Koşul şuydu: kullanıcının açık onayı. Teknik ön koşul karşılandı (dalda CI PASS). §23.7 uyarınca E.6B.1'in gerçek konsol kabulü tamamlanmadan E.6B.2 "kabul edildi" **sayılmaz**; birleştirme yalnız kodu taşır (bayraklar varsayılan kapalı) |
+| Lenovo'da E.6B.2 denemesi | Ayrı açık onay; kurulumdan hemen önce onay; yedek ve geri alma yolu hazır ([plan](../plans/p1e6b1-lenovo-kabul.md); araçlar ve paket rehberi artık `main`'de, §24.10); E.6B.1'in açık kalan senaryoları (birlikte donma, gerçek oturum kapatma, diğer kurtarma senaryoları) ya tamamlanmış ya da NOT RUN olarak açıkça kabul edilmiş olmalı |
 | E.6B.2 nihai kabulü | Gerçek iki monitörde (2560×1600 @%125 + 1920×1080 @%100): monitör başına pencere, görev çubukları açık, taşma yok; ikinci monitörü çıkar/tak; ana monitörü değiştir; ölçek ve çözünürlük değiştir; her monitörde Alt+Tab / Görev Yöneticisi / Ctrl+Alt+Del / X; serbest bırakma ve süre dolması bütün ekranlarda |
 | E.6B.3 (`TOPMOST`) | Başlamadı; §21.4'teki üçüncü gözetim kararı ve ayrı onay |
+
+### 24.10 `main` birleştirmesi ve Windows test paketi (2026-12-24)
+
+Kullanıcı onayıyla `wp-e6b2` (`0f521d9`) ve `wp-lenovo-l0` (`38a9820`) `main`'de birleştirildi. Bu bir **kod ve araç taşımasıdır**; hiçbir kabul durumunu değiştirmez.
+
+- **Varsayılan davranış aynı.** Kısıtlama özelliği yalnız `--dev-restriction` ile, ekran yalnız `--dev-restriction-surface` ile, monitör başına pencere yalnız ek `--dev-surface-all-monitors` ile açılır. Bayraksız ve `--dev-surface-full-size` kipleri korunur. Yeni şema geçişi yoktur (şema v2 değişmedi).
+- **Lenovo araçları** (`packaging/p1e6b1-lenovo/`) ve sentetik doğrulamaları (`ci/p1e6b1-lenovo-tools.ps1`, `windows-lenovo-l0`) `main`'e alındı: paketle dağıtılan yedek / geri dönüş betiklerinin her `main` commit'inde sınanması için. Geçici dalın kendisi ve çalıştırma çıktıları taşınmadı.
+- **Test paketi** `Kindora-P1E6B2-Windows-x64` (`windows-p1e6b2-package`; yalnız Actions artifact, prerelease değil): üç EXE, P1.D kurulum betikleri (değişmedi), dört Lenovo aracı, [güncelleme ve geri dönüş rehberi](../../packaging/p1e6b2/README-TEST-TR.md).
+- **Güncelleme yolu** (rehber §2): DEV kapat (G-A) → soğuk yedek → `install-kindora-test.ps1` → DEV'i geçişsiz aç. Paket yüklenmeden önce bu sırayla sınanır ([ci/p1e6b2-package-update.ps1](../../ci/p1e6b2-package-update.ps1)): şema v2 verisi korunur, geçiş ve agent yedeği oluşmaz, varsayılan kipte tek normal pencere, `--dev-surface-all-monitors` ile çalışma alanı kadar pencere, G-A ve G-C geri dönüşü.
+- **Sınır:** bu sınama sentetik veriyle, tek sanal ekranda ve aynı ikililerin üzerine güncellemeyle yapılır. Lenovo'daki E.6B.1 ikililerinin üzerine güncelleme, gerçek veritabanı, ikinci fiziksel monitör ve %125 ölçek: **NOT RUN**.
+- Lenovo kurulumu **onaylı değildir**; yukarıdaki tablonun ikinci satırı geçerlidir. §23.7 (E.6B.1 nihai kabul şartı) değişmedi. E.6B.3 başlamadı.

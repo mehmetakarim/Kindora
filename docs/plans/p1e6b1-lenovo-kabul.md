@@ -1,6 +1,7 @@
 # P1.E.6B.1 — Lenovo DEV kabul planı (gerçek konsol kurtarma kabulü)
 
-> Durum: **Gate L0 tamamlanmadı.** Araçlar sentetik Windows CI'da doğrulandı (§3.6); Lenovo'da henüz hiçbir şey çalıştırılmadı, kurulmadı, değiştirilmedi. Gate L0, gerçek Lenovo envanteri doğrulanmadan tamamlanmış sayılmaz.
+> Durum (2026-12-24): **E.6B.1 gerçek konsol kabulü tamamlanmadı.** Operatör, Lenovo'da kurulum, v1 → v2 geçişi ve L1 / L2 temel testlerinin başarılı olduğunu özet olarak bildirdi (§2A); satır düzeyinde ölçümler iletilmedi, L3 ve §8 **NOT RUN**. Araçlar 2026-12-24'te `main`'e alındı.
+> Aşağıdaki §3–§8 metni 2026-12-23 tarihli planı ve o günkü durumu **olduğu gibi** korur; sonradan gelen bildirim yalnız §2A'dadır.
 > Bağlam: [ADR-0016 §23.7](../decisions/0016-yerel-kindora-kisitlamasi-poc.md) — teknik CI kabulü PASS, gerçek konsol kurtarma kabulü **NOT RUN**.
 > Bu belge plan ve sonuç tablosudur; kurallar [AGENTS.md](../../AGENTS.md) içindedir.
 
@@ -51,6 +52,25 @@
 - Yükseltilmemiş helper'da agent kimlik doğrulaması (SCM sorgusu, boru sahibi). Başarısızlık yönü güvenlidir: ekran hiç açılmaz → L1 "pencere açılır" FAIL olur, test durur.
 - Gerçek veritabanında v1 → v2 geçişi.
 - Zamanlanmış Görev'in elle başlatılan helper ile etkileşimi (tek örnek kuralı).
+
+## 2A. Operatör bildirimi (2026-12-23 / 24) — bu depodan doğrulanamaz
+
+Kullanıcının (operatör) Lenovo'da yaptığını **özet olarak** bildirdikleri. Betik çıktıları, kayıt satırları ve ölçümler bu depoya iletilmedi; aşağıdaki tablolardaki satırlar bu yüzden tek tek güncellenmedi.
+
+| Konu | Bildirilen | Bu belgedeki karşılığı |
+|---|---|---|
+| Sistem | Windows 11 Pro 26H2 | §3.1 |
+| Ekranlar | Ana 2560×1600 @%125 (çalışma alanı 2560×1540); ikinci 1920×1080 @%100 (çalışma alanı 1920×1032) | §2'deki "tek monitör, %100" varsayımı **yanlış çıktı** |
+| Kurulum ve servis | `e4e15ed` ikilileri kuruldu; LocalService agent çalışıyor | O-3 |
+| Veritabanı | SQLite v1 → v2 geçişi başarılı | O-4, Y-2 |
+| DEV kısıtlaması | Uygulandı ve kaldırıldı | L1-02, L1-07 |
+| Pencereler | L1 normal pencere ve L2 tam boyut temel testleri başarılı | §5, §6 (satır ayrıntısı yok) |
+| Fiziksel kurtarma | Alt+Tab, Ctrl+Shift+Esc, Ctrl+Alt+Del, X ile kapatma ve serbest bırakma başarılı | L1-03…L1-07 / L2-03…L2-07 (hangi pencere boyutunda yapıldığı belirtilmedi) |
+| Yapılmayanlar | Birlikte donma, gerçek oturum kapatma ve diğer bazı kurtarma senaryoları | §7, §8: **NOT RUN** |
+
+- Bu bildirim E.6B.1'i nihai PASS yapmaz (ADR-0016 §23.7 değişmedi).
+- Bu sonuçlar DPI farkında **olmayan** E.6B.1 ikilileriyle alındı ([NOTE-015](../solutions.md)); E.6B.2 ikilileriyle %125 ekranda yeniden ölçülmelidir.
+- Sonraki paket ve güncelleme / geri dönüş adımları: [packaging/p1e6b2/README-TEST-TR.md](../../packaging/p1e6b2/README-TEST-TR.md). Kurulumu **ayrı onay** ister.
 
 ## 3. Gate L0 — hazırlık
 
@@ -143,7 +163,7 @@ Test başlamadan önce açık tutulacaklar: bir yönetici PowerShell (5. yol haz
 
 ### 3.5 Betikler, SHA-256 ve aktarım
 
-Geçici dal `wp-lenovo-l0` (`main` değişmedi). Yedek betiği `d574ca0` sürümüdür (servis kurulu değilken yedek; önceki karma `c1cc7157…` artık geçersiz); diğer üç betik `5a15e8a`'dan beri değişmedi. Dosyalar depoda LF satır sonuyla ve yalnız ASCII'dir; karmalar bu hâl içindir (GitHub'dan ham dosya olarak indirildiğinde aynıdır).
+2026-12-24'ten beri `main`'de (önce geçici dal `wp-lenovo-l0`); dosyalar bayt bayt aynıdır ve `Kindora-P1E6B2-Windows-x64` paketine de konur (iş akışı eşitliği denetler). Yedek betiği `d574ca0` sürümüdür (servis kurulu değilken yedek; önceki karma `c1cc7157…` artık geçersiz); diğer üç betik `5a15e8a`'dan beri değişmedi. Dosyalar depoda LF satır sonuyla ve yalnız ASCII'dir; karmalar bu hâl içindir (GitHub'dan ham dosya olarak indirildiğinde aynıdır).
 
 | Betik | Değiştirir mi | SHA-256 |
 |---|---|---|
@@ -160,7 +180,7 @@ Get-FileHash .\inventory-kindora-lenovo.ps1 -Algorithm SHA256
 
 ### 3.6 Sentetik Windows CI doğrulaması (Lenovo kabulü değildir)
 
-İş akışı `windows-lenovo-l0` (yalnız `wp-lenovo-l0` dalında), betik [ci/p1e6b1-lenovo-tools.ps1](../../ci/p1e6b1-lenovo-tools.ps1): GitHub `windows-2022`, gerçek `NT AUTHORITY\LocalService` servisi, **sentetik veri**, Windows PowerShell 5.1 (envanter, `-Verify` ve `-Status` ayrıca PowerShell 7.6.11 ile).
+İş akışı `windows-lenovo-l0` (aşağıdaki çalıştırmalar `wp-lenovo-l0` dalında; 2026-12-24'ten beri `main`'de her push'ta), betik [ci/p1e6b1-lenovo-tools.ps1](../../ci/p1e6b1-lenovo-tools.ps1): GitHub `windows-2022`, gerçek `NT AUTHORITY\LocalService` servisi, **sentetik veri**, Windows PowerShell 5.1 (envanter, `-Verify` ve `-Status` ayrıca PowerShell 7.6.11 ile).
 
 - [51365687029](https://github.com/mehmetakarim/Kindora/actions/runs/51365687029) (`3c4cb8e`): **FAIL** — 22 senaryodan 20 PASS, 2 FAIL. D-04 test beklentisi yanlıştı (yedeğin kendi yeniden başlatması sayılmamıştı). R-03 gerçek kusurdu: geri yüklemenin oluşturduğu `-wal` / `-shm` dosyalarını agent açamadı (`persistent=false`) — [NOTE-012](../solutions.md).
 - [51366711100](https://github.com/mehmetakarim/Kindora/actions/runs/51366711100) (`5a15e8a`, düzeltmeyle): **PASS** — 22 PASS, 2 NOT RUN. Yeniden çalıştırmanın geçmesi ilk FAIL kaydını silmez.
