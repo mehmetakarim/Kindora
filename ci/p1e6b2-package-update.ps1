@@ -186,14 +186,19 @@ try {
     $r = Run-Pkg 'dev-mode-kindora-lenovo.ps1' @('-Disable', '-Yes')
     Assert-True ($r.Code -eq 0) 'dev-mode -Disable exits 0'
     Assert-True ((Get-BinPath) -eq $plain -and -not (Test-Path $control)) 'flagless service, DEV control file removed'
-    $live = Live-Inspect
+    # Inspected with the agent stopped and NOT restarted: a start writes to the
+    # database, and the copy kept aside must equal what was live at the restore.
+    Stop-Agent
+    $null = Wait-Until { @(Get-Process -Name 'kindora-agent' -ErrorAction SilentlyContinue).Count -eq 0 } 10000 'agent process gone' 250
+    $live = Inspect $db
+    Write-Host "  live before the restore: $live"
+    Assert-True ((Field $live 'last_request_id') -eq "$($marker + 21)") 'the live database holds the requests of the test'
     $r = Run-Pkg 'restore-kindora-lenovo.ps1' @('-BackupDir', $preUpdate, '-RestoreProgram', '-Yes')
     Assert-True ($r.Code -eq 0) 'restore exits 0'
     $aside = @(Get-ChildItem $backupRoot -Directory -Filter 'replaced-*' | Sort-Object Name)[-1].FullName
     $kept = Inspect (Join-Path $aside 'data\kindora.db')
     Assert-True ($kept -match 'user_version=2 integrity=ok' -and (Field $kept 'content_hash') -eq (Field $live 'content_hash')) 'the replaced database is kept aside, intact'
-    $n = @(Get-Events 'AGENT_START').Count
-    if ((Get-Service $svc).Status -ne 'Running') { sc.exe start $svc | Out-Null; Wait-Persistent $n }
+    Assert-True ((Get-Service $svc).Status -eq 'Running') 'the restore started the service'
     $back = Live-Inspect
     Write-Host "  after the restore: $back"
     Assert-True ($back -match 'user_version=2 integrity=ok' -and (Field $back 'last_request_id') -eq "$marker") 'live data equals the pre-update backup (schema v2, stored request)'
