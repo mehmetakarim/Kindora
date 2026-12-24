@@ -5,7 +5,7 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-23 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.E.6B.2 (monitör başına DEV penceresi, DPI, ekran düzeni değişiklikleri; dal `wp-e6b2`, `main`'de yok)
+- **Güncelleyen:** Claude Code — P1.E.6B.2 ve Lenovo Gate L0 araçlarının `main`'de birleştirilmesi
 
 ## Git durumu (son kontrol)
 
@@ -99,6 +99,7 @@
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
 1. Kullanıcı kararları (ADR-0016 §24.9): (a) `wp-e6b2`'nin `main`'e birleştirilmesi; (b) E.6B.1'in açık kalan Lenovo senaryoları (birlikte donma, gerçek oturum kapatma) — tamamlanır ya da NOT RUN olarak kabul edilir; (c) Lenovo'da E.6B.2 ikilileriyle iki monitörlü deneme (ayrı açık onay, kurulumdan hemen önce onay, yedek hazır). Tek monitör kipleri de yeni ikililerle yeniden ölçülmeli (DPI farkındalığı değişti). E.6B.3'e başlanmaz.
+   - **Lenovo DEV kabulü (Gate L0 kaydı, `wp-lenovo-l0`) — Gate L0 (tamamlanmadı)** ([plan](docs/plans/p1e6b1-lenovo-kabul.md)): araçlar geçici `wp-lenovo-l0` dalında (`main`'de yok). Lenovo envanteri: Windows 11 Pro 26H2; servis, süreç ve kurulum klasörü **yok**; veritabanı şema v1 (WAL). O-2 (soğuk yedek) onaylı; yedek betiği servissiz duruma uyarlandı ve sentetik CI'da doğrulandı (plan §3.6). Sıradaki adım: operatör yeni `backup-kindora-lenovo.ps1` ile Y-1 yedeğini alır ve çıktıyı bildirir. Kurulum (O-3), DEV / geçiş (O-4) ve testler (O-5…O-8) ayrı ayrı onay ister. Geliştirme makinesinden Lenovo'ya erişim yok. Bu kabul olmadan E.6B.2 önerilmez.
 2. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
 3. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
 
