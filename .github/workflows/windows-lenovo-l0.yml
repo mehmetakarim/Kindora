@@ -7,7 +7,7 @@ name: windows-lenovo-l0
 
 on:
   push:
-    branches: [wp-lenovo-l0]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
