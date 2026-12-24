@@ -5,13 +5,18 @@ import {
   formatLastSuccess,
   policyText,
   reporterText,
+  restrictionDiagText,
   unknownReasonText,
   usageStateLabel,
 } from "../agent/presentation";
-import type { ScreenTimeStatus } from "../agent/types";
+import type { RestrictionView, ScreenTimeStatus } from "../agent/types";
 
 // Teknik tanılama: ölçüm, politika ve yerel depolama ayrıntıları.
-defineProps<{ status: ScreenTimeStatus | null; now: number }>();
+defineProps<{
+  status: ScreenTimeStatus | null;
+  restriction?: RestrictionView | null;
+  now: number;
+}>();
 </script>
 
 <template>
@@ -79,6 +84,13 @@ defineProps<{ status: ScreenTimeStatus | null; now: number }>();
       <dd>
         {{ formatDuration(status.policy.first_warning_secs) }} ve
         {{ formatDuration(status.policy.final_warning_secs) }} kala
+      </dd>
+      <dt>Kısıtlama durumu (agent)</dt>
+      <dd data-testid="diag-restriction">
+        {{ restrictionDiagText(restriction ?? null)
+        }}<template v-if="restriction">
+          · {{ formatLastSuccess(restriction.computed_at_ms, now) }}</template
+        >
       </dd>
       <dt>Yerel depolama</dt>
       <dd data-testid="diag-storage">

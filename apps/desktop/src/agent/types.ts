@@ -95,6 +95,19 @@ export interface ScreenTimeStatus {
   computed_at_ms: number;
 }
 
+// P1.E.7 — `view::RestrictionView` ile birebir. Agent'ın doğrulanmış kısıtlama
+// durumu; arayüz yalnız gösterir, değiştiremez.
+export type RestrictionState = "DISABLED" | "FREE" | "RESTRICTED" | "UNAVAILABLE" | "UNSUPPORTED";
+
+export interface RestrictionView {
+  state: RestrictionState;
+  /** Tanılama kodu (ör. `not_enabled`). */
+  detail?: string;
+  /** Yalnız `RESTRICTED`: `computed_at_ms` anında agent'ın bildirdiği kalan süre. */
+  remaining_ms?: number;
+  computed_at_ms: number;
+}
+
 export interface AgentView {
   helper: HelperState;
   helper_restarts: number;
@@ -106,6 +119,8 @@ export interface AgentView {
   agent: AgentInfo | null;
   /** Bağlantı yokken `null`: arayüz ölçüm yapıyormuş gibi davranmaz. */
   screen_time: ScreenTimeStatus | null;
+  /** Bağlantı yokken `null`: son bilinen kısıtlama gösterilmeye devam etmez. */
+  restriction: RestrictionView | null;
   last_success_ms: number | null;
   closing: boolean;
   updated_ms: number;

@@ -1,4 +1,4 @@
-import type { AgentSource, AgentView, ScreenTimeStatus } from "../agent/types";
+import type { AgentSource, AgentView, RestrictionView, ScreenTimeStatus } from "../agent/types";
 
 export function screenTime(overrides: Partial<ScreenTimeStatus> = {}): ScreenTimeStatus {
   return {
@@ -36,6 +36,10 @@ export function screenTime(overrides: Partial<ScreenTimeStatus> = {}): ScreenTim
   };
 }
 
+export function restriction(overrides: Partial<RestrictionView> = {}): RestrictionView {
+  return { state: "FREE", computed_at_ms: 1_000, ...overrides };
+}
+
 export function baseView(overrides: Partial<AgentView> = {}): AgentView {
   return {
     helper: "running",
@@ -46,6 +50,7 @@ export function baseView(overrides: Partial<AgentView> = {}): AgentView {
     link_reason: null,
     agent: null,
     screen_time: null,
+    restriction: null,
     last_success_ms: null,
     closing: false,
     updated_ms: 0,
@@ -72,13 +77,13 @@ export function connectedView(overrides: Partial<AgentView> = {}): AgentView {
 
 /** Test kaynağı: olayları elle tetiklenir. Gerçek "tauri" türünü taklit eder. */
 export function fakeSource(initial: AgentView) {
-  let listener: ((v: AgentView) => void) | null = null;
+  let listener: ((v: unknown) => void) | null = null;
   let refreshes = 0;
   const source: AgentSource = {
     kind: "tauri",
     initial: () => Promise.resolve(initial),
     subscribe: (cb) => {
-      listener = cb;
+      listener = cb as (v: unknown) => void;
       return Promise.resolve(() => {
         listener = null;
       });
@@ -90,7 +95,8 @@ export function fakeSource(initial: AgentView) {
   };
   return {
     source,
-    push: (v: AgentView) => listener?.(v),
+    /** `unknown`: bozuk yükler de gönderilebilsin. */
+    push: (v: unknown) => listener?.(v),
     refreshes: () => refreshes,
     subscribed: () => listener !== null,
   };

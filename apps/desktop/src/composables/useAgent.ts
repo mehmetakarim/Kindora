@@ -1,6 +1,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { connectionStatus } from "../agent/presentation";
 import type { AgentSource, AgentView } from "../agent/types";
+import { sanitizeView } from "../agent/validate";
+
+/** Kaynaktan beklenmeyen biçimde veri geldiğinde gösterilen metin. */
+export const INVALID_DATA_MESSAGE =
+  "Kindora'dan beklenmeyen bir yanıt geldi; doğrulanamayan bilgi gösterilmiyor.";
 
 /** Agent durumunu kaynaktan okur, olaylara abone olur ve "şimdi"yi saniyede bir günceller. */
 export function useAgent(source: AgentSource) {
@@ -11,15 +16,21 @@ export function useAgent(source: AgentSource) {
   let unsubscribe: (() => void) | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
 
+  // Her yük doğrulanır. Doğrulanamayan yük gösterilmez ve önceki değer de
+  // ekranda bırakılmaz (eski veri güncelmiş gibi görünmesin).
+  function accept(raw: unknown) {
+    const v = sanitizeView(raw);
+    view.value = v;
+    error.value = v === null ? INVALID_DATA_MESSAGE : null;
+  }
+
   onMounted(async () => {
     timer = setInterval(() => {
       now.value = Date.now();
     }, 1000);
     try {
-      unsubscribe = await source.subscribe((v) => {
-        view.value = v;
-      });
-      view.value ??= await source.initial();
+      unsubscribe = await source.subscribe(accept);
+      if (view.value === null && error.value === null) accept(await source.initial());
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
     }

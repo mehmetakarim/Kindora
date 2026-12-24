@@ -6,7 +6,10 @@
 //! kullanım süresini kendisi hesaplamaz; agent'ın hesapladığını gösterir.
 
 use ipc_protocol::bridge::{AgentSnapshot, BridgeEvent, LinkState};
-use ipc_protocol::{HealthCheckResult, RunMode, ScreenTimeStatus};
+use ipc_protocol::{
+    is_restriction_code, HealthCheckResult, RestrictionState, RestrictionStatus, RunMode,
+    ScreenTimeStatus, RESTRICTION_SNAPSHOT_VERSION,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -48,6 +51,71 @@ impl From<AgentSnapshot> for AgentInfo {
     }
 }
 
+/// Ön yüze verilen kısıtlama durumu (P1.E.7). Agent'ın `GET_RESTRICTION`
+/// yanıtının **doğrulanmış** ve küçültülmüş hâlidir: istek numarası, dönem
+/// etiketi ve son tarih ön yüze taşınmaz. Masaüstü bu durumu yalnız gösterir;
+/// değiştiren bir komut yoktur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RestrictionView {
+    pub state: RestrictionState,
+    /// Tanılama kodu (ör. `not_enabled`, `engine_not_ready`, `invalid_code`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Yalnız `RESTRICTED`: `computed_at_ms` anında agent'ın bildirdiği kalan süre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u64>,
+    /// Durumun hesaplandığı an (Unix ms).
+    pub computed_at_ms: u64,
+}
+
+impl RestrictionView {
+    fn unavailable(detail: &str, at_ms: u64) -> Self {
+        RestrictionView {
+            state: RestrictionState::Unavailable,
+            detail: Some(detail.into()),
+            remaining_ms: None,
+            computed_at_ms: at_ms,
+        }
+    }
+
+    /// Köprüden gelen durumu doğrular. Tutarsız yanıt **gösterilmez**:
+    /// `UNAVAILABLE` olur ("kısıtlama yok" anlamına gelmez). Alanı hiç
+    /// göndermeyen eski helper `UNSUPPORTED` sayılır.
+    pub fn from_bridge(status: Option<RestrictionStatus>, received_at_ms: u64) -> Self {
+        let Some(s) = status else {
+            return RestrictionView {
+                state: RestrictionState::Unsupported,
+                detail: Some("helper_without_restriction".into()),
+                remaining_ms: None,
+                computed_at_ms: received_at_ms,
+            };
+        };
+        let problem = if s.state == RestrictionState::Unsupported {
+            // Yalnız helper üretir; `validate` agent yanıtı içindir.
+            if s.snapshot_version != RESTRICTION_SNAPSHOT_VERSION {
+                Some("unsupported_snapshot_version")
+            } else if s.active.is_some() {
+                Some("inconsistent_active")
+            } else if s.detail.as_deref().is_some_and(|d| !is_restriction_code(d)) {
+                Some("invalid_code")
+            } else {
+                None
+            }
+        } else {
+            s.validate().err()
+        };
+        if let Some(code) = problem {
+            return RestrictionView::unavailable(code, received_at_ms);
+        }
+        RestrictionView {
+            state: s.state,
+            detail: s.detail,
+            remaining_ms: s.active.map(|a| a.remaining_ms),
+            computed_at_ms: s.computed_at_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentView {
     pub helper: HelperState,
@@ -61,6 +129,9 @@ pub struct AgentView {
     pub agent: Option<AgentInfo>,
     /// Agent'ın hesapladığı kullanım süresi (P1.C). Bağlantı yokken `None`.
     pub screen_time: Option<ScreenTimeStatus>,
+    /// Agent'ın kısıtlama durumu (P1.E.7). Bağlantı yokken `None`: son bilinen
+    /// durum gösterilmeye devam etmez.
+    pub restriction: Option<RestrictionView>,
     pub last_success_ms: Option<u64>,
     pub closing: bool,
     pub updated_ms: u64,
@@ -78,6 +149,7 @@ impl AgentView {
             link_reason: None,
             agent: None,
             screen_time: None,
+            restriction: None,
             last_success_ms: None,
             closing: false,
             updated_ms: now_ms,
@@ -88,6 +160,7 @@ impl AgentView {
         self.link = state;
         self.agent = None;
         self.screen_time = None;
+        self.restriction = None;
         self.retry_in_ms = None;
         self.link_reason = reason;
     }
@@ -115,19 +188,24 @@ impl AgentView {
                 if state != LinkState::Connected {
                     self.agent = None;
                     self.screen_time = None;
+                    self.restriction = None;
                 }
                 self.link = state;
                 self.attempt = attempt;
                 self.retry_in_ms = retry_in_ms;
                 self.link_reason = reason;
             }
-            BridgeEvent::Snapshot(s) => {
+            BridgeEvent::Snapshot(mut s) => {
                 self.link = LinkState::Connected;
                 self.attempt = 0;
                 self.retry_in_ms = None;
                 self.link_reason = None;
                 self.last_success_ms = Some(s.received_at_ms);
-                self.screen_time = s.screen_time.clone().map(|b| *b);
+                self.screen_time = s.screen_time.take().map(|b| *b);
+                self.restriction = Some(RestrictionView::from_bridge(
+                    s.restriction.take(),
+                    s.received_at_ms,
+                ));
                 self.agent = Some(s.into());
             }
             // Masaüstü yalnız izinli istek gönderir; ret yalnız kayda geçer.
@@ -335,6 +413,149 @@ mod tests {
         );
         v.helper_exited("x".into(), 3);
         assert!(v.screen_time.is_none());
+    }
+
+    fn restriction(state: RestrictionState, remaining_ms: Option<u64>) -> RestrictionStatus {
+        use ipc_protocol::ActiveRestriction;
+        RestrictionStatus {
+            snapshot_version: RESTRICTION_SNAPSHOT_VERSION,
+            state,
+            detail: None,
+            active: remaining_ms.map(|remaining_ms| ActiveRestriction {
+                reason: "dev_file".into(),
+                request_id: 41,
+                remaining_ms,
+                hard_deadline_ms: 9_000_000,
+            }),
+            last_release_reason: None,
+            agent_epoch: Some("0a1b2c3d".into()),
+            computed_at_ms: 90,
+        }
+    }
+
+    fn with_restriction(at: u64, r: Option<RestrictionStatus>) -> BridgeEvent {
+        let BridgeEvent::Snapshot(mut snap) = snapshot(at) else {
+            unreachable!()
+        };
+        snap.restriction = r;
+        BridgeEvent::Snapshot(snap)
+    }
+
+    #[test]
+    fn restriction_follows_the_agent_through_every_state() {
+        let mut v = AgentView::new(0);
+        assert!(v.restriction.is_none(), "bağlantıdan önce durum yok");
+        for state in [
+            RestrictionState::Disabled,
+            RestrictionState::Free,
+            RestrictionState::Unavailable,
+            RestrictionState::Unsupported,
+        ] {
+            v.apply(with_restriction(100, Some(restriction(state, None))), 1);
+            let r = v.restriction.as_ref().unwrap();
+            assert_eq!(r.state, state);
+            assert_eq!(r.remaining_ms, None);
+            assert_eq!(r.computed_at_ms, 90);
+        }
+        v.apply(
+            with_restriction(
+                100,
+                Some(restriction(RestrictionState::Restricted, Some(155_000))),
+            ),
+            2,
+        );
+        let r = v.restriction.clone().unwrap();
+        assert_eq!(r.state, RestrictionState::Restricted);
+        assert_eq!(r.remaining_ms, Some(155_000));
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["restriction"]["state"], "RESTRICTED");
+        assert_eq!(json["restriction"]["remaining_ms"], 155_000);
+        let text = json["restriction"].to_string();
+        for hidden in ["request_id", "agent_epoch", "hard_deadline", "0a1b2c3d"] {
+            assert!(!text.contains(hidden), "{hidden} ön yüze taşınmaz: {text}");
+        }
+        v.apply(
+            with_restriction(200, Some(restriction(RestrictionState::Free, None))),
+            3,
+        );
+        assert_eq!(v.restriction.unwrap().state, RestrictionState::Free);
+    }
+
+    #[test]
+    fn inconsistent_restriction_is_shown_as_unavailable_never_as_free() {
+        let mut bad_version = restriction(RestrictionState::Free, None);
+        bad_version.snapshot_version = 99;
+        let mut bad_code = restriction(RestrictionState::Disabled, None);
+        bad_code.detail = Some("C:\\secret path".into());
+        let mut too_long = restriction(RestrictionState::Restricted, Some(1));
+        too_long.active.as_mut().unwrap().remaining_ms =
+            ipc_protocol::MAX_RESTRICTION_REMAINING_MS + 1;
+        let mut unsupported_active = restriction(RestrictionState::Unsupported, Some(5_000));
+        unsupported_active.detail = None;
+        let cases = [
+            (bad_version, "unsupported_snapshot_version"),
+            (bad_code, "invalid_code"),
+            (
+                restriction(RestrictionState::Restricted, None),
+                "inconsistent_active",
+            ),
+            (
+                restriction(RestrictionState::Free, Some(5_000)),
+                "inconsistent_active",
+            ),
+            (
+                restriction(RestrictionState::Restricted, Some(0)),
+                "remaining_out_of_range",
+            ),
+            (too_long, "remaining_out_of_range"),
+            (unsupported_active, "inconsistent_active"),
+        ];
+        for (status, code) in cases {
+            let mut v = AgentView::new(0);
+            v.apply(with_restriction(700, Some(status)), 1);
+            let r = v.restriction.unwrap();
+            assert_eq!(r.state, RestrictionState::Unavailable, "{code}");
+            assert_eq!(r.detail.as_deref(), Some(code));
+            assert_eq!(r.remaining_ms, None);
+            assert_eq!(r.computed_at_ms, 700, "masaüstünün aldığı an");
+        }
+    }
+
+    #[test]
+    fn old_helper_without_the_field_is_unsupported() {
+        let mut v = AgentView::new(0);
+        v.apply(with_restriction(300, None), 1);
+        let r = v.restriction.unwrap();
+        assert_eq!(r.state, RestrictionState::Unsupported);
+        assert_eq!(r.detail.as_deref(), Some("helper_without_restriction"));
+    }
+
+    #[test]
+    fn restriction_is_dropped_with_the_link_and_returns_after_reconnect() {
+        let restricted = || {
+            with_restriction(
+                100,
+                Some(restriction(RestrictionState::Restricted, Some(60_000))),
+            )
+        };
+        let mut v = AgentView::new(0);
+        v.apply(restricted(), 1);
+        v.apply(link(LinkState::Disconnected, 1, Some(250)), 2);
+        assert!(
+            v.restriction.is_none(),
+            "bağlantı yokken son bilinen kısıtlama gösterilmez"
+        );
+        assert!(serde_json::to_value(&v).unwrap()["restriction"].is_null());
+        v.apply(restricted(), 3);
+        assert!(v.restriction.is_some());
+        v.apply(link(LinkState::Unauthorized, 1, Some(30_000)), 4);
+        assert!(v.restriction.is_none());
+        v.apply(restricted(), 5);
+        v.helper_exited("exit code 1".into(), 6);
+        assert!(v.restriction.is_none());
+        v.apply(restricted(), 7);
+        v.helper_missing("x".into(), 8);
+        assert!(v.restriction.is_none());
     }
 
     #[test]

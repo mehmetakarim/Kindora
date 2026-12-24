@@ -8,6 +8,7 @@ import type {
   LinkState,
   Notice,
   NoticeKind,
+  RestrictionView,
   RunMode,
   ScreenTimeStatus,
   UsageState,
@@ -126,7 +127,7 @@ export type MascotMoment =
   "welcome" | "connected" | "disconnected" | "reconnecting" | "unauthorized" | "closing";
 
 export interface MascotLine {
-  moment: MascotMoment | NoticeKind | "normal" | "quiet" | "unmeasured";
+  moment: MascotMoment | NoticeKind | "normal" | "quiet" | "unmeasured" | "restricted";
   pose: MascotPose;
   text: string;
 }
@@ -290,6 +291,11 @@ export function filizLine(
   const base = mascotLine(view);
   const st = view.screen_time;
   if (base.moment !== "connected" || st === null) return base;
+  // Mola (agent'ın bildirdiği kısıtlama) diğer sözlerden önce gelir; sessiz
+  // modda da söylenir.
+  if (view.restriction?.state === "RESTRICTED") {
+    return { moment: "restricted", pose: "break", text: tr.status.title.RESTRICTED };
+  }
   const notice = visibleNotice(st, dismissed);
   if (notice !== null) return { moment: notice.kind, ...NOTICE_LINES[notice.kind] };
   if (st.state === "UNKNOWN")
@@ -312,4 +318,128 @@ export function noticeText(n: Notice, st: ScreenTimeStatus): string {
     default:
       return tr.notice[n.kind];
   }
+}
+
+// ---------------------------------------------------------------------------
+// P1.E.7 — durum kartı: bağlantı, bugünkü kullanım, etkin/boşta ve kısıtlama.
+// Bütün değerler agent'ın son geçerli anlık görüntüsünden gelir. Masaüstü
+// kısıtlamanın bittiğine kendi saatiyle karar vermez: durum yalnız agent'ın
+// yeni anlık görüntüsüyle değişir.
+
+/** "1 saat 24 dakika", "24 dakika", "2 saat", "1 dakikadan az". */
+export function formatLongDuration(totalSecs: number): string {
+  const s = Math.max(0, Math.floor(totalSecs));
+  if (s < 60) return "1 dakikadan az";
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) return m > 0 ? `${String(h)} saat ${String(m)} dakika` : `${String(h)} saat`;
+  return `${String(m)} dakika`;
+}
+
+/**
+ * Anlık görüntü bundan eskiyse geri sayım ilerletilmez. Köprü 2 sn'de bir
+ * yoklar; birkaç yoklama kaçtıysa yerel saatle tahmin sürdürülmez.
+ */
+export const RESTRICTION_STALE_MS = 10_000;
+
+export interface RestrictionCountdown {
+  /** Gösterilecek kalan saniye. Agent'ın bildirdiği değeri asla aşmaz. */
+  secs: number;
+  /** Anlık görüntü eski (veya saat geri gitmiş): değer dondurulmuştur. */
+  stale: boolean;
+}
+
+/**
+ * Yalnız `RESTRICTED` için. İki anlık görüntü arasında gösterim yerel saatle
+ * yumuşatılır; bu yalnız görseldir. En çok [`RESTRICTION_STALE_MS`] kadar
+ * ilerler, agent'ın değerinin üstüne çıkmaz ve durumu değiştirmez.
+ */
+export function restrictionCountdown(
+  r: RestrictionView | null,
+  now: number,
+): RestrictionCountdown | null {
+  if (r?.state !== "RESTRICTED" || r.remaining_ms === undefined) return null;
+  const age = now - r.computed_at_ms;
+  const stale = age > RESTRICTION_STALE_MS || age < -RESTRICTION_STALE_MS;
+  const elapsed = Math.min(Math.max(0, age), RESTRICTION_STALE_MS);
+  return { secs: Math.max(0, Math.ceil((r.remaining_ms - elapsed) / 1000)), stale };
+}
+
+export type StatusKind =
+  | "FREE"
+  | "RESTRICTED"
+  | "DISABLED"
+  | "UNSUPPORTED"
+  | "UNAVAILABLE"
+  | "NO_LINK"
+  | "STARTING"
+  | "CLOSING";
+
+export interface KindoraStatus {
+  kind: StatusKind;
+  tone: Tone;
+  chip: string;
+  title: string;
+  text: string;
+  /** Yalnız `RESTRICTED`. */
+  countdown: string | null;
+  /** Bugünkü kullanım cümlesi; agent verisi yoksa `null` (uydurma sayı yok). */
+  usage: string | null;
+  /** Etkin/boşta cümlesi; agent verisi yoksa `null`. */
+  tracking: string | null;
+}
+
+function statusKind(view: AgentView): StatusKind {
+  if (view.closing) return "CLOSING";
+  if (view.link !== "connected") {
+    const first =
+      view.link === "connecting" &&
+      view.last_success_ms === null &&
+      view.attempt === 0 &&
+      view.helper !== "missing";
+    return first ? "STARTING" : "NO_LINK";
+  }
+  // Bağlı ama kısıtlama bilgisi gelmedi: "yok" değil, "bilinmiyor".
+  return view.restriction?.state ?? "UNAVAILABLE";
+}
+
+const STATUS_TONE: Record<StatusKind, Tone> = {
+  FREE: "success",
+  // Mola bir uyarı değildir: çocuk tarafında sakin ton.
+  RESTRICTED: "neutral",
+  DISABLED: "neutral",
+  UNSUPPORTED: "neutral",
+  UNAVAILABLE: "warning",
+  NO_LINK: "warning",
+  STARTING: "info",
+  CLOSING: "neutral",
+};
+
+export function kindoraStatus(view: AgentView, now: number): KindoraStatus {
+  const kind = statusKind(view);
+  const st = view.link === "connected" && !view.closing ? view.screen_time : null;
+  let countdown: string | null = null;
+  if (kind === "RESTRICTED") {
+    const c = restrictionCountdown(view.restriction, now);
+    if (c === null || c.stale) countdown = tr.status.countdownStale;
+    else if (c.secs === 0) countdown = tr.status.countdownEnding;
+    else countdown = tr.status.countdown(formatCountdown(c.secs));
+  }
+  const showUsage = kind !== "NO_LINK" && kind !== "STARTING" && kind !== "CLOSING";
+  return {
+    kind,
+    tone: STATUS_TONE[kind],
+    chip: tr.status.chip[kind],
+    title: tr.status.title[kind],
+    text: tr.status.text[kind],
+    countdown,
+    usage: st ? tr.status.usageToday(formatLongDuration(st.today.active_secs)) : null,
+    tracking: st ? tr.status.tracking[st.state] : showUsage ? tr.status.usageUnavailable : null,
+  };
+}
+
+/** Tanılama satırı: "RESTRICTED", "DISABLED · not_enabled". */
+export function restrictionDiagText(r: RestrictionView | null): string {
+  if (r === null) return "Bilgi yok";
+  return r.detail === undefined ? r.state : `${r.state} · ${r.detail}`;
 }

@@ -14,7 +14,7 @@ use ipc_protocol::bridge::{
     decode_bridge_event, encode_bridge_line, BridgeEvent, BridgeRequest, LinkState,
     MAX_BRIDGE_LINE_BYTES,
 };
-use ipc_protocol::now_ms;
+use ipc_protocol::{now_ms, RestrictionState};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -147,6 +147,7 @@ impl Inner {
     fn run(self: &Arc<Self>) {
         let mut backoff = RESTART_MIN;
         let mut last_link: Option<LinkState> = None;
+        let mut last_restriction: Option<(RestrictionState, Option<String>)> = None;
         while !self.stopping() {
             if !self.cmd.program.is_file() {
                 let p = self.cmd.program.display().to_string();
@@ -227,6 +228,26 @@ impl Inner {
                                 .event("bridge_request_rejected", &[("reason", reason.clone())]);
                         }
                         self.update(|v| v.apply(event, now_ms()));
+                        // Yalnız durum ve tanılama kodu, yalnız değişince: kalan
+                        // süre veya kullanım verisi kayda yazılmaz.
+                        let seen = self.view.lock().ok().and_then(|v| {
+                            v.restriction.as_ref().map(|r| (r.state, r.detail.clone()))
+                        });
+                        if seen != last_restriction {
+                            if let Some((state, detail)) = &seen {
+                                self.log.event(
+                                    "restriction_view",
+                                    &[
+                                        ("state", state.as_str().into()),
+                                        ("detail", detail.clone().unwrap_or_else(|| "-".into())),
+                                    ],
+                                );
+                            } else {
+                                self.log
+                                    .event("restriction_view", &[("state", "none".into())]);
+                            }
+                            last_restriction = seen;
+                        }
                     }
                     Err(e) => {
                         // Beklenmeyen çıktı: helper'a güvenilmez, yeniden başlatılır.
@@ -438,6 +459,70 @@ mod tests {
             v.agent.is_some() && v.helper_restarts >= 1
         });
         assert!(*notified.lock().unwrap() >= 4);
+        sup.shutdown(Duration::from_secs(2));
+    }
+
+    /// P1.E.7: helper'ın bildirdiği kısıtlama durumu ön yüze kadar taşınır,
+    /// bağlantı kopunca kaybolur, yeniden bağlanınca agent'ın yeni değeriyle döner.
+    #[test]
+    fn restriction_states_flow_through_and_survive_a_reconnect() {
+        let snap = |r: &str| SNAP.replacen('}', &format!(",\"restriction\":{r}}}"), 1);
+        let free = snap(r#"{"snapshot_version":1,"state":"FREE","computed_at_ms":7}"#);
+        let restricted = snap(
+            r#"{"snapshot_version":1,"state":"RESTRICTED","active":{"reason":"dev_file","request_id":9,"remaining_ms":155000,"hard_deadline_ms":999},"computed_at_ms":8}"#,
+        );
+        let broken = snap(r#"{"snapshot_version":1,"state":"RESTRICTED","computed_at_ms":9}"#);
+        let down = r#"{"type":"link","state":"disconnected","attempt":1,"retry_in_ms":250}"#;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let s = seen.clone();
+        let sup = Supervisor::start(
+            sh(&format!(
+                "echo '{HELLO}'; echo '{free}'; sleep 0.3; echo '{restricted}'; sleep 0.3; \
+                 echo '{down}'; sleep 0.3; echo '{restricted}'; sleep 0.3; echo '{broken}'; \
+                 sleep 0.3; echo '{free}'; cat >/dev/null"
+            )),
+            quiet(),
+            Box::new(move |v| {
+                let label = match (&v.restriction, v.link) {
+                    (Some(r), _) => format!(
+                        "{}:{}",
+                        r.state.as_str(),
+                        r.remaining_ms.map(|m| m.to_string()).unwrap_or_default()
+                    ),
+                    (None, link) => format!("none:{link:?}"),
+                };
+                let mut seen = s.lock().unwrap();
+                if seen.last() != Some(&label) {
+                    seen.push(label);
+                }
+            }),
+        );
+        wait_until(&sup, "final FREE", |_| {
+            let seen = seen.lock().unwrap();
+            seen.len() >= 6 && seen.last().map(String::as_str) == Some("FREE:")
+        });
+        let seen = seen.lock().unwrap().clone();
+        let tail: Vec<&str> = seen
+            .iter()
+            .map(String::as_str)
+            .skip(seen.len() - 6)
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                "FREE:",
+                "RESTRICTED:155000",
+                "none:Disconnected",
+                "RESTRICTED:155000",
+                "UNAVAILABLE:",
+                "FREE:"
+            ],
+            "{seen:?}"
+        );
+        assert_eq!(
+            sup.view().restriction.unwrap().state,
+            RestrictionState::Free
+        );
         sup.shutdown(Duration::from_secs(2));
     }
 

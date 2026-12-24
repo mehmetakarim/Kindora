@@ -14,9 +14,9 @@ function demoScreenTime(at: number): ScreenTimeStatus {
     daily_limit_secs: 7200,
     remaining_secs: 4020,
     limit_reached: false,
-    break_phase: "FIRST_WARNING",
-    next_break_in_secs: 240,
-    notices: [{ id: "demo-w1", kind: "BREAK_FIRST_WARNING" }],
+    break_phase: "NORMAL",
+    next_break_in_secs: 1200,
+    notices: [],
     policy: {
       version: 0,
       source: "BUILTIN_DEFAULT",
@@ -55,6 +55,7 @@ export function createDemoSource(now: () => number = Date.now): AgentSource {
     link_reason: "demo",
     agent: null,
     screen_time: null,
+    restriction: null,
     last_success_ms: null,
     closing: false,
     updated_ms: now(),
@@ -93,6 +94,9 @@ export function createDemoSource(now: () => number = Date.now): AgentSource {
             }
           : null,
         screen_time: connected ? demoScreenTime(now()) : null,
+        restriction: connected
+          ? { state: "RESTRICTED", remaining_ms: 155_000, computed_at_ms: now() }
+          : null,
         last_success_ms: connected ? now() : view.last_success_ms,
         updated_ms: now(),
       });
