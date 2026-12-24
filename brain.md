@@ -4,12 +4,12 @@
 
 ## Son güncelleme
 
-- **Tarih:** 2026-12-24 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — E.6B.2 ve Lenovo araçlarının `main`'e birleştirilmesi; `Kindora-P1E6B2-Windows-x64` test paketi (Lenovo'da kurulmadı)
+- **Tarih:** 2026-12-25 (+03, Europe/Istanbul)
+- **Güncelleyen:** Claude Code — P1.E.7 masaüstünde salt okunur kısıtlama durumu (dal `wp-e7`); E.6B.2 Lenovo operatör bildirimi kaydı
 
 ## Git durumu (son kontrol)
 
-- **Branch:** `main` — E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
+- **Branch:** `wp-e7` (`main` `5674839` üzerinden; E.7 kodu ve belgeleri, **`main`'e birleştirilmedi**). `main` — E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
 - **Prerelease'ler:**
   - `a031ab7` → `p1a-windows-test.2`
   - `2fb82cf` → `p1b-windows-test.1`
@@ -20,7 +20,7 @@
 
 ## Aktif hedef
 
-**TASK-010 (P1.E): E.6B.1 kodlandı; teknik CI kabulü PASS, gerçek konsol kurtarma kabulü tamamlanmadı — E.6B.1 nihai PASS değildir.** E.6B.2 `main`'de (kodlandı, Windows CI'da monitör benzetimiyle test edildi; gerçek çoklu monitör NOT RUN). Test paketi hazır, **Lenovo kurulumu onaylı değil.** E.6B.3 başlamadı. Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci, §20 agent kimliği, §21 birlikte donma, §22 watchdog güvenilirliği, §23 tam boyutlu pencere ve kabul kapısı, §24 monitör başına pencere, DPI, birleştirme ve paket).
+**TASK-010 (P1.E): E.7 (masaüstünde salt okunur kısıtlama durumu) dal `wp-e7`'de kodlandı ve test edildi; `main` birleştirmesi kullanıcı kararı.** E.6B.1 ve E.6B.2 nihai PASS **değildir** (Lenovo'da operatör bildirimi var, açık senaryolar NOT RUN; kullanıcı kararıyla E.7'nin ön koşulu yapılmadı). E.6B.3 başlamadı. Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci, §20 agent kimliği, §21 birlikte donma, §22 watchdog güvenilirliği, §23 tam boyutlu pencere ve kabul kapısı, §24 monitör başına pencere, DPI, birleştirme ve paket, §25 masaüstü gösterimi).
 
 - **E.0 / E.1 / E.2:** tamam.
 - **E.5A:** `crates/windows-agent/src/restriction.rs` — **varsayılan kapalı**, yalnız `--dev-restriction` (DEV/CI). `Restricted` agent'ın **iç durumudur**; tekrar oynatma koruması, dönem kimliği, v1 → v2 yalnız doğrulanmış yedekle (ADR-0016 §16).
@@ -42,9 +42,15 @@
   - Pencere kümesi tek "ekran": gözetmen protokolü ve eşikler değişmedi; biri kapatılınca hepsi kapanır; kanıt kaybında hepsi kalkar. Düzen değişince (`WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE` / `WM_DPICHANGED` + 2 sn yoklama) süreç yeniden başlamadan yeniden yerleşir.
   - Ekran süreci Per-Monitor v2 DPI farkında (E.6B.1 kiplerini de etkiler; [NOTE-015](docs/solutions.md)). `TOPMOST`, kanca, girdi engelleme, odak alma yok.
   - CI'da ikinci monitör ve DPI **benzetimdir** (`--dev-surface-display-file`; [NOTE-016](docs/solutions.md)); gerçek çalışma alanı ve çözünürlük değişikliği ölçüldü.
+- **E.7 (dal `wp-e7`):** masaüstü, köprünün zaten taşıdığı `restriction` alanını gösterir — `src-tauri/src/view.rs` (`RestrictionView`), `src/agent/validate.ts`, `src/agent/presentation.ts` (`kindoraStatus`), `KindoraStatusCard.vue`.
+  - **Yalnız okuma:** yeni IPC komutu, köprü isteği, Tauri komutu, yazma yolu yok; kısıtlama ekranı masaüstünde yeniden oluşturulmadı.
+  - İki katmanlı doğrulama (Rust + TS): tutarsız yanıt `UNAVAILABLE` olur, asla `FREE` değil; bağlantı yokken kullanım ve kısıtlama gösterilmez.
+  - Kalan süre agent'ın son anlık görüntüsüne dayanır; yerel yumuşatma en çok 10 sn, masaüstü molayı kendi bitirmez.
+  - Kayıt: yalnız `event=restriction_view state=… detail=…` (süre / kullanım verisi yok). Uçtan uca: `ci/p1e7-desktop-restriction.ps1`, `windows-p1e7`.
+- **Lenovo (operatör bildirimi, E.6B.2 paketi; [plan §2B](docs/plans/p1e6b1-lenovo-kabul.md)):** iki monitörde ayrı pencere, %125 + %100, Alt+Tab / Ctrl+Shift+Esc / Ctrl+Alt+Del, X ile iki pencere, DEV serbest bırakma ve süre sonu, Win+P ile ekran kaldırma / ekleme başarılı; M-09…M-13, birlikte donma, gerçek oturum kapatma NOT RUN. Satır düzeyinde kanıt yok.
 - **Lenovo (operatör bildirimi, E.6B.1 ikilileri; [plan §2A](docs/plans/p1e6b1-lenovo-kabul.md)):** Windows 11 Pro 26H2; 2560×1600 @%125 + 1920×1080 @%100; kurulum, v1 → v2 geçişi, L1/L2 temel testleri ve fiziksel Alt+Tab / Ctrl+Shift+Esc / Ctrl+Alt+Del / X / serbest bırakma başarılı; birlikte donma, gerçek oturum kapatma ve bazı kurtarma senaryoları NOT RUN → E.6B.1 nihai PASS değil.
 - **Lenovo araçları ve paket:** `packaging/p1e6b1-lenovo/` (envanter, soğuk yedek, DEV aç/kapat, geri yükleme) + `packaging/p1e6b2/README-TEST-TR.md` (güncelleme, M-01…M-13, geri dönüş). Paket `Kindora-P1E6B2-Windows-x64`: `windows-p1e6b2-package`, karmalar ve bağlantı [TASK-010](docs/tasks.md). Güncelleme yeni geçiş yapmaz; şema v2 verisi CI'da korunarak sınandı (sentetik).
-- **Başlamadı (her biri ayrı onay):** E.6B.3 (`TOPMOST`), E.7 (masaüstü gösterimi), E.8+. Kapılar: ADR-0016 §19.11, §23.7, §24.9.
+- **Başlamadı (her biri ayrı onay):** E.6B.3 (`TOPMOST`), E.8+. Kapılar: ADR-0016 §19.11, §23.7, §24.9.
 
 **Kapanan aşamalar (geliştirme/test kabulü; üretim yayını değildir):**
 
@@ -59,15 +65,16 @@
 - **Agent:** tek raporlayıcı kiralaması (arka plan > köprü); olaylar SQLite'ta, şema v1.
 - **Başlatma:** kullanıcı başına Zamanlanmış Görev `\Kindora\SessionHelper-<SID>` (yöneticisiz); betikler `packaging/p1d/*.ps1`.
 - **Taşıma:** boru okuması zaman aşımı iptaliyle yarışınca tamamlanan okumanın baytları artık korunur (OBS-014).
+- **Masaüstü (E.7 ile, dal `wp-e7`):** bağlantı, bugünkü kullanım, etkin / boşta, kısıtlama durumu ve kalan mola süresi; hepsi agent verisi.
 - **IPC:** altı komut (`PING`, `GET_STATUS`, `HEALTH_CHECK`, `REPORT_ACTIVITY`, `GET_SCREEN_TIME`, `GET_RESTRICTION`). Kural veya kısıtlama değiştiren komut yok.
-- **Masaüstü:** ölçüm durumunu gösterir; arka plan helper'ını başlatmaz/durdurmaz.
+- **Masaüstü:** arka plan helper'ını başlatmaz/durdurmaz; kısıtlamayı değiştiremez.
 - **Kapsam dışı:** kilit, engelleme, program kapatma, uzaktan kontrol, ebeveyn yetkilendirmesi, Supabase, Flutter.
 - **Ortam:** macOS 27 arm64, Rust 1.94 (workspace 1.89), Node 24 (`~/.nvm`). Windows: GitHub `windows-2022`.
 
-## Son doğrulamalar (2026-12-09)
+## Son doğrulamalar
 
 - **macOS:** `cargo fmt --check`, clippy (workspace + SQLite'sız crate'ler için Windows hedefi), `cargo test --workspace` PASS.
-- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` ve `4612622` 13 / 13 PASS; dayanıklılık 1 FAIL (OBS-016), 2 PASS. E.6B.0B: `main` `423c57b` 14 / 14 PASS, dayanıklılık 3 / 3 PASS. E.6B.1: `main` `d93cada` 15 / 15 PASS, tam boyut dayanıklılık 3 / 3 PASS. E.6B.2 (dal `wp-e6b2` `3a75369`): `windows-p1e6b2` ilk deneme FAIL (test kusuru), ikinci PASS; regresyon 15 / 15 PASS; çoklu monitör dayanıklılık 3 / 3 PASS. Birleştirme (2026-12-24): macOS PASS; `main` `e3fd393` regresyon 17 / 17 PASS, paket iş akışı FAIL (test kusuru); `2ca45a1` 18 / 18 PASS — her aşama TASK-010'da ayrı blokta.
+- **Windows CI:** sonuçlar ve çalıştırma bağlantıları [TASK-010](docs/tasks.md) içinde (E.6B.0: `windows-p1e6b0` gerçek ayrı süreç, pencere ve LocalService agent'ıyla 18 senaryo; regresyon p1a–p1d, p1e1, p1e3, p1e4, p1e5a, p1e5b, p1e6a, bug012). `main` `f77dd32`: 12 iş akışının hepsi PASS. `main` `0f5ce3e` (yalnız belge): 11 PASS, 1 FAIL (`windows-p1e5a`, test kusuru BUG-014). E.6B.0A: `main` `3d88b2f` ve `4612622` 13 / 13 PASS; dayanıklılık 1 FAIL (OBS-016), 2 PASS. E.6B.0B: `main` `423c57b` 14 / 14 PASS, dayanıklılık 3 / 3 PASS. E.6B.1: `main` `d93cada` 15 / 15 PASS, tam boyut dayanıklılık 3 / 3 PASS. E.6B.2 (dal `wp-e6b2` `3a75369`): `windows-p1e6b2` ilk deneme FAIL (test kusuru), ikinci PASS; regresyon 15 / 15 PASS; çoklu monitör dayanıklılık 3 / 3 PASS. Birleştirme (2026-12-24): macOS PASS; `main` `e3fd393` regresyon 17 / 17 PASS, paket iş akışı FAIL (test kusuru); `2ca45a1` 18 / 18 PASS E.7 (dal `wp-e7`, 2026-12-25): macOS PASS (Vitest 94, masaüstü Rust 19); `windows-p1e7` `f5a0b00` FAIL (test betiği kusuru), `dcd3349` PASS; regresyon 18 / 18 PASS — her aşama TASK-010'da ayrı blokta.
 
 ## Çalıştırılmamış testler
 
@@ -80,7 +87,8 @@
 - **E.6B.1 gerçek konsol kurtarma kabulü:** Ctrl+Alt+Del / güvenli masaüstü, fiziksel Alt+Tab, Görev Yöneticisi'nin kişi tarafından kullanımı, oturum kapatma, birlikte donmada kişinin kurtarması, fareyle kapatma düğmesi — NOT RUN. Ayrıca: Lenovo, çoklu monitör, %125/%150, otomatik gizlenen görev çubuğu, tam ekran uygulamalar — NOT RUN.
 - E.6B.0B: OBS-016 olayının yeniden üretimi; kayıt yazımının UI iş parçacığında bloke olması; 60 dakikadan uzun tek çalıştırma — NOT RUN.
 - E.6B.0A: standart (yükseltilmemiş) hesapta kimlik doğrulaması; gerçek servis çalışırken başka LocalService sürecinin boruyu tutması (yalnız birim testi); hayalet pencere davranışı — NOT RUN.
-- E.5B: Lenovo'da `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü; masaüstü gösterimi (yok) — NOT RUN.
+- E.5B: Lenovo'da `GET_RESTRICTION`; gerçek uyku/uyanma sırasında bayat anlık görüntü — NOT RUN.
+- **E.7:** Windows'ta kartın görünümü (metin, yerleşim, %125 / %150), Lenovo, standart kullanıcı hesabı, uyku / kilit sırasında gösterim — NOT RUN (CI durumu kayıt üzerinden doğrular, görüntüyü değil).
 
 ## Açık kararlar ve riskler
 
@@ -99,9 +107,10 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. **Kullanıcı kararı — Lenovo'da E.6B.2 paketi** (kurulum onaylı değil; ayrı açık onay ve kurulumdan hemen önce onay): operatör [rehberi](packaging/p1e6b2/README-TEST-TR.md) izler — SHA-256 → envanter → DEV kapat → soğuk yedek → güncelleme → DEV'i geçişsiz aç → M-01…M-13 → DEV kapat. Geliştirme makinesinden Lenovo'ya erişim yok; sonuçlar operatör bildirimidir. Tek monitör kipleri de yeni ikililerle yeniden ölçülmeli (DPI farkındalığı). E.6B.1'in açık senaryoları (birlikte donma, gerçek oturum kapatma) tamamlanır ya da NOT RUN olarak kabul edilir. E.6B.3'e başlanmaz.
-2. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
-3. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
+1. **Kullanıcı kararı — `wp-e7`'nin `main`'e birleştirilmesi** (E.7; dalda CI sonuçları [TASK-010](docs/tasks.md) "Doğrulama sonucu (E.7)"). Birleştirme sonrası `windows-p1e6b2-package` yeni masaüstü EXE'siyle paket üretir; Lenovo'da kartın gerçek görünümü (özellikle %125) ancak o paketle bakılabilir — kurulum ayrı onay ister.
+2. Açık kalan gerçek cihaz senaryoları (E.6B.1: birlikte donma, gerçek oturum kapatma; E.6B.2: M-09…M-13) — tamamlanır ya da NOT RUN olarak kabul edilir. E.6B.3'e başlanmaz.
+3. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
+4. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
 
 ## İlgili belgeler
 

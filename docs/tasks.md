@@ -59,6 +59,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
 - **Öncelik:** Yüksek
 - **Durum:** Devam ediyor.
+  - **E.7 masaüstünde salt okunur kısıtlama durumu kodlandı ve test edildi** (2026-12-25, dal `wp-e7`; `main` birleştirmesi bekliyor). E.6B.1 / E.6B.2 nihai kabulü açık (Lenovo operatör bildirimi: [plan §2A–§2B](plans/p1e6b1-lenovo-kabul.md)).
   - Kapsam kararları K-1…K-10 verildi (2026-10-31).
   - E.0 belgeleri ve E.1 düzeltmesi tamam (2026-10-31).
   - ADR-0016 mimari yönü kabul edildi; **E.2 saf durum makinesi tamam** (2026-12-07).
@@ -144,9 +145,10 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Birlikte donma: yalnız karar belgesi (§21); yeni süreç, servis veya görev eklenmedi.
     - Dayanıklılık: `windows-p1e6b0a-soak` (yalnız elle tetiklenir, varsayılan 60 dk).
   - [ ] **E.6B.1 Tek monitörde, en üstte olmayan tam boyutlu pencere + kurtarma yolları** — **başlamadı; ayrı onay.** Kabul kriterleri: ADR-0016 §19.11.
-  - [ ] **E.6B.2 Çoklu monitör ve ölçek** — kod ve teknik CI testleri dal `wp-e6b2`'de tamam (benzetimle); **gerçek çoklu monitör kabulü ve `main` birleştirmesi bekliyor**. Tasarım: [ADR-0016 §24](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+  - [ ] **E.6B.2 Çoklu monitör ve ölçek** — kodlandı, CI'da benzetimle test edildi, `main`'de (2026-12-24). Lenovo'da iki monitörde operatör bildirimi var ([plan §2B](plans/p1e6b1-lenovo-kabul.md)); M-09…M-13, birlikte donma ve gerçek oturum kapatma **NOT RUN** → nihai kabul değil. Tasarım: [ADR-0016 §24](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
   - [ ] **E.6B.3 `TOPMOST` ve odak** — **başlamadı; ayrı onay.** Taslak testler: ADR-0016 §18.9.
-  - [ ] E.7…E.10 (plan §8) — başlamadı.
+  - [x] **E.7 Masaüstünde salt okunur kısıtlama durumu** — kodlandı, macOS ve Windows CI'da test edildi (dal `wp-e7`, 2026-12-25); `main` birleştirmesi, Windows'ta görünüm ve Lenovo bekliyor. Sonuçlar aşağıda "Doğrulama sonucu (E.7)"; tasarım: [ADR-0016 §25](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+  - [ ] E.8…E.10 (plan §8) — başlamadı.
 - **Bağımlılıklar:** TASK-009.
 - **İlgili dosyalar:** `crates/restriction/`, `crates/restriction-store/`, `crates/restriction-control/`, `ci/p1e3-old-binary-v2.ps1`, `ci/p1e4-localservice-read.ps1`, `ci/p1e5a-agent-restriction.ps1`, `.github/workflows/windows-p1e3.yml`, `.github/workflows/windows-p1e4.yml`, `.github/workflows/windows-p1e5a.yml`, `crates/windows-agent/src/restriction.rs`, `docs/plans/p1e-proposal.md`, [ADR-0016](decisions/0016-yerel-kindora-kisitlamasi-poc.md), [BUG-011](solutions.md).
 - **Doğrulama sonucu (E.1):**
@@ -305,6 +307,42 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
     - Ayrı bir standart Windows hesabı; Windows Home; %125/%150 ölçek.
     - Bozuk IPC yanıtı gerçek agent'la (agent bozuk yanıt üretemez; sahte agent testleriyle sınandı, Windows CI'da da çalıştı).
     - Masaüstü gösterimi (E.7) ve kısıtlama ekranı (E.6; sonradan E.6A olarak yapıldı) — E.5B'de kapsam dışıydı; masaüstü arayüzü değiştirilmedi.
+- **Doğrulama sonucu (E.7 masaüstünde salt okunur kısıtlama durumu, 2026-12-25)** — dal `wp-e7` (`main` `5674839` üzerinden); **`main`'e birleştirilmedi. Lenovo'da çalıştırılmadı.** Tasarım: [ADR-0016 §25](decisions/0016-yerel-kindora-kisitlamasi-poc.md).
+  - **Commit'ler:** `f5a0b00` (kod, testler, iş akışı), `dcd3349` (yalnız test betiği düzeltmesi), ardından belge commit'i.
+  - **macOS (Node 24, Rust 1.94):** ön yüz `npm run check` PASS (Prettier, ESLint, vue-tsc, Vitest **94 test / 5 dosya**, derleme); masaüstü Rust `cargo fmt --check`, `clippy -D warnings`, **19 test** PASS. Tarayıcıda (demo kaynağı) kart 959 px ve 720 px genişlikte görüldü; 720 px'te yatay taşma yok (`scrollWidth` = 720). Bu, Windows WebView2 kanıtı değildir.
+  - **Yeni testler:**
+
+    | Konu | Test |
+    |---|---|
+    | Beş durumun ayrı anlamı, danger tonu yok | `restriction.spec.ts` "gives each restriction state its own meaning" |
+    | Durum geçişleri (FREE → RESTRICTED → FREE) | `restriction.spec.ts` "walks through…"; Rust `restriction_follows_the_agent_through_every_state` |
+    | Yeniden bağlantı: veri kalkar, agent'ın yeni değeri gelir | `restriction.spec.ts` "drops usage and the break on disconnect…"; Rust `restriction_is_dropped_with_the_link_and_returns_after_reconnect`, `restriction_states_flow_through_and_survive_a_reconnect` (sahte helper süreciyle; yalnız Unix) |
+    | Hatalı IPC yanıtları | `validate.spec.ts` (17 bozuk kısıtlama, 14 bozuk kullanım süresi, 9 bozuk görünüm, döngüsel nesne); `restriction.spec.ts` "survives malformed payloads…"; Rust `inconsistent_restriction_is_shown_as_unavailable_never_as_free` (7 durum), `old_helper_without_the_field_is_unsupported` |
+    | Geri sayım: agent değeri aşılmaz, bayat anlık görüntüde durur, mola kendiliğinden bitmez | `restriction.spec.ts` "restriction countdown" bölümü + "counts down between snapshots…", "keeps RESTRICTED when snapshots stop…" |
+    | Agent yokken sahte veri yok | `restriction.spec.ts` "shows no usage figures without the agent" |
+    | Salt okunur: kartta denetim yok | `restriction.spec.ts` "offers no control…" |
+    | Konsola veri yazılmaz | `restriction.spec.ts` "never writes usage or restriction data to the console" |
+    | Ön yüze istek numarası / dönem etiketi / son tarih gitmez | Rust `restriction_follows_the_agent_through_every_state` |
+
+  - **Windows CI `windows-p1e7`** (ön yüz denetimleri, masaüstü Rust, release derleme, gerçek LocalService agent'ı + helper köprüsü + gerçek Tauri penceresi; [ci/p1e7-desktop-restriction.ps1](../ci/p1e7-desktop-restriction.ps1)):
+    - `f5a0b00`: [51668930556](https://github.com/mehmetakarim/Kindora/actions/runs/51668930556) **FAIL** — test betiği kusuru (Windows PowerShell 5.1 tek sonuçlu işlev dönüşünü dizi yapmaz; `.Count` boş). Ön yüz ve Rust adımları PASS; masaüstü gerçek agent'tan `FREE` göstermişti. Ürün kodu değişmedi.
+    - `dcd3349`: [51670281905](https://github.com/mehmetakarim/Kindora/actions/runs/51670281905) **PASS**. Windows'ta Vitest 5 dosya PASS; masaüstü Rust **13 test** (sahte helper süreçli 6 gözetmen testi yalnız Unix'te çalışır).
+
+    | Senaryo | Sonuç |
+    |---|---|
+    | T-01 Masaüstü helper köprüsüyle bağlanır, `FREE` | PASS |
+    | T-02 DEV uygula → `RESTRICTED` (geçiş başına tek kayıt satırı) | PASS |
+    | T-03 Kısıtlama sürerken agent durur → durum düşer; yeniden başlayınca agent'ın şimdiki değeri | PASS |
+    | T-04 DEV kaldır → `FREE` | PASS |
+    | T-05 15 sn'lik kısıtlama agent'ta biter → `RESTRICTED`, sonra istek olmadan `FREE` | PASS |
+    | T-06 Kısıtlama ekranı yok, DEV dosyasına yazma yok, tek köprü helper'ı, kayıtta süre / kullanım verisi yok | PASS |
+    | T-07 Bayraksız agent → `DISABLED` (`not_enabled`) | PASS |
+    | T-08 Pencere kapanınca helper çıkar, servis çalışmaya devam eder | PASS |
+
+    - Ölçümler (tek çalıştırma, dağılım değildir): uygula → masaüstü `RESTRICTED` 1241 ms; kaldır → `FREE` 1646 ms (agent olayı görüldükten sonra); agent durdu → durum düştü 612 ms.
+    - Gözlem: kısıtlama sürerken agent yeniden başlatılınca agent `FREE` bildirdi (yeni çalışma dönemi; ADR-0016 §16); masaüstü aynısını gösterdi.
+  - **Regresyon (`f5a0b00`, elle tetiklendi; `dcd3349` yalnız test betiğini değiştirir):** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/51668947426), [lenovo-l0](https://github.com/mehmetakarim/Kindora/actions/runs/51668952747), [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/51668957172), [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/51668962414), [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/51668968048), [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/51668978106), [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/51668983674), [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/51668988539), [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/51668994268), [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/51668999211), [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/51669005338), [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/51669009627), [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/51669014548), [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/51669019133), [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/51669023588), [p1e6b2](https://github.com/mehmetakarim/Kindora/actions/runs/51669028310), [p1e6b2-package](https://github.com/mehmetakarim/Kindora/actions/runs/51669032802) — 17 PASS; `windows-p1d` [51668973122](https://github.com/mehmetakarim/Kindora/actions/runs/51668973122): PASS → **18 / 18 PASS**.
+  - **NOT RUN:** Windows'ta kartın görünümü (metin, yerleşim, %125 / %150 ölçek); Lenovo; standart kullanıcı hesabı; uyku / kilit / kullanıcı değiştirme sırasında gösterim; `UNAVAILABLE` ve `UNSUPPORTED`'ın gerçek agent'la uçtan uca üretimi (birim testleriyle sınandı; E.5B CI'ı köprü düzeyinde kapsar); arka plan helper'ı ve ekran süreci çalışırken masaüstü (iki süreç birlikte); 30 dakikadan uzun açık pencere.
 - **Doğrulama sonucu (E.6B.2 `main` birleştirmesi ve Windows test paketi, 2026-12-24)** — kullanıcı onayıyla; dal sonuçlarından (aşağıdaki blok) ayrıdır. **Lenovo'da hiçbir şey çalıştırılmadı; kurulum onaylı değil.**
   - **Birleştirme:** `main` `e4e15ed` → `wp-e6b2` `0f521d9` (ileri sarma) → `wp-lenovo-l0` `38a9820` (birleştirme commit'i `1374b2d`; `brain.md` çakışması iki taraf korunarak çözüldü, `docs/tasks.md` ve `docs/solutions.md` kendiliğinden birleşti). Force push yok.
   - **`wp-lenovo-l0`'dan alınanlar:** dört araç (`packaging/p1e6b1-lenovo/`), kabul planı ve envanter / yedek kayıtları ([plan](plans/p1e6b1-lenovo-kabul.md); operatör bildirimi §2A), NOTE-012 ek kanıtı, araçların sentetik doğrulaması (`ci/p1e6b1-lenovo-tools.ps1`, `windows-lenovo-l0` — artık `main`'de çalışır: paketle dağıtılan betikler her commit'te sınanır). Taşınmayan: geçici dalın kendisi, çalıştırma çıktıları.

@@ -70,7 +70,25 @@ Kullanıcının (operatör) Lenovo'da yaptığını **özet olarak** bildirdikle
 
 - Bu bildirim E.6B.1'i nihai PASS yapmaz (ADR-0016 §23.7 değişmedi).
 - Bu sonuçlar DPI farkında **olmayan** E.6B.1 ikilileriyle alındı ([NOTE-015](../solutions.md)); E.6B.2 ikilileriyle %125 ekranda yeniden ölçülmelidir.
-- Sonraki paket ve güncelleme / geri dönüş adımları: [packaging/p1e6b2/README-TEST-TR.md](../../packaging/p1e6b2/README-TEST-TR.md). Kurulumu **ayrı onay** ister.
+- Sonraki paket ve güncelleme / geri dönüş adımları: [packaging/p1e6b2/README-TEST-TR.md](../../packaging/p1e6b2/README-TEST-TR.md). Bu paketle yapılanların bildirimi: §2B.
+
+## 2B. Operatör bildirimi — E.6B.2 paketi, iki monitör (2026-12-25'te iletildi) — bu depodan doğrulanamaz
+
+Kullanıcı, `Kindora-P1E6B2-Windows-x64` paketiyle Lenovo'da yaptığını **özet olarak** bildirdi. Betik çıktıları, kayıt satırları, süreler ve hangi rehber satırının hangi adımla yapıldığı iletilmedi; [rehberdeki](../../packaging/p1e6b2/README-TEST-TR.md) M tablosuyla eşleştirme bu belgeyi yazanın yorumudur.
+
+| Bildirilen | Rehberdeki karşılığı (yorum) |
+|---|---|
+| İki monitörde ayrı pencere | M-01 |
+| %125 ve %100 DPI ile görüntüleme | M-02 |
+| Alt+Tab, Ctrl+Shift+Esc, Ctrl+Alt+Del | M-03, M-04 |
+| X ile iki pencerenin kapanması | M-05 |
+| DEV serbest bırakma ve süre sonu | M-06, M-07 |
+| Win+P ile ekranın kaldırılması ve tekrar eklenmesi | M-08'in yazılım yoluyla yapılanı (kablo çıkarma değil) |
+
+- **Doğrulanmayanlar (bildirildiği gibi):** "M-09–M-13'ün tamamı doğrulanmadı" — hangilerinin yapıldığı belirtilmedi; beşi de **NOT RUN** sayılır (ana ekran / ölçek / çözünürlük değişimi, otomatik gizlenen görev çubuğu, servis durdurma, helper'ı sonlandırma, eski kipler).
+- **NOT RUN (bildirildiği gibi):** birlikte donma, gerçek oturum kapatma. Ayrıca bildirilmeyenler: kablo ile tak-çıkar, tam ekran uygulamalar, kilit / uyku, güncellemenin veri üzerindeki etkisinin ölçümü.
+- Bu bildirim E.6B.1'i (ADR-0016 §23.7) ve E.6B.2'yi (§24.9) nihai PASS **yapmaz**; satır düzeyinde kanıt yoktur.
+- Kullanıcı kararı (2026-12-25): kalan testler sonraki ürün geliştirmesinin (P1.E.7) ön koşulu değildir; açık bırakıldı.
 
 ## 3. Gate L0 — hazırlık
 

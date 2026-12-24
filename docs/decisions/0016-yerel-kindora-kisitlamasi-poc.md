@@ -1384,3 +1384,58 @@ Kullanıcı onayıyla `wp-e6b2` (`0f521d9`) ve `wp-lenovo-l0` (`38a9820`) `main`
 - **Güncelleme yolu** (rehber §2): DEV kapat (G-A) → soğuk yedek → `install-kindora-test.ps1` → DEV'i geçişsiz aç. Paket yüklenmeden önce bu sırayla sınanır ([ci/p1e6b2-package-update.ps1](../../ci/p1e6b2-package-update.ps1)): şema v2 verisi korunur, geçiş ve agent yedeği oluşmaz, varsayılan kipte tek normal pencere, `--dev-surface-all-monitors` ile çalışma alanı kadar pencere, G-A ve G-C geri dönüşü.
 - **Sınır:** bu sınama sentetik veriyle, tek sanal ekranda ve aynı ikililerin üzerine güncellemeyle yapılır. Lenovo'daki E.6B.1 ikililerinin üzerine güncelleme, gerçek veritabanı, ikinci fiziksel monitör ve %125 ölçek: **NOT RUN**.
 - Lenovo kurulumu **onaylı değildir**; yukarıdaki tablonun ikinci satırı geçerlidir. §23.7 (E.6B.1 nihai kabul şartı) değişmedi. E.6B.3 başlamadı.
+
+## 25. P1.E.7 — Masaüstünde salt okunur kısıtlama durumu (2026-12-25)
+
+Kullanıcı talimatı: "Mevcut Tauri + Vue masaüstü uygulamasına gerçek Agent verilerini gösteren salt okunur kısıtlama durumu arayüzü ekle." E.6B.1 ve E.6B.2'nin açık kalan gerçek cihaz senaryoları bu görevin ön koşulu **yapılmadı** (kullanıcı kararı; §25.6). `TOPMOST`, oturum kilidi, yeni DEV turu, Supabase, Flutter, uzaktan yönetim ve yeni şema geçişi kapsam dışıdır.
+
+### 25.1 Veri yolu (yeni komut, yeni kaynak, yeni yazma yolu yok)
+
+`agent → GET_RESTRICTION / GET_SCREEN_TIME → kindora-helper bridge → masaüstü Rust (view.rs) → agent-state olayı → Vue`.
+
+- Köprü anlık görüntüsü `restriction` alanını E.5B'den beri taşıyordu (§17); masaüstü bunu atıyordu. E.7 yalnız bu alanı **kullanır**. IPC komut listesi (altı komut), köprü isteği (yalnız `refresh`), helper politikası ve Tauri komutları (`get_agent_state`, `refresh_agent`) değişmedi.
+- Masaüstü kısıtlamayı uygulayamaz, uzatamaz, kaldıramaz; DEV denetim dosyasına dokunmaz. Durum kartında hiçbir denetim (düğme, bağlantı, girdi) yoktur.
+- Kısıtlama **ekranı masaüstünde yeniden oluşturulmadı.** Ekran hâlâ bağımsız `kindora-helper surface` sürecidir (§19); masaüstü kapalıyken de çalışır, masaüstü açıkken ikinci bir ekran oluşmaz.
+
+### 25.2 Doğrulama (iki katman, ikisi de "serbest"e düşmez)
+
+| Katman | Kural |
+|---|---|
+| Rust (`RestrictionView::from_bridge`) | Agent yanıtı `RestrictionStatus::validate` ile yeniden denetlenir (sürüm, `active` ↔ `RESTRICTED` tutarlılığı, kod biçimi, kalan süre 1 ms … 30 dk). Tutarsız yanıt `UNAVAILABLE` + neden kodu olur. Alanı göndermeyen eski helper `UNSUPPORTED`. Ön yüze yalnız durum, kod, kalan süre ve hesap anı gider; istek numarası, dönem etiketi ve son tarih **gitmez** |
+| TypeScript (`agent/validate.ts`) | Her olay yükü çalışma zamanında denetlenir. Üst düzey biçim bozuksa hiçbir agent verisi gösterilmez (önceki değer de ekranda bırakılmaz). Bağlı olmayan görünümde agent bilgisi, kullanım süresi ve kısıtlama zorla boşaltılır. Bozuk kullanım süresi gösterilmez (sayı uydurulmaz); bozuk kısıtlama `UNAVAILABLE` olur |
+
+Bağlantı koptuğunda (`disconnected` / `unauthorized`, helper çıkışı veya yokluğu) son bilinen kısıtlama ve kullanım süresi ekrandan kalkar; yeniden bağlanınca agent'ın **yeni** değeri gösterilir.
+
+### 25.3 Beş durumun gösterimi
+
+| Durum | Çocuğa gösterilen | Not |
+|---|---|---|
+| `FREE` | "Her şey yolunda!" · "Şu anda mola yok." | |
+| `RESTRICTED` | "Mola zamanı! Biraz dinlenebilirsin." + "Molanın bitmesine 02:35 kaldı." | Filiz aynı cümleyi sessiz modda da söyler |
+| `DISABLED` | "Mola ekranı bu bilgisayarda kapalı." | Varsayılan kurulumun durumu budur |
+| `UNSUPPORTED` | "Bu Kindora sürümü mola bilgisini göstermiyor." | Eski agent / eski helper |
+| `UNAVAILABLE` | "Kindora bağlantısı geçici olarak kullanılamıyor." | "Mola yok" anlamına gelmez; kullanım süresi varsa gösterilmeye devam eder |
+| Bağlantı yok | Aynı başlık; kullanım süresi ve mola bilgisi **gösterilmez** | Agent kapalıyken sahte veri yok |
+
+Ayrıca: "Bugün bilgisayarını 1 saat 24 dakika kullandın." ve etkinlik cümlesi (`ACTIVE` → "Kindora şu anda kullanımını takip ediyor."; boşta / kilitli / uyku / ölçülemiyor için ayrı cümleler). Çocuk tarafında danger tonu yok; durum renge ek olarak kelime ve ikonla anlatılır. Tanılama kodları yalnız "Teknik tanılama" sekmesinde görünür.
+
+### 25.4 Kalan süre gösterimi
+
+- Kaynak: agent'ın son geçerli anlık görüntüsündeki `remaining_ms` (`computed_at_ms` anında).
+- İki anlık görüntü arasında (köprü 2 sn'de bir yoklar) gösterim yerel saatle yumuşatılır. Bu **yalnız görseldir**: agent'ın değerini asla aşmaz, en çok 10 sn ilerler (`RESTRICTION_STALE_MS`), sonra dondurulur ve "Kalan süre güncelleniyor…" yazılır.
+- Masaüstü kısıtlamanın bittiğine **kendi karar vermez**: gösterim 0'a inerse "Molan bitmek üzere." yazılır, durum `RESTRICTED` kalır; yalnız agent'ın yeni anlık görüntüsü durumu değiştirir. Saat ileri / geri atlarsa değer agent'ınkinde kalır.
+
+### 25.5 Kayıt ve gizlilik
+
+- Masaüstü kaydına yalnız durum geçişi yazılır: `event=restriction_view state=<durum> detail=<kod>` (her anlık görüntüde değil, değişince). Kalan süre, kullanım süresi, istek numarası yazılmaz; Windows CI bunu kayıt üzerinde denetler.
+- Ön yüz konsola veri yazmaz (Vitest ile denetlenir); analitik veya ağ çağrısı yoktur (CSP `connect-src` yalnız Tauri IPC).
+
+### 25.6 Açık riskler ve sağlanmayan garantiler
+
+- **Windows'ta görünüm sınanmadı.** CI gerçek pencereyi açar ve durumu kayıt üzerinden doğrular; metnin, yerleşimin ve %125 / %150 ölçeğin gerçek WebView2 penceresindeki görünümü NOT RUN (macOS'ta tarayıcıda 720 px genişlikte taşma olmadığı ölçüldü — Windows kanıtı değildir).
+- Gösterilen durum en çok bir yoklama aralığı + bir motor adımı (~3 sn) eskidir (§17). Kısıtlama bittikten sonra kart en çok bu kadar süre "Mola" gösterebilir.
+- Masaüstü köprüsü yedek raporlayıcıdır; arka plan helper'ı yokken masaüstünün kapatılması ölçümü durdurur (P1.D'den beri aynı).
+- Metinler geçicidir; nihai Filiz tasarımı ve ebeveyn onaylı dil değildir. "Mola" kelimesi DEV kısıtlamasını anlatır; gerçek mola politikasıyla (P1.C `BREAK_DUE`) bağı yoktur — iki kart ayrı kaynaklardan beslenir ve aynı anda farklı şeyler söyleyebilir.
+- Kısıtlama özelliği hâlâ yalnız `--dev-restriction` ile açılır; varsayılan kurulumda kart `DISABLED` gösterir.
+- E.6B.1 nihai kabulü (§23.7) ve E.6B.2 nihai kabulü (§24.9) **değişmedi**; Lenovo operatör bildirimi: [plan §2B](../plans/p1e6b1-lenovo-kabul.md).
+
