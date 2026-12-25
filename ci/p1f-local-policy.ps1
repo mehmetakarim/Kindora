@@ -131,8 +131,10 @@ try {
     Assert-True ([Math]::Abs($e.local_minute - [int]((Local-Second) / 60)) -le 2) "local minute $($e.local_minute) follows the local clock"
     Assert-True ($e.limit_secs -eq 7200 -and $st.daily_limit_secs -eq 7200) 'default daily limit'
     Assert-True ($null -eq $e.allowed_windows -and $null -eq $e.window_ends_in_secs) 'no hours rule by default'
-    Assert-True ($st.storage.persistent -eq $true -and $st.storage.schema_version -eq 2) 'SQLite persistent, schema v2'
-    $schemaBefore = $st.storage.schema_version
+    # The usage store reports the schema it found when it opened the file: v1
+    # here (the DEV restriction step migrated to v2 right after, in this same
+    # start), v2 after the next restart. Neither is a P1.F migration.
+    Assert-True ($st.storage.persistent -eq $true -and $st.storage.schema_version -le 2) "SQLite persistent, schema v$($st.storage.schema_version) reported"
     $inspectBefore = Inspect $db
     Write-Host "inspect before: $inspectBefore"
     $null = Wait-Event 'POLICY_VERDICT' 'from=NONE to=ALLOWED .*enforcement=display_only' 15000
@@ -276,7 +278,7 @@ try {
     Show-Eval $st
     Assert-True ($st.daily_limit_secs -eq 7200 -and [int64]$st.evaluation.used_secs -ge $usedBefore) "today's usage kept ($($st.evaluation.used_secs) >= $usedBefore)"
     Assert-True (-not (@($st.evaluation.degraded) -contains 'POLICY_FALLBACK')) 'no POLICY_FALLBACK flag with a valid configuration'
-    Assert-True ($st.storage.schema_version -eq $schemaBefore -and $st.storage.persistent -eq $true -and $st.storage.recovered -eq $false) "schema still v$schemaBefore, persistent, not recovered"
+    Assert-True ($st.storage.schema_version -eq 2 -and $st.storage.persistent -eq $true -and $st.storage.recovered -eq $false) 'schema v2 (no newer schema), persistent, not recovered'
     Assert-True (@(Get-ChildItem $dataDir -Filter 'kindora.db.corrupt-*' -ErrorAction SilentlyContinue).Count -eq 0) 'no database was quarantined'
     $inspectAfter = Inspect $db
     Write-Host "inspect after:  $inspectAfter"
