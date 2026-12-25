@@ -113,9 +113,12 @@ fn run_service() -> windows_service::Result<()> {
     // Hatalı argümanda özellik kapalı kalır; servis yine çalışır.
     let args: Vec<String> = std::env::args().skip(2).collect();
     match crate::restriction::RestrictionFlags::from_service_args(&args)
-        .and_then(crate::restriction::RestrictionFlags::config)
+        .and_then(|flags| Ok((flags.config()?, flags.parent_policy_config()?)))
     {
-        Ok(restriction) => st.restriction = restriction,
+        Ok((restriction, parent_policy)) => {
+            st.restriction = restriction;
+            st.parent_policy = parent_policy;
+        }
         Err(e) => log::event("restriction_flags_rejected", &[("error", e)]),
     }
     let cfg = AgentConfig {

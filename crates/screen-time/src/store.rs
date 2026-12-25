@@ -149,6 +149,8 @@ fn source_str(s: PolicySource) -> &'static str {
     match s {
         PolicySource::BuiltinDefault => "BUILTIN_DEFAULT",
         PolicySource::DevFile => "DEV_FILE",
+        // Yönetilen politika bu depoya yazılmaz (ayrı dosya, ADR-0018).
+        PolicySource::ParentLocal => "PARENT_LOCAL",
     }
 }
 

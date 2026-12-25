@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-parent-save-policy"
+description = "Enables the parent_save_policy command without any pre-configured scope."
+commands.allow = ["parent_save_policy"]
+
+[[permission]]
+identifier = "deny-parent-save-policy"
+description = "Denies the parent_save_policy command without any pre-configured scope."
+commands.deny = ["parent_save_policy"]

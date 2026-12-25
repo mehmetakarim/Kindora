@@ -30,7 +30,7 @@ pub mod security;
 #[cfg(windows)]
 pub mod windows;
 
-pub use file::{load, FileError};
+pub use file::{load, load_bytes, FileError};
 pub use request::{
     parse, ControlError, ControlRequest, CONTROL_FILE_NAME, CONTROL_FORMAT_VERSION, CONTROL_KIND,
     MAX_CONTROL_FILE_BYTES,

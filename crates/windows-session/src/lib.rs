@@ -434,6 +434,17 @@ impl Client {
         self.send(Request::new(id, command))
     }
 
+    /// Bir kural taslağını agent'a **önizleme** için gönderir (P2.A). Salt
+    /// okunur: agent taslağı doğrular ve değerlendirir, hiçbir şeyi kaydetmez.
+    pub fn preview_policy(
+        &mut self,
+        draft: ipc_protocol::PolicyRules,
+    ) -> Result<Response, ClientError> {
+        self.counter += 1;
+        let id = format!("{}-{}", self.id_prefix, self.counter);
+        self.send(Request::preview_policy(id, draft))
+    }
+
     /// Bu oturumun etkinlik sinyalini bildirir (yalnız son girdiden bu yana geçen süre).
     pub fn report_activity(&mut self, idle_ms: Option<u64>) -> Result<Response, ClientError> {
         self.counter += 1;

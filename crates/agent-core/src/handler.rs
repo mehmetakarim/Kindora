@@ -124,6 +124,21 @@ impl SessionHandler {
                     .and_then(|r| r.restriction_status())
                     .unwrap_or_else(|| RestrictionStatus::unavailable("engine_not_ready")),
             ),
+            // Salt okunur (P2.A). Politika yazan komut yoktur.
+            CommandType::GetPolicy => match state.policy_admin().and_then(|p| p.policy_status()) {
+                Some(status) => Payload::PolicyAdmin(Box::new(status)),
+                None => return self.fail(Some(req.message_id), ErrorCode::Unavailable),
+            },
+            CommandType::PreviewPolicy => {
+                // decode_request bu komutta `policy_draft` alanını zorunlu kılar.
+                let Some(draft) = req.policy_draft.as_deref() else {
+                    return self.fail(Some(req.message_id), ErrorCode::InvalidMessage);
+                };
+                match state.policy_admin().and_then(|p| p.preview_policy(draft)) {
+                    Some(preview) => Payload::PolicyPreview(Box::new(preview)),
+                    None => return self.fail(Some(req.message_id), ErrorCode::Unavailable),
+                }
+            }
         };
         (
             Response::ok(&req.message_id, payload),

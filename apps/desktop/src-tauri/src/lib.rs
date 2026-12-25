@@ -5,6 +5,9 @@
 //! stdio üzerinden okur. Ön yüz yalnız iki komut çağırabilir
 //! (`get_agent_state`, `refresh_agent`) ve `agent-state` olayını dinleyebilir.
 //!
+//! P2.A: `--parent` ile ebeveyn kipi açılır ([`parent`]); çocuk kipinde ebeveyn
+//! komutları reddedilir ve hiçbir yazma yolu yoktur.
+//!
 //! Bu sürüm hiçbir kısıtlama uygulamaz: tam ekran, always-on-top, giriş
 //! engelleme, otomatik başlatma, yetki yükseltme veya servis kurulumu yoktur.
 //! Pencereyi kapatmak yalnız masaüstü uygulamasını ve onun köprü helper'ını
@@ -14,10 +17,14 @@
 //! veya durdurmaz; köprü yalnız arka plan helper'ı yokken yedek raporlayıcıdır.
 
 pub mod logging;
+pub mod parent;
 pub mod supervisor;
 pub mod view;
 
+use ipc_protocol::{PolicyAdminStatus, PolicyPreview, PolicyRules};
 use logging::Logger;
+use parent::{AppMode, SaveReceipt};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +40,10 @@ const HELPER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 struct AppState {
     supervisor: Supervisor,
     closing: AtomicBool,
+    mode: AppMode,
+    /// `kindora-helper` dosyasının yolu (tek seferlik salt okunur komutlar için).
+    helper: PathBuf,
+    log: Arc<Logger>,
 }
 
 #[tauri::command]
@@ -43,6 +54,67 @@ fn get_agent_state(state: State<'_, AppState>) -> AgentView {
 #[tauri::command]
 fn refresh_agent(state: State<'_, AppState>) -> Result<(), String> {
     state.supervisor.refresh()
+}
+
+/// Uygulamanın kipi. Ön yüz hangi arayüzü göstereceğine buna göre karar verir;
+/// yetki bu değerden **gelmez** (kaydetme, dosya sistemi izniyle sınırlıdır).
+#[tauri::command]
+fn get_app_mode(state: State<'_, AppState>) -> AppMode {
+    state.mode
+}
+
+fn require_parent(state: &AppState) -> Result<(), String> {
+    if state.mode == AppMode::Parent {
+        Ok(())
+    } else {
+        Err("not_parent_mode".into())
+    }
+}
+
+/// Salt okunur: yürürlükteki kurallar, yazma kapısı ve değişiklik geçmişi.
+#[tauri::command]
+async fn parent_get_policy(state: State<'_, AppState>) -> Result<PolicyAdminStatus, String> {
+    require_parent(&state)?;
+    parent::get_policy(&state.helper)
+}
+
+/// Salt okunur: taslağın agent'taki doğrulaması ve değerlendirmesi.
+#[tauri::command]
+async fn parent_preview_policy(
+    state: State<'_, AppState>,
+    rules: PolicyRules,
+) -> Result<PolicyPreview, String> {
+    require_parent(&state)?;
+    parent::preview_policy(&state.helper, &rules)
+}
+
+/// Kuralları agent klasöründeki istek dosyasına yazar. Yazabilmek yönetici
+/// izni ister; uygulayıp uygulamamaya agent karar verir.
+#[tauri::command]
+async fn parent_save_policy(
+    state: State<'_, AppState>,
+    base_revision: u32,
+    rules: PolicyRules,
+) -> Result<SaveReceipt, String> {
+    require_parent(&state)?;
+    let request_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let dir = parent::request_dir(&state.helper)?;
+    let result = parent::write_request(&dir, request_id, base_revision, &rules);
+    // Yalnız sonuç kodu: kurallar kayda yazılmaz.
+    state.log.event(
+        "parent_policy_request",
+        &[(
+            "result",
+            match &result {
+                Ok(_) => "written".to_string(),
+                Err(code) => code.clone(),
+            },
+        )],
+    );
+    result
 }
 
 fn helper_command() -> std::io::Result<HelperCommand> {
@@ -59,14 +131,29 @@ fn helper_command() -> std::io::Result<HelperCommand> {
 
 pub fn run() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_agent_state, refresh_agent])
+        .invoke_handler(tauri::generate_handler![
+            get_agent_state,
+            refresh_agent,
+            get_app_mode,
+            parent_get_policy,
+            parent_preview_policy,
+            parent_save_policy
+        ])
         .setup(|app| {
             let log = Arc::new(Logger::open_in(app.path().app_log_dir().ok()));
             let cmd = helper_command()?;
+            let mode = AppMode::from_args(std::env::args());
+            let helper = cmd.program.clone();
+            if mode == AppMode::Parent {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_title("Kindora — Ebeveyn paneli");
+                }
+            }
             log.event(
                 "app_started",
                 &[
                     ("version", env!("CARGO_PKG_VERSION").into()),
+                    ("mode", format!("{mode:?}")),
                     ("pid", std::process::id().to_string()),
                     ("helper", cmd.program.display().to_string()),
                     (
@@ -80,7 +167,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let supervisor = Supervisor::start(
                 cmd,
-                log,
+                log.clone(),
                 Box::new(move |v: &AgentView| {
                     let _ = handle.emit(AGENT_STATE_EVENT, v);
                 }),
@@ -88,6 +175,9 @@ pub fn run() {
             app.manage(AppState {
                 supervisor,
                 closing: AtomicBool::new(false),
+                mode,
+                helper,
+                log,
             });
             Ok(())
         })

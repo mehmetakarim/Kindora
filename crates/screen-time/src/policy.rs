@@ -12,7 +12,9 @@
 
 use crate::calendar::LocalDate;
 use crate::schedule::{self, DayRule, ScheduleError, WeekSchedule, DAY_NAMES};
-use ipc_protocol::{PolicyInfo, PolicySource, PolicyStatus};
+use ipc_protocol::{
+    AllowedHours, DayPreview, DayRules, PolicyInfo, PolicyRules, PolicySource, PolicyStatus,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -90,7 +92,150 @@ impl std::fmt::Display for PolicyError {
     }
 }
 
+impl PolicyError {
+    /// Kısa, sabit tanılama kodu (arayüz ve denetim kaydı için).
+    pub fn code(&self) -> String {
+        match self {
+            PolicyError::TooLarge => "too_large".into(),
+            PolicyError::Parse(_) => "parse_error".into(),
+            PolicyError::WrongKind => "wrong_kind".into(),
+            PolicyError::NotMarkedDev => "not_marked_dev".into(),
+            PolicyError::OutOfRange(field) => {
+                format!("{}_out_of_range", field.replace('.', "_"))
+            }
+            PolicyError::WarningOrder => "warning_order".into(),
+            PolicyError::Schedule(e) => match e {
+                ScheduleError::TooManyWindows => "too_many_windows".into(),
+                ScheduleError::BadWindow => "bad_window".into(),
+                ScheduleError::Overlap => "windows_overlap".into(),
+                ScheduleError::BadTime => "bad_time".into(),
+                ScheduleError::UnknownDay => "unknown_day".into(),
+            },
+        }
+    }
+}
+
+fn hhmm(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+fn ranges(w: &schedule::Windows) -> Vec<[String; 2]> {
+    w.as_slice()
+        .iter()
+        .map(|(a, b)| [hhmm(*a), hhmm(*b)])
+        .collect()
+}
+
 impl Policy {
+    /// Kural belgesinden politika (P2.A). `version` çağıranın verdiği sürümdür
+    /// (yönetilen politikada `revision`). DEV dosyasıyla **aynı** doğrulama.
+    pub fn from_rules(version: u32, r: &PolicyRules) -> Result<Policy, PolicyError> {
+        let hours = r.allowed_hours.as_ref().map(|h| AllowedHoursFile {
+            weekday: h.weekday.clone(),
+            weekend: h.weekend.clone(),
+        });
+        let days: Option<BTreeMap<String, DayFile>> = r.schedule.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, d)| {
+                    (
+                        k.clone(),
+                        DayFile {
+                            limit_secs: d.limit_secs,
+                            allowed_hours: d.allowed_hours.clone(),
+                        },
+                    )
+                })
+                .collect()
+        });
+        let p = Policy {
+            version,
+            daily_limit_secs: r.daily_limit_secs,
+            break_interval_secs: r.break_interval_secs,
+            break_duration_secs: r.break_duration_secs,
+            first_warning_secs: r.first_warning_secs,
+            final_warning_secs: r.final_warning_secs,
+            idle_threshold_secs: r.idle_threshold_secs,
+            schedule: build_schedule(
+                r.weekday_limit_secs,
+                r.weekend_limit_secs,
+                hours.as_ref(),
+                days.as_ref(),
+            )
+            .map_err(PolicyError::Schedule)?,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Politikanın normalleştirilmiş kural belgesi. Hafta içi (5 gün) ya da
+    /// hafta sonu (2 gün) aynıysa grup kuralı, değilse gün kuralı yazılır.
+    /// `from_rules(v, &p.to_rules())` aynı çizelgeyi verir.
+    pub fn to_rules(&self) -> PolicyRules {
+        let d = &self.schedule.days;
+        let common = |range: std::ops::Range<usize>| -> (Option<u32>, Option<schedule::Windows>, bool, bool) {
+            let first = d[range.start];
+            let same_limit = d[range.clone()].iter().all(|x| x.limit_secs == first.limit_secs);
+            let same_windows = d[range].iter().all(|x| x.windows == first.windows);
+            (
+                if same_limit { first.limit_secs } else { None },
+                if same_windows { first.windows } else { None },
+                same_limit,
+                same_windows,
+            )
+        };
+        let (wd_limit, wd_windows, wd_same_limit, wd_same_windows) = common(0..5);
+        let (we_limit, we_windows, we_same_limit, we_same_windows) = common(5..7);
+        let mut days: BTreeMap<String, DayRules> = BTreeMap::new();
+        for (i, rule) in d.iter().enumerate() {
+            let (same_limit, same_windows) = if i < 5 {
+                (wd_same_limit, wd_same_windows)
+            } else {
+                (we_same_limit, we_same_windows)
+            };
+            let day = DayRules {
+                limit_secs: if same_limit { None } else { rule.limit_secs },
+                allowed_hours: if same_windows {
+                    None
+                } else {
+                    rule.windows.as_ref().map(ranges)
+                },
+            };
+            if day != DayRules::default() {
+                days.insert(DAY_NAMES[i].to_owned(), day);
+            }
+        }
+        let allowed_hours = AllowedHours {
+            weekday: wd_windows.as_ref().map(ranges),
+            weekend: we_windows.as_ref().map(ranges),
+        };
+        PolicyRules {
+            daily_limit_secs: self.daily_limit_secs,
+            weekday_limit_secs: wd_limit,
+            weekend_limit_secs: we_limit,
+            allowed_hours: (allowed_hours != AllowedHours::default()).then_some(allowed_hours),
+            schedule: (!days.is_empty()).then_some(days),
+            break_interval_secs: self.break_interval_secs,
+            break_duration_secs: self.break_duration_secs,
+            first_warning_secs: self.first_warning_secs,
+            final_warning_secs: self.final_warning_secs,
+            idle_threshold_secs: self.idle_threshold_secs,
+        }
+    }
+
+    /// Pazartesi … Pazar için yürürlükteki limit ve izinli saatler.
+    pub fn week_preview(&self) -> Vec<DayPreview> {
+        self.schedule
+            .days
+            .iter()
+            .map(|d| DayPreview {
+                limit_secs: d.limit_secs.unwrap_or(self.daily_limit_secs),
+                windows: d
+                    .windows
+                    .map(|w| w.as_slice().iter().map(|(a, b)| [*a, *b]).collect()),
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), PolicyError> {
         let check = |v: u32, r: std::ops::RangeInclusive<u32>, name| {
             if r.contains(&v) {
@@ -792,5 +937,68 @@ mod tests {
         assert_eq!(r.info.status, PolicyStatus::Ok);
         assert_eq!(r.active.schedule.days[0].limit_secs, Some(3600));
         assert!(r.store.is_some());
+    }
+
+    #[test]
+    fn rules_documents_round_trip_and_share_the_dev_file_validation() {
+        let files = [
+            "",
+            r#","weekday_limit_secs":7200,"weekend_limit_secs":10800"#,
+            r#","allowed_hours":{"weekday":[["16:00","20:00"]],"weekend":[["10:00","21:00"]]}"#,
+            r#","weekday_limit_secs":3600,"schedule":{"wed":{"limit_secs":1800},"sun":{"allowed_hours":[]}}"#,
+            r#","schedule":{"mon":{"limit_secs":60,"allowed_hours":[["00:00","24:00"]]},"sat":{"limit_secs":86400}}"#,
+            r#","allowed_hours":{"weekday":[["07:00","08:00"],["16:00","20:00"]]},"schedule":{"fri":{"allowed_hours":[["16:00","22:00"]]}}"#,
+        ];
+        for extra in files {
+            let p = parse_dev_policy(&with(extra)).unwrap();
+            let rules = p.to_rules();
+            let back = Policy::from_rules(p.version, &rules).unwrap();
+            assert_eq!(back, p, "{extra}");
+            // Normalleştirme kararlıdır ve tel biçiminden geri okunur.
+            assert_eq!(back.to_rules(), rules);
+            let json = serde_json::to_string(&rules).unwrap();
+            assert!(json.len() < 1500, "{}", json.len());
+            assert_eq!(serde_json::from_str::<PolicyRules>(&json).unwrap(), rules);
+            assert_eq!(p.week_preview().len(), 7);
+        }
+        // Beş gün aynıysa grup kuralı yazılır; gün kuralı yalnız fark için.
+        let p = parse_dev_policy(&with(
+            r#","schedule":{"mon":{"limit_secs":3600},"tue":{"limit_secs":3600},"wed":{"limit_secs":3600},"thu":{"limit_secs":3600},"fri":{"limit_secs":3600}}"#,
+        ))
+        .unwrap();
+        let rules = p.to_rules();
+        assert_eq!(rules.weekday_limit_secs, Some(3600));
+        assert_eq!(rules.schedule, None);
+        let week = p.week_preview();
+        assert_eq!((week[0].limit_secs, week[5].limit_secs), (3600, 7200));
+
+        // Aynı sınırlar ve aynı hata kodları.
+        let mut bad = p.to_rules();
+        bad.weekday_limit_secs = Some(59);
+        let e = Policy::from_rules(1, &bad).unwrap_err();
+        assert_eq!(e.code(), "schedule_limit_secs_out_of_range");
+        let mut bad = p.to_rules();
+        bad.break_interval_secs = 30;
+        assert_eq!(
+            Policy::from_rules(1, &bad).unwrap_err().code(),
+            "break_interval_secs_out_of_range"
+        );
+        let mut bad = p.to_rules();
+        bad.allowed_hours = Some(AllowedHours {
+            weekday: Some(vec![["20:00".into(), "16:00".into()]]),
+            weekend: None,
+        });
+        assert_eq!(
+            Policy::from_rules(1, &bad).unwrap_err().code(),
+            "bad_window"
+        );
+        assert_eq!(
+            Policy::from_rules(0, &p.to_rules()).unwrap_err().code(),
+            "version_out_of_range"
+        );
+        assert!(serde_json::from_str::<PolicyRules>(
+            r#"{"daily_limit_secs":7200,"break_interval_secs":1800,"break_duration_secs":300,"first_warning_secs":300,"final_warning_secs":60,"idle_threshold_secs":300,"lock":true}"#
+        )
+        .is_err());
     }
 }

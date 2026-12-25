@@ -112,6 +112,9 @@ impl RestrictionConfig {
 pub struct RestrictionFlags {
     pub enabled: bool,
     pub migrate: bool,
+    /// `--dev-parent-policy` (P2.A): yerel ebeveyn politika yazma kapısı.
+    /// Kısıtlama bayraklarından bağımsızdır.
+    pub parent_policy: bool,
 }
 
 impl RestrictionFlags {
@@ -123,10 +126,23 @@ impl RestrictionFlags {
             match a.as_str() {
                 "--dev-restriction" => flags.enabled = true,
                 "--dev-restriction-migrate" => flags.migrate = true,
+                "--dev-parent-policy" => flags.parent_policy = true,
                 other => return Err(format!("bilinmeyen argüman: {other}")),
             }
         }
         Ok(flags)
+    }
+
+    /// `Ok(None)`: politika yazma kapısı kapalı (varsayılan).
+    pub fn parent_policy_config(
+        self,
+    ) -> Result<Option<crate::policy_admin::ParentPolicyConfig>, String> {
+        if !self.parent_policy {
+            return Ok(None);
+        }
+        crate::policy_admin::ParentPolicyConfig::beside_exe()
+            .map(Some)
+            .ok_or_else(|| "agent klasörü belirlenemedi".to_string())
     }
 
     /// `Ok(None)`: özellik kapalı (varsayılan).

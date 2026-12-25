@@ -351,6 +351,19 @@ impl Engine {
         d.into_iter().map(str::to_owned).collect()
     }
 
+    /// Başka bir politikayı bugünün gerçek kullanımıyla değerlendirmek için
+    /// girdi (P2.A önizlemesi). Motorun durumunu değiştirmez. Mola durumu
+    /// taslağın aralığına göre yeniden yorumlanır; kullanım ve saat aynıdır.
+    pub fn preview_input(&self, wall_ms: u64) -> EvalInput {
+        EvalInput {
+            day: self.day.key(),
+            second_of_day: evaluate::second_of_day(wall_ms, self.utc_offset_min),
+            active_today_ms: self.today.active_ms,
+            brk: self.brk,
+            degraded: self.degraded(),
+        }
+    }
+
     /// `wall_ms` anı için politika sonucu (son ölçümün UTC farkıyla).
     pub fn evaluation(&self, wall_ms: u64) -> PolicyEvaluation {
         evaluate::evaluate(

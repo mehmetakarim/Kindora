@@ -1,12 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "Ana pencere: yalnız agent durumunu okuma, yenileme ve durum olaylarını dinleme. Dosya sistemi, kabuk, ağ veya pencere yönetimi izni yok.",
+  "description": "Ana pencere: agent durumunu okuma, yenileme ve durum olaylarını dinleme; ebeveyn komutları yalnız --parent kipinde çalışır (Rust tarafı denetler). Dosya sistemi, kabuk, ağ veya pencere yönetimi izni yok.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-get-agent-state",
-    "allow-refresh-agent"
+    "allow-refresh-agent",
+    "allow-get-app-mode",
+    "allow-parent-get-policy",
+    "allow-parent-preview-policy",
+    "allow-parent-save-policy"
   ]
 }

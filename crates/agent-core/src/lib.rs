@@ -11,7 +11,8 @@ pub mod connection;
 pub mod handler;
 
 use ipc_protocol::{
-    ActivityReport, HealthCheckResult, RestrictionStatus, RunMode, ScreenTimeStatus,
+    ActivityReport, HealthCheckResult, PolicyAdminStatus, PolicyPreview, PolicyRules,
+    RestrictionStatus, RunMode, ScreenTimeStatus,
 };
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -54,6 +55,16 @@ pub trait RestrictionQuery: Send + Sync + std::fmt::Debug {
     fn restriction_status(&self) -> Option<RestrictionStatus>;
 }
 
+/// Politika yönetimine agent çekirdeğinden **salt okunur** erişim (P2.A,
+/// ADR-0018). Politikayı değiştiren işlem bu arayüzde **yoktur**: önizleme
+/// yalnız hesaplar, hiçbir şeyi kaydetmez ve uygulamaz.
+pub trait PolicyAdminQuery: Send + Sync + std::fmt::Debug {
+    /// `None`: durum henüz yayımlanmadı (motor hazır değil).
+    fn policy_status(&self) -> Option<PolicyAdminStatus>;
+    /// Taslağı doğrular ve bugünün kullanımıyla değerlendirir. `None`: motor hazır değil.
+    fn preview_policy(&self, draft: &PolicyRules) -> Option<PolicyPreview>;
+}
+
 /// Agent süreci genelinde paylaşılan durum.
 #[derive(Debug)]
 pub struct AgentState {
@@ -63,6 +74,7 @@ pub struct AgentState {
     next_connection: AtomicU64,
     screen_time: Option<Arc<dyn ScreenTimeService>>,
     restriction: Option<Arc<dyn RestrictionQuery>>,
+    policy_admin: Option<Arc<dyn PolicyAdminQuery>>,
 }
 
 impl AgentState {
@@ -74,7 +86,17 @@ impl AgentState {
             next_connection: AtomicU64::new(1),
             screen_time: None,
             restriction: None,
+            policy_admin: None,
         }
+    }
+
+    pub fn with_policy_admin(mut self, query: Arc<dyn PolicyAdminQuery>) -> Self {
+        self.policy_admin = Some(query);
+        self
+    }
+
+    pub fn policy_admin(&self) -> Option<&dyn PolicyAdminQuery> {
+        self.policy_admin.as_deref()
     }
 
     pub fn with_restriction(mut self, query: Arc<dyn RestrictionQuery>) -> Self {

@@ -15,14 +15,19 @@
 
 use crate::log;
 use crate::platform::{self, Signals};
-use agent_core::{ClientInfo, RestrictionQuery, ScreenTimeService};
+use crate::policy_admin::PolicyAdminRuntime;
+use agent_core::{ClientInfo, PolicyAdminQuery, RestrictionQuery, ScreenTimeService};
 use ipc_protocol::{
-    now_ms, ActivityReport, HealthCheckResult, MeasurementInfo, MeasurementSource, ReporterInfo,
-    ReporterKind, RestrictionState, RestrictionStatus, ScreenTimeStatus, UsageState,
+    now_ms, ActivityReport, HealthCheckResult, MeasurementInfo, MeasurementSource,
+    PolicyAdminStatus, PolicyPreview, PolicyRules, ReporterInfo, ReporterKind, RestrictionState,
+    RestrictionStatus, ScreenTimeStatus, UsageState,
 };
 use screen_time::accounting::Ctx;
 use screen_time::engine::{Engine, LifecycleEvent, Piece, TickInput};
-use screen_time::policy::{self, DevFileRead, Resolution, StoredPolicy, MAX_POLICY_FILE_BYTES};
+use screen_time::evaluate::{evaluate, EvalInput};
+use screen_time::policy::{
+    self, DevFileRead, Policy, Resolution, StoredPolicy, MAX_POLICY_FILE_BYTES,
+};
 use screen_time::store::Store;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -52,6 +57,9 @@ pub struct ScreenTimeConfig {
     pub restriction: Option<crate::restriction::RestrictionConfig>,
     /// Bkz. [`RESTRICTION_SNAPSHOT_FRESH_FOR`] (testler kısaltır).
     pub restriction_fresh_for: Duration,
+    /// Yerel ebeveyn politika yönetimi (P2.A). `None` (varsayılan): kapı
+    /// kapalı; istek dosyası okunmaz, politika deposu açılmaz.
+    pub parent_policy: Option<crate::policy_admin::ParentPolicyConfig>,
     pub signals: Arc<dyn Signals>,
 }
 
@@ -67,6 +75,7 @@ impl ScreenTimeConfig {
             start_gate: None,
             restriction: None,
             restriction_fresh_for: RESTRICTION_SNAPSHOT_FRESH_FOR,
+            parent_policy: None,
             signals: platform::default_signals(),
         }
     }
@@ -173,6 +182,43 @@ pub struct ScreenTimeRuntime {
     restriction_fresh_for: Duration,
     last_tick: Mutex<Option<Instant>>,
     db_path: Mutex<Option<String>>,
+    /// Motor döngüsünün yayımladığı politika yönetimi durumu (P2.A).
+    policy_admin: Mutex<Option<PolicyAdminStatus>>,
+    /// Önizleme için bugünün kullanımı ve saat (her adımda yenilenir).
+    preview_input: Mutex<Option<EvalInput>>,
+}
+
+impl PolicyAdminQuery for ScreenTimeRuntime {
+    fn policy_status(&self) -> Option<PolicyAdminStatus> {
+        self.policy_admin.lock().ok()?.clone()
+    }
+
+    /// Salt okunur: taslağı P1.F kurallarıyla doğrular ve değerlendirir.
+    /// Motorun durumuna, depoya ya da yürürlükteki politikaya dokunmaz.
+    fn preview_policy(&self, draft: &PolicyRules) -> Option<PolicyPreview> {
+        let mut input = self.preview_input.lock().ok()?.clone()?;
+        let wall = now_ms();
+        Some(match Policy::from_rules(1, draft) {
+            Err(e) => PolicyPreview::invalid(&e.code(), e.to_string(), wall),
+            Ok(candidate) => {
+                // Mola aşaması taslağın aralığına göre yeniden yorumlanır.
+                input.brk.advance(0, &candidate, &mut vec![]);
+                let evaluation = evaluate(&candidate, &input);
+                PolicyPreview {
+                    valid: true,
+                    error: None,
+                    error_detail: None,
+                    evaluation: Some(evaluation),
+                    week: Some(candidate.week_preview()),
+                    next_break_in_secs: input
+                        .brk
+                        .next_break_in_ms(&candidate)
+                        .map(|ms| ms.div_ceil(1000)),
+                    computed_at_ms: wall,
+                }
+            }
+        })
+    }
 }
 
 impl RestrictionQuery for ScreenTimeRuntime {
@@ -500,6 +546,8 @@ pub fn start(
         restriction_fresh_for: cfg.restriction_fresh_for,
         last_tick: Mutex::new(None),
         db_path: Mutex::new(None),
+        policy_admin: Mutex::new(None),
+        preview_input: Mutex::new(None),
     });
     let shared = rt.clone();
     let handle = thread::spawn(move || run(cfg, &shared, &shutdown));
@@ -561,15 +609,38 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
     }
     pending_events.extend(policy_event(&resolution, wall));
 
+    // Yerel ebeveyn politikası (P2.A): kapı açıksa ve kayıt varsa DEV dosyasının
+    // ve varsayılanın yerine geçer. Kapı kapalıyken depo açılmaz.
+    let mut admin = match cfg.parent_policy.clone() {
+        Some(pc) => {
+            let dir = store
+                .info()
+                .persistent
+                .then_some(())
+                .and(cfg.data_dir.as_deref());
+            let (a, events) = PolicyAdminRuntime::start(pc, dir, wall);
+            pending_events.extend(events);
+            a
+        }
+        None => PolicyAdminRuntime::disabled(),
+    };
+    let effective_of = |admin: &PolicyAdminRuntime, dev: &Resolution| {
+        admin
+            .managed()
+            .map(crate::policy_admin::managed_resolution)
+            .unwrap_or_else(|| dev.clone())
+    };
+    let mut effective = effective_of(&admin, &resolution);
+
     let (local_day, _) = platform::local_stamp();
     // Saat geri alınıp yeniden başlatılırsa dolmuş günün yerine dünün hakkı açılmaz.
     let day = screen_time::day::starting_day(local_day, store.latest_usage_day());
     let brk = store
         .load_break()
-        .map(|(b, saved)| b.restore_after_downtime(wall.saturating_sub(saved), &resolution.active))
+        .map(|(b, saved)| b.restore_after_downtime(wall.saturating_sub(saved), &effective.active))
         .unwrap_or_default();
     let mut engine = Engine::new(
-        &resolution,
+        &effective,
         store.info().clone(),
         day,
         store.load_day(day),
@@ -622,11 +693,16 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
                     }
                 }
                 pending_events.extend(policy_event(&r, wall));
-                if r.info != resolution.info || r.active != resolution.active {
-                    engine.set_policy(&r);
-                    resolution = r;
-                }
+                resolution = r;
             }
+        }
+        let (_, admin_events) = admin.poll(now, wall);
+        pending_events.extend(admin_events);
+        // Yürürlükteki politika: yönetilen kayıt → DEV dosyası / varsayılan.
+        let next = effective_of(&admin, &resolution);
+        if next.info != effective.info || next.active != effective.active {
+            engine.set_policy(&next);
+            effective = next;
         }
 
         pending_events.extend(rt.housekeeping(now));
@@ -702,6 +778,12 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
 
         if let Ok(mut s) = rt.status.lock() {
             *s = Some(engine.status(wall));
+        }
+        if let Ok(mut p) = rt.preview_input.lock() {
+            *p = Some(engine.preview_input(wall));
+        }
+        if let Ok(mut p) = rt.policy_admin.lock() {
+            *p = Some(admin.status(&effective, wall));
         }
         // Kısıtlama durumu aynı adımın zaman örneğiyle, `tick`'ten SONRA
         // yayımlanır: süresi dolmuş bir kısıtlama `RESTRICTED` görünmez.

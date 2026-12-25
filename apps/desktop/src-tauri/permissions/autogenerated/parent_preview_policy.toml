@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-parent-preview-policy"
+description = "Enables the parent_preview_policy command without any pre-configured scope."
+commands.allow = ["parent_preview_policy"]
+
+[[permission]]
+identifier = "deny-parent-preview-policy"
+description = "Denies the parent_preview_policy command without any pre-configured scope."
+commands.deny = ["parent_preview_policy"]

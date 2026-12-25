@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-parent-get-policy"
+description = "Enables the parent_get_policy command without any pre-configured scope."
+commands.allow = ["parent_get_policy"]
+
+[[permission]]
+identifier = "deny-parent-get-policy"
+description = "Denies the parent_get_policy command without any pre-configured scope."
+commands.deny = ["parent_get_policy"]

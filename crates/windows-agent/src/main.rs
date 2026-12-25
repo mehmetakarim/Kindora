@@ -15,6 +15,7 @@ Kullanım:
                         [--data-dir DIR | --no-store] [--dev-policy FILE]
                         [--dev-engine-start-gate FILE]
                         [--dev-restriction [--dev-restriction-migrate]]
+                        [--dev-parent-policy]
       Ön planda çalışır. Ctrl+C ile güvenli kapanır.
       --socket yalnız Unix geliştirme taşımasında geçerlidir.
       --data-dir: SQLite klasörü (varsayılan: Windows %LOCALAPPDATA%\\Kindora\\dev-console,
@@ -30,7 +31,11 @@ Kullanım:
       --dev-restriction-migrate: DEV/CI. --dev-restriction ile birlikte; şema
         v1 veritabanını doğrulanmış yedek aldıktan sonra v2'ye geçirir.
         Yayımlanmış P1.D ikilisi v2 dosyada kalıcı çalışmaz.
-  kindora-agent service [--dev-restriction [--dev-restriction-migrate]]
+      --dev-parent-policy: DEV/CI. Yerel ebeveyn politika yazma kapısını açar.
+        Politika yalnız agent klasöründeki güvenli
+        kindora-parent-policy-request.json dosyasıyla değişir (yalnız yönetici
+        yazabilir). Ebeveyn kimlik doğrulaması DEĞİLDİR. Kısıtlama uygulamaz.
+  kindora-agent service [--dev-restriction [--dev-restriction-migrate]] [--dev-parent-policy]
       Yalnız Windows Service Control Manager tarafından çağrılır.
       Kurulum otomatik değildir; bkz. docs/agent/p1a-windows-agent.md
 ";
@@ -58,6 +63,7 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
             "--dev-engine-start-gate" => start_gate = Some(value()?.into()),
             "--dev-restriction" => restriction.enabled = true,
             "--dev-restriction-migrate" => restriction.migrate = true,
+            "--dev-parent-policy" => restriction.parent_policy = true,
             other => return Err(format!("bilinmeyen argüman: {other}")),
         }
     }
@@ -79,6 +85,7 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
     let mut screen_time = ScreenTimeConfig::new(dir, dev_policy);
     screen_time.start_gate = start_gate;
     screen_time.restriction = restriction.config()?;
+    screen_time.parent_policy = restriction.parent_policy_config()?;
     cfg.screen_time = Some(screen_time);
     Ok(cfg)
 }

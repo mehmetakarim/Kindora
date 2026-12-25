@@ -9,6 +9,7 @@ members = [
     "crates/restriction",
     "crates/restriction-store",
     "crates/restriction-control",
+    "crates/policy-admin",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ license = "LicenseRef-Proprietary"
 ipc-protocol = { path = "crates/ipc-protocol" }
 agent-core = { path = "crates/agent-core" }
 screen-time = { path = "crates/screen-time" }
+policy-admin = { path = "crates/policy-admin" }
 # SQLite derleme sırasında kaynak koddan gömülür: hedef makinede DLL gerekmez.
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

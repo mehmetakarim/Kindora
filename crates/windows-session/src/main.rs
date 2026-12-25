@@ -46,6 +46,13 @@ Kullanım:
   kindora-helper ping|status|health|screen-time|restriction [--socket PATH]
       Tek istek gönderir, yanıtı JSON olarak yazar. `restriction` agent'ın
       kısıtlama durumunu yalnız OKUR (GET_RESTRICTION); değiştiremez.
+  kindora-helper policy [--socket PATH]
+      Yürürlükteki süre kurallarını, yazma kapısının durumunu ve değişiklik
+      geçmişini yalnız OKUR (GET_POLICY).
+  kindora-helper policy-preview [--socket PATH]
+      stdin'den bir kural taslağı (JSON) okur; agent'ın doğrulamasını ve
+      değerlendirmesini yazar (PREVIEW_POLICY). Hiçbir şeyi DEĞİŞTİRMEZ.
+      Politika yazan komut yoktur.
   kindora-helper report-activity [--socket PATH]
       Bu oturumun son girdiden bu yana geçen süresini bir kez bildirir.
   kindora-helper idle
@@ -276,6 +283,45 @@ fn one_shot(cfg: &HelperConfig, command: CommandType) -> ExitCode {
     }
 }
 
+/// `policy-preview`: stdin'den bir kural taslağı (JSON) okur, agent'ın
+/// doğrulama ve değerlendirmesini yazar. Salt okunur; politika değişmez.
+fn policy_preview(cfg: &HelperConfig) -> ExitCode {
+    use std::io::Read;
+    const MAX_DRAFT_BYTES: u64 = 4096;
+    let mut text = String::new();
+    if std::io::stdin()
+        .take(MAX_DRAFT_BYTES + 1)
+        .read_to_string(&mut text)
+        .is_err()
+        || text.len() as u64 > MAX_DRAFT_BYTES
+    {
+        eprintln!("hata: taslak okunamadı veya çok büyük");
+        return ExitCode::from(2);
+    }
+    let draft: ipc_protocol::PolicyRules =
+        match serde_json::from_str(text.trim_start_matches('\u{feff}').trim()) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("hata: taslak geçersiz: {e}");
+                return ExitCode::from(2);
+            }
+        };
+    match Client::connect(cfg).and_then(|mut c| c.preview_policy(draft)) {
+        Ok(resp) => {
+            println!("{}", serde_json::to_string(&resp).unwrap_or_default());
+            if resp.status == ResponseStatus::Ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(e) => {
+            eprintln!("hata: {e}");
+            ExitCode::from(3)
+        }
+    }
+}
+
 /// Masaüstü köprüsü: stdin satırları → istek kanalı; olaylar → stdout.
 fn bridge(cfg: &HelperConfig) -> ExitCode {
     use ipc_protocol::bridge::{decode_bridge_request, BridgeEvent, MAX_BRIDGE_LINE_BYTES};
@@ -366,6 +412,8 @@ fn main() -> ExitCode {
         "health" => one_shot(&cfg, CommandType::HealthCheck),
         "screen-time" => one_shot(&cfg, CommandType::GetScreenTime),
         "restriction" => one_shot(&cfg, CommandType::GetRestriction),
+        "policy" => one_shot(&cfg, CommandType::GetPolicy),
+        "policy-preview" => policy_preview(&cfg),
         "report-activity" => {
             let idle = windows_session::activity::idle_ms();
             match Client::connect(&cfg).and_then(|mut c| c.report_activity(idle)) {

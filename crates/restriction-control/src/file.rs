@@ -122,3 +122,27 @@ pub fn load(expected_dir: &Path) -> Result<Option<ControlRequest>, FileError> {
         Err(FileError::Unsupported)
     }
 }
+
+/// `expected_dir` içindeki `file_name` dosyasını [`load`] ile **aynı** güven
+/// denetimlerinden geçirip ham içeriğini döndürür (P2.A politika isteği).
+///
+/// - `Ok(None)`: klasör güvenli, dosya yok.
+/// - `Err(_)`: reddedildi; içerik kullanılmamalıdır.
+pub fn load_bytes(
+    expected_dir: &Path,
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, FileError> {
+    #[cfg(windows)]
+    {
+        match crate::windows::open_validated_named(expected_dir, file_name, max_bytes)? {
+            Some(mut file) => file.read_bytes(max_bytes).map(Some),
+            None => Ok(None),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (expected_dir, file_name, max_bytes);
+        Err(FileError::Unsupported)
+    }
+}

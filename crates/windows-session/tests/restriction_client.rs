@@ -215,7 +215,9 @@ fn usual(req: &Request) -> Vec<u8> {
                 }],
             },
         ),
-        CommandType::GetRestriction => err(req, ErrorCode::UnknownCommand),
+        CommandType::GetRestriction | CommandType::GetPolicy | CommandType::PreviewPolicy => {
+            err(req, ErrorCode::UnknownCommand)
+        }
     }
 }
 
@@ -539,11 +541,16 @@ fn snapshot_polling_only_reads_and_does_not_disturb_screen_time() {
     }
     // Döngü başına her komuttan tam bir tane; yeni komut yalnız GET_RESTRICTION.
     let seen = seen.lock().unwrap();
-    for c in CommandType::ALL
-        .into_iter()
-        .filter(|c| *c != CommandType::Ping)
-    {
-        assert_eq!(seen.iter().filter(|s| **s == c).count(), 5, "{c:?}");
+    // Köprü politika komutlarını (P2.A) hiç göndermez: çocuk arayüzünün
+    // köprüsünde politika okuma, önizleme ya da yazma yoktur.
+    let never = [
+        CommandType::Ping,
+        CommandType::GetPolicy,
+        CommandType::PreviewPolicy,
+    ];
+    for c in CommandType::ALL {
+        let expected = if never.contains(&c) { 0 } else { 5 };
+        assert_eq!(seen.iter().filter(|s| **s == c).count(), expected, "{c:?}");
     }
     assert_eq!(seen.len(), 25);
 }

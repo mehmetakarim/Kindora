@@ -16,6 +16,8 @@ pub const MAX_MESSAGE_ID_LEN: usize = 64;
 ///   geçen süre; içerik yok) ve `GET_SCREEN_TIME` (salt okunur).
 /// - P1.E.5B: `GET_RESTRICTION` (salt okunur; agent'ın iç kısıtlama durumu).
 ///   Kısıtlama uygulayan veya kaldıran komut **yoktur**.
+/// - P2.A: `GET_POLICY` ve `PREVIEW_POLICY` (salt okunur; ADR-0018). Politika
+///   yazan komut **yoktur**.
 ///
 /// Kilit, süreç sonlandırma veya kural değiştirme komutu **yoktur**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,16 +29,20 @@ pub enum CommandType {
     ReportActivity,
     GetScreenTime,
     GetRestriction,
+    GetPolicy,
+    PreviewPolicy,
 }
 
 impl CommandType {
-    pub const ALL: [CommandType; 6] = [
+    pub const ALL: [CommandType; 8] = [
         CommandType::Ping,
         CommandType::GetStatus,
         CommandType::HealthCheck,
         CommandType::ReportActivity,
         CommandType::GetScreenTime,
         CommandType::GetRestriction,
+        CommandType::GetPolicy,
+        CommandType::PreviewPolicy,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +53,8 @@ impl CommandType {
             CommandType::ReportActivity => "REPORT_ACTIVITY",
             CommandType::GetScreenTime => "GET_SCREEN_TIME",
             CommandType::GetRestriction => "GET_RESTRICTION",
+            CommandType::GetPolicy => "GET_POLICY",
+            CommandType::PreviewPolicy => "PREVIEW_POLICY",
         }
     }
 
@@ -67,6 +75,9 @@ pub struct Request {
     /// Yalnız `REPORT_ACTIVITY` ile ve onunla zorunlu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ActivityReport>,
+    /// Yalnız `PREVIEW_POLICY` ile ve onunla zorunlu: değerlendirilecek taslak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_draft: Option<Box<crate::policy_admin::PolicyRules>>,
 }
 
 impl Request {
@@ -77,6 +88,17 @@ impl Request {
             command,
             timestamp_ms: now_ms(),
             activity: None,
+            policy_draft: None,
+        }
+    }
+
+    pub fn preview_policy(
+        message_id: impl Into<String>,
+        draft: crate::policy_admin::PolicyRules,
+    ) -> Self {
+        Request {
+            policy_draft: Some(Box::new(draft)),
+            ..Request::new(message_id, CommandType::PreviewPolicy)
         }
     }
 
@@ -211,6 +233,10 @@ pub enum Payload {
     ScreenTime(Box<ScreenTimeStatus>),
     /// `GET_RESTRICTION` yanıtı (P1.E.5B): agent'ın yetkili kısıtlama durumu.
     Restriction(RestrictionStatus),
+    /// `GET_POLICY` yanıtı (P2.A): yürürlükteki kurallar, yazma kapısı, geçmiş.
+    PolicyAdmin(Box<crate::policy_admin::PolicyAdminStatus>),
+    /// `PREVIEW_POLICY` yanıtı (P2.A): taslağın doğrulaması ve değerlendirmesi.
+    PolicyPreview(Box<crate::policy_admin::PolicyPreview>),
 }
 
 /// `GET_RESTRICTION` anlık görüntüsünün sürümü. Alan eklemek sürümü
@@ -400,6 +426,9 @@ pub enum PolicySource {
     BuiltinDefault,
     /// Yönetici yazabilen klasördeki DEV test dosyası; üretim yetkilendirmesi değildir.
     DevFile,
+    /// Yerel ebeveyn yönetimi (P2.A): yöneticinin yazabildiği istek dosyasıyla
+    /// kaydedilen politika. DEV kapısıdır; ebeveyn kimlik doğrulaması değildir.
+    ParentLocal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -821,6 +850,10 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, RequestError> {
     if !activity_ok {
         return Err(invalid(echo_id));
     }
+    // `policy_draft` yalnız PREVIEW_POLICY'de ve orada zorunlu.
+    if req.policy_draft.is_some() != (req.command == CommandType::PreviewPolicy) {
+        return Err(invalid(echo_id));
+    }
     Ok(req)
 }
 
@@ -854,7 +887,7 @@ mod tests {
     fn all_whitelisted_commands_decode() {
         for c in CommandType::ALL
             .into_iter()
-            .filter(|c| *c != CommandType::ReportActivity)
+            .filter(|c| !matches!(c, CommandType::ReportActivity | CommandType::PreviewPolicy))
         {
             let b = body(serde_json::json!({
                 "protocol_version": 1, "message_id": "a", "command": c.as_str(), "timestamp_ms": 1

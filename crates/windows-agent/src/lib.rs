@@ -16,6 +16,7 @@
 
 pub mod log;
 pub mod platform;
+pub mod policy_admin;
 pub mod restriction;
 pub mod screen_time;
 #[cfg(windows)]
@@ -158,7 +159,10 @@ pub fn run_agent(mode: RunMode, cfg: AgentConfig, shutdown: Arc<AtomicBool>) -> 
     if let Some(st_cfg) = cfg.screen_time.clone() {
         let (rt, handle) = screen_time::start(st_cfg, shutdown.clone());
         // Aynı çalışma zamanı kısıtlama durumunu da (salt okunur) yayımlar.
-        state = state.with_screen_time(rt.clone()).with_restriction(rt);
+        state = state
+            .with_screen_time(rt.clone())
+            .with_restriction(rt.clone())
+            .with_policy_admin(rt);
         screen_time_thread = Some(handle);
     }
     let ctx = Ctx {

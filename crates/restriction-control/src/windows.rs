@@ -75,15 +75,21 @@ impl ValidatedControlFile {
 
     /// İçeriği **doğrulanan tanıtıcıdan** okuyup ayrıştırır.
     pub fn read_request(&mut self) -> Result<ControlRequest, FileError> {
-        let mut bytes = Vec::with_capacity(MAX_CONTROL_FILE_BYTES + 1);
+        let bytes = self.read_bytes(MAX_CONTROL_FILE_BYTES)?;
+        request::parse(&bytes).map_err(FileError::Parse)
+    }
+
+    /// İçeriği **doğrulanan tanıtıcıdan** okur (en çok `max_bytes`).
+    pub fn read_bytes(&mut self, max_bytes: usize) -> Result<Vec<u8>, FileError> {
+        let mut bytes = Vec::with_capacity(max_bytes + 1);
         (&self.file)
-            .take(MAX_CONTROL_FILE_BYTES as u64 + 1)
+            .take(max_bytes as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| FileError::ReadFailed { code: os_code(&e) })?;
-        if bytes.len() > MAX_CONTROL_FILE_BYTES {
+        if bytes.len() > max_bytes {
             return Err(FileError::FileTooLarge);
         }
-        request::parse(&bytes).map_err(FileError::Parse)
+        Ok(bytes)
     }
 }
 
@@ -315,6 +321,19 @@ pub fn process_user_sid() -> Result<String, u32> {
 /// Dönen değer tanıtıcıları açık tutar; içerik [`ValidatedControlFile::read_request`]
 /// ile aynı tanıtıcıdan okunur.
 pub fn open_validated(expected_dir: &Path) -> Result<Option<ValidatedControlFile>, FileError> {
+    open_validated_named(expected_dir, CONTROL_FILE_NAME, MAX_CONTROL_FILE_BYTES)
+}
+
+/// [`open_validated`] ile **aynı** güven denetimleri, adı verilen dosya için
+/// (P2.A politika isteği dosyası). `file_name` yol ayırıcı içeremez.
+pub fn open_validated_named(
+    expected_dir: &Path,
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Option<ValidatedControlFile>, FileError> {
+    if file_name.is_empty() || file_name.contains(['\\', '/', ':', '\0']) {
+        return Err(FileError::InvalidExpectedDir);
+    }
     let expected = normalize_expected(expected_dir)?;
 
     // 1) Klasör: son bileşen izlenmez; silme paylaşımı verilmez.
@@ -347,7 +366,7 @@ pub fn open_validated(expected_dir: &Path) -> Result<Option<ValidatedControlFile
     security::evaluate(&desc).map_err(FileError::DirInsecure)?;
 
     // 4) Dosya: bağlantı izlenmez; yalnız okuma paylaşımı.
-    let path = format!("{dir_final}\\{CONTROL_FILE_NAME}");
+    let path = format!("{dir_final}\\{file_name}");
     let file = match OpenOptions::new()
         .access_mode(FILE_GENERIC_READ)
         .share_mode(FILE_SHARE_READ)
@@ -377,7 +396,7 @@ pub fn open_validated(expected_dir: &Path) -> Result<Option<ValidatedControlFile
             links: info.nNumberOfLinks,
         });
     }
-    if info.nFileSizeHigh != 0 || info.nFileSizeLow as usize > MAX_CONTROL_FILE_BYTES {
+    if info.nFileSizeHigh != 0 || info.nFileSizeLow as usize > max_bytes {
         return Err(FileError::FileTooLarge);
     }
     match final_path(handle) {

@@ -8,7 +8,18 @@ import "./styles/main.scss";
 
 import { createApp } from "vue";
 import App from "./App.vue";
+import ParentApp from "./ParentApp.vue";
+import { resolveAppMode } from "./appMode";
 import { applyEnvironmentPreferences } from "./theme";
 
 const motion = applyEnvironmentPreferences(document.documentElement, window);
-createApp(App, { motion }).mount("#app");
+// Kip Rust tarafından belirlenir (`kindora-desktop --parent`). Okunamazsa
+// çocuk arayüzü açılır: ebeveyn arayüzü asla varsayılan değildir.
+void resolveAppMode().then((mode) => {
+  if (mode === "parent") {
+    document.title = "Kindora — Ebeveyn paneli";
+    createApp(ParentApp).mount("#app");
+  } else {
+    createApp(App, { motion }).mount("#app");
+  }
+});
