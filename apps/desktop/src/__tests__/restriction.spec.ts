@@ -64,32 +64,18 @@ describe("status presentation", () => {
     expect(line("UNKNOWN")).toContain("ölçemiyor");
   });
 
-  it("gives each restriction state its own meaning", () => {
-    expect(kindoraStatus(withState("FREE"), T0)).toMatchObject({
-      kind: "FREE",
-      tone: "success",
-      title: tr.status.title.FREE,
-      countdown: null,
-    });
-    expect(kindoraStatus(withState("DISABLED", "not_enabled"), T0)).toMatchObject({
-      kind: "DISABLED",
-      tone: "neutral",
-      title: "Mola ekranı bu bilgisayarda kapalı.",
-    });
-    expect(kindoraStatus(withState("UNSUPPORTED"), T0)).toMatchObject({
-      kind: "UNSUPPORTED",
-      tone: "neutral",
-    });
-    expect(kindoraStatus(withState("UNAVAILABLE", "engine_not_ready"), T0)).toMatchObject({
-      kind: "UNAVAILABLE",
-      tone: "warning",
-      title: "Kindora bağlantısı geçici olarak kullanılamıyor.",
-      countdown: null,
-    });
-    const kinds = (["FREE", "DISABLED", "UNSUPPORTED", "UNAVAILABLE"] as const).map(
-      (s) => kindoraStatus(withState(s), T0).title,
-    );
-    expect(new Set(kinds).size).toBe(4);
+  it("shows the policy result whatever the restriction engine's own state is", () => {
+    // Mola ekranı kapalı / desteklenmiyor / serbest: kartın ana durumu aynıdır.
+    for (const state of ["FREE", "DISABLED", "UNSUPPORTED"] as const) {
+      expect(kindoraStatus(withState(state), T0)).toMatchObject({
+        kind: "ALLOWED",
+        tone: "success",
+        title: tr.status.title.ALLOWED,
+        countdown: null,
+        breakSource: null,
+        notes: [],
+      });
+    }
     // Çocuk tarafında danger tonu yok.
     for (const s of ["FREE", "RESTRICTED", "DISABLED", "UNSUPPORTED", "UNAVAILABLE"] as const) {
       const v = s === "RESTRICTED" ? restricted(1000) : withState(s);
@@ -97,9 +83,16 @@ describe("status presentation", () => {
     }
   });
 
-  it("treats a connected view without restriction info as unknown, not as free", () => {
-    const v = connectedView({ screen_time: screenTime(), restriction: null });
-    expect(kindoraStatus(v, T0).kind).toBe("UNAVAILABLE");
+  it("says so when the break screen state is unknown instead of implying there is none", () => {
+    const unknown = [
+      connectedView({ screen_time: screenTime(), restriction: null }),
+      withState("UNAVAILABLE", "engine_not_ready"),
+    ];
+    for (const v of unknown) {
+      const s = kindoraStatus(v, T0);
+      expect(s.kind).toBe("ALLOWED");
+      expect(s.notes).toEqual([tr.status.notes.restrictionUnknown]);
+    }
   });
 
   it("shows no usage figures without the agent", () => {
@@ -122,6 +115,10 @@ describe("status presentation", () => {
     // Bağlı ama kullanım süresi yok: sayı yerine açık cümle.
     const noUsage = connectedView({ restriction: restriction() });
     expect(kindoraStatus(noUsage, T0)).toMatchObject({
+      kind: "UNAVAILABLE",
+      facts: [],
+      ratio: null,
+      meta: null,
       usage: null,
       tracking: tr.status.usageUnavailable,
     });
@@ -152,7 +149,8 @@ describe("restriction countdown", () => {
     const late = restrictionCountdown(v.restriction, T0 + 10 * 60_000);
     expect(late).toEqual({ secs: 145, stale: true });
     expect(kindoraStatus(v, T0 + 10 * 60_000)).toMatchObject({
-      kind: "RESTRICTED",
+      kind: "BREAK",
+      breakSource: "restriction",
       countdown: tr.status.countdownStale,
     });
     // İleri atlamış saat de aynı: durum hâlâ agent'ın söylediği.
@@ -163,9 +161,9 @@ describe("restriction countdown", () => {
     const v = restricted(3_000);
     expect(kindoraStatus(v, T0 + 2_000).countdown).toBe("Molanın bitmesine 00:01 kaldı.");
     const end = kindoraStatus(v, T0 + 5_000);
-    expect(end.kind).toBe("RESTRICTED");
+    expect(end.kind).toBe("BREAK");
     expect(end.countdown).toBe(tr.status.countdownEnding);
-    expect(end.title).toBe(tr.status.title.RESTRICTED);
+    expect(end.title).toBe(tr.status.title.BREAK);
   });
 
   it("has no countdown outside RESTRICTED", () => {
@@ -180,7 +178,7 @@ describe("restriction countdown", () => {
       expect(filizLine(v, new Set(), quiet)).toMatchObject({
         moment: "restricted",
         pose: "break",
-        text: tr.status.title.RESTRICTED,
+        text: tr.status.title.BREAK,
       });
     }
     expect(filizLine(withState("FREE"), new Set(), false).moment).toBe("normal");
@@ -219,20 +217,22 @@ describe("App — restriction status", () => {
 
   it("walks through FREE → RESTRICTED → FREE as the agent reports it", async () => {
     const a = await mounted(withState("FREE"));
-    expect(a.kind()).toBe("FREE");
-    expect(a.text("status-title")).toBe(tr.status.title.FREE);
+    expect(a.kind()).toBe("ALLOWED");
+    expect(a.text("status-title")).toBe(tr.status.title.ALLOWED);
     expect(a.text("status-usage")).toBe("Bugün bilgisayarını 25 dakika kullandın.");
     expect(a.text("status-tracking")).toBe("Kindora şu anda kullanımını takip ediyor.");
     expect(a.has("status-countdown")).toBe(false);
 
     await a.push(restricted(155_000));
-    expect(a.kind()).toBe("RESTRICTED");
+    expect(a.kind()).toBe("BREAK");
+    expect(a.card().attributes("data-break-source")).toBe("restriction");
     expect(a.text("status-title")).toBe("Mola zamanı! Biraz dinlenebilirsin.");
     expect(a.text("status-countdown")).toBe("Molanın bitmesine 02:35 kaldı.");
     expect(a.w.text()).toContain("Mola zamanı! Biraz dinlenebilirsin.");
 
     await a.push(withState("FREE"));
-    expect(a.kind()).toBe("FREE");
+    expect(a.kind()).toBe("ALLOWED");
+    expect(a.card().attributes("data-break-source")).toBeUndefined();
     expect(a.has("status-countdown")).toBe(false);
     a.w.unmount();
   });
@@ -253,13 +253,13 @@ describe("App — restriction status", () => {
   it("keeps RESTRICTED when snapshots stop; only the agent ends the break", async () => {
     const a = await mounted(restricted(4_000));
     await a.tick(6_000);
-    expect(a.kind()).toBe("RESTRICTED");
+    expect(a.kind()).toBe("BREAK");
     expect(a.text("status-countdown")).toBe(tr.status.countdownEnding);
     await a.tick(60_000);
-    expect(a.kind()).toBe("RESTRICTED");
+    expect(a.kind()).toBe("BREAK");
     expect(a.text("status-countdown")).toBe(tr.status.countdownStale);
     await a.push(withState("FREE"));
-    expect(a.kind()).toBe("FREE");
+    expect(a.kind()).toBe("ALLOWED");
     a.w.unmount();
   });
 
@@ -273,8 +273,10 @@ describe("App — restriction status", () => {
     expect(a.has("status-usage")).toBe(false);
     expect(a.has("status-tracking")).toBe(false);
     expect(a.has("status-countdown")).toBe(false);
-    expect(a.has("usage-unavailable")).toBe(true);
+    expect(a.has("status-facts")).toBe(false);
+    expect(a.has("policy")).toBe(false);
     expect(a.w.text()).not.toContain("25 dakika");
+    expect(a.w.text()).not.toContain("1 saat 35 dakika");
     expect(a.has("no-connection-banner")).toBe(true);
 
     await a.push(baseView({ link: "connecting", attempt: 2, last_success_ms: T0 }));
@@ -282,28 +284,29 @@ describe("App — restriction status", () => {
 
     // Yeniden bağlanınca agent'ın YENİ değeri gösterilir (eski 02:35 değil).
     await a.push(restricted(40_000, T0));
-    expect(a.kind()).toBe("RESTRICTED");
+    expect(a.kind()).toBe("BREAK");
     expect(a.text("status-countdown")).toBe("Molanın bitmesine 00:40 kaldı.");
     expect(a.text("status-usage")).toContain("25 dakika");
     expect(a.has("no-connection-banner")).toBe(false);
     a.w.unmount();
   });
 
-  it("shows a friendly warning for UNAVAILABLE and separate texts for DISABLED / UNSUPPORTED", async () => {
+  it("keeps the restriction engine's own state in diagnostics, not on the child's card", async () => {
     const a = await mounted(withState("UNAVAILABLE", "engine_not_ready"));
-    expect(a.kind()).toBe("UNAVAILABLE");
-    expect(a.text("status-title")).toBe("Kindora bağlantısı geçici olarak kullanılamıyor.");
-    expect(a.text("status-text")).toContain("kendiliğinden yeniden deneyecek");
+    expect(a.kind()).toBe("ALLOWED");
+    expect(a.text("status-notes")).toBe(tr.status.notes.restrictionUnknown);
     expect(a.text("status-usage")).toContain("25 dakika");
     expect(a.card().text()).not.toContain("engine_not_ready");
     expect(a.text("diag-restriction")).toContain("UNAVAILABLE · engine_not_ready");
 
     await a.push(withState("DISABLED", "not_enabled"));
-    expect(a.kind()).toBe("DISABLED");
-    expect(a.text("status-title")).toBe("Mola ekranı bu bilgisayarda kapalı.");
+    expect(a.kind()).toBe("ALLOWED");
+    expect(a.has("status-notes")).toBe(false);
+    expect(a.card().text()).not.toContain("not_enabled");
+    expect(a.text("diag-restriction")).toContain("DISABLED · not_enabled");
     await a.push(withState("UNSUPPORTED"));
-    expect(a.kind()).toBe("UNSUPPORTED");
-    expect(a.text("status-chip")).toBe("Desteklenmiyor");
+    expect(a.kind()).toBe("ALLOWED");
+    expect(a.text("diag-restriction")).toContain("UNSUPPORTED");
     a.w.unmount();
   });
 
@@ -326,20 +329,22 @@ describe("App — restriction status", () => {
     // Sonraki geçerli yük ekranı geri getirir.
     await a.push(withState("FREE"));
     expect(a.has("error-banner")).toBe(false);
-    expect(a.kind()).toBe("FREE");
+    expect(a.kind()).toBe("ALLOWED");
 
     // Bozuk kısıtlama: bağlantı kalır, durum "bilinmiyor" olur — "mola yok" değil.
     await a.push({ ...withState("FREE"), restriction: { state: "RESTRICTED", remaining_ms: -1 } });
-    expect(a.kind()).toBe("UNAVAILABLE");
+    expect(a.kind()).toBe("ALLOWED");
+    expect(a.text("status-notes")).toBe(tr.status.notes.restrictionUnknown);
+    expect(a.text("diag-restriction")).toContain("UNAVAILABLE · invalid_view");
     expect(a.has("status-countdown")).toBe(false);
     expect(a.text("status-usage")).toContain("25 dakika");
 
     // Bozuk kullanım süresi: sayı uydurulmaz.
     await a.push({ ...withState("FREE"), screen_time: { today: { active_secs: "çok" } } });
-    expect(a.kind()).toBe("FREE");
+    expect(a.kind()).toBe("UNAVAILABLE");
     expect(a.has("status-usage")).toBe(false);
+    expect(a.has("status-facts")).toBe(false);
     expect(a.text("status-tracking")).toBe(tr.status.usageUnavailable);
-    expect(a.has("usage-unavailable")).toBe(true);
     a.w.unmount();
   });
 

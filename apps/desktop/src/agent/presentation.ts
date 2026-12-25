@@ -8,6 +8,8 @@ import type {
   LinkState,
   Notice,
   NoticeKind,
+  PolicyEvaluation,
+  PolicyVerdict,
   RestrictionView,
   RunMode,
   ScreenTimeStatus,
@@ -127,7 +129,8 @@ export type MascotMoment =
   "welcome" | "connected" | "disconnected" | "reconnecting" | "unauthorized" | "closing";
 
 export interface MascotLine {
-  moment: MascotMoment | NoticeKind | "normal" | "quiet" | "unmeasured" | "restricted";
+  moment:
+    MascotMoment | NoticeKind | "normal" | "quiet" | "unmeasured" | "restricted" | "outsideHours";
   pose: MascotPose;
   text: string;
 }
@@ -294,7 +297,11 @@ export function filizLine(
   // Mola (agent'ın bildirdiği kısıtlama) diğer sözlerden önce gelir; sessiz
   // modda da söylenir.
   if (view.restriction?.state === "RESTRICTED") {
-    return { moment: "restricted", pose: "break", text: tr.status.title.RESTRICTED };
+    return { moment: "restricted", pose: "break", text: tr.status.title.BREAK };
+  }
+  // İzinli saat dışı: sessiz modda da söylenir (bilgilendirme, iltifat değil).
+  if (policyVerdict(view) === "OUTSIDE_ALLOWED_HOURS") {
+    return { moment: "outsideHours", pose: "idle", text: tr.filiz.outsideHours };
   }
   const notice = visibleNotice(st, dismissed);
   if (notice !== null) return { moment: notice.kind, ...NOTICE_LINES[notice.kind] };
@@ -321,7 +328,8 @@ export function noticeText(n: Notice, st: ScreenTimeStatus): string {
 }
 
 // ---------------------------------------------------------------------------
-// P1.E.7 — durum kartı: bağlantı, bugünkü kullanım, etkin/boşta ve kısıtlama.
+// P1.E.7 / P1.F — tek durum kartı: bağlantı, bugünkü kullanım, kalan hak,
+// sıradaki mola, izinli saatler ve etkin mola (kısıtlama veya politika).
 // Bütün değerler agent'ın son geçerli anlık görüntüsünden gelir. Masaüstü
 // kısıtlamanın bittiğine kendi saatiyle karar vermez: durum yalnız agent'ın
 // yeni anlık görüntüsüyle değişir.
@@ -365,15 +373,26 @@ export function restrictionCountdown(
   return { secs: Math.max(0, Math.ceil((r.remaining_ms - elapsed) / 1000)), stale };
 }
 
+/** Kartın ana durumu. Tek bir öncelik sırasıyla seçilir (ADR-0017 §7). */
 export type StatusKind =
-  | "FREE"
-  | "RESTRICTED"
-  | "DISABLED"
-  | "UNSUPPORTED"
+  | "ALLOWED"
+  | "BREAK"
+  | "LIMIT_REACHED"
+  | "OUTSIDE_HOURS"
   | "UNAVAILABLE"
   | "NO_LINK"
   | "STARTING"
   | "CLOSING";
+
+/** Molanın kaynağı: agent'ın uyguladığı kısıtlama veya politika hatırlatması. */
+export type BreakSource = "restriction" | "policy";
+
+export interface StatusFact {
+  id: "remaining" | "next-break" | "hours";
+  label: string;
+  value: string;
+  hint?: string;
+}
 
 export interface KindoraStatus {
   kind: StatusKind;
@@ -381,13 +400,50 @@ export interface KindoraStatus {
   chip: string;
   title: string;
   text: string;
-  /** Yalnız `RESTRICTED`. */
+  /** Yalnız `BREAK`. */
   countdown: string | null;
+  breakSource: BreakSource | null;
   /** Bugünkü kullanım cümlesi; agent verisi yoksa `null` (uydurma sayı yok). */
   usage: string | null;
   /** Etkin/boşta cümlesi; agent verisi yoksa `null`. */
   tracking: string | null;
+  /** Kalan hak, sıradaki mola, izinli saatler. Agent verisi yoksa boş. */
+  facts: StatusFact[];
+  /** Günlük hakkın kullanılan oranı (0–1); agent verisi yoksa `null`. */
+  ratio: number | null;
+  /** Günlük hakkın %15'i veya azı kaldı. */
+  low: boolean;
+  /** Çocuğa dönük kısa açıklamalar (ör. bilgiler kesin olmayabilir). */
+  notes: string[];
+  /** Küçük yazılı teknik satırlar; agent verisi yoksa `null`. */
+  meta: { policy: string; lastMeasured: string; background: string } | null;
 }
+
+/** Dakika → "16:00"; 1440 → "24:00". */
+export function formatMinuteOfDay(minute: number): string {
+  const m = Math.max(0, Math.min(1440, Math.floor(minute)));
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
+/**
+ * Agent'ın politika sonucu. Değerlendirme göndermeyen eski agent için aynı
+ * yanıtın üst düzey alanlarından (agent verisi) türetilir; arayüz kendi
+ * hesabını yapmaz. Doğrulanamayan değerlendirme `null` döner.
+ */
+export function policyVerdict(view: AgentView): PolicyVerdict | null {
+  const st = view.screen_time;
+  if (st === null || view.policy_problem !== undefined) return null;
+  if (st.evaluation) return st.evaluation.verdict;
+  if (st.limit_reached) return "DAILY_LIMIT_REACHED";
+  return st.break_phase === "BREAK_DUE" ? "BREAK_TIME" : "ALLOWED";
+}
+
+const VERDICT_KIND: Record<PolicyVerdict, StatusKind> = {
+  ALLOWED: "ALLOWED",
+  BREAK_TIME: "BREAK",
+  DAILY_LIMIT_REACHED: "LIMIT_REACHED",
+  OUTSIDE_ALLOWED_HOURS: "OUTSIDE_HOURS",
+};
 
 function statusKind(view: AgentView): StatusKind {
   if (view.closing) return "CLOSING";
@@ -399,42 +455,143 @@ function statusKind(view: AgentView): StatusKind {
       view.helper !== "missing";
     return first ? "STARTING" : "NO_LINK";
   }
-  // Bağlı ama kısıtlama bilgisi gelmedi: "yok" değil, "bilinmiyor".
-  return view.restriction?.state ?? "UNAVAILABLE";
+  // Agent'ın uyguladığı mola ekrandadır: her şeyden önce gelir.
+  if (view.restriction?.state === "RESTRICTED") return "BREAK";
+  const verdict = policyVerdict(view);
+  // Bağlı ama sonuç yok ya da doğrulanamadı: "izinli" değil, "bilinmiyor".
+  return verdict === null ? "UNAVAILABLE" : VERDICT_KIND[verdict];
 }
 
 const STATUS_TONE: Record<StatusKind, Tone> = {
-  FREE: "success",
-  // Mola bir uyarı değildir: çocuk tarafında sakin ton.
-  RESTRICTED: "neutral",
-  DISABLED: "neutral",
-  UNSUPPORTED: "neutral",
+  ALLOWED: "success",
+  // Mola, dolan süre ve saat dışı birer uyarı değildir: çocuk tarafında sakin ton.
+  BREAK: "neutral",
+  LIMIT_REACHED: "neutral",
+  OUTSIDE_HOURS: "neutral",
   UNAVAILABLE: "warning",
   NO_LINK: "warning",
   STARTING: "info",
   CLOSING: "neutral",
 };
 
+/** Politika molasının geri sayımı; kısıtlama geri sayımıyla aynı kurallar. */
+export function policyBreakCountdown(
+  st: ScreenTimeStatus | null,
+  now: number,
+): RestrictionCountdown | null {
+  if (st === null || st.break_phase !== "BREAK_DUE" || st.break_remaining_secs === undefined) {
+    return null;
+  }
+  const age = now - st.computed_at_ms;
+  const stale = age > RESTRICTION_STALE_MS || age < -RESTRICTION_STALE_MS;
+  const elapsed = Math.min(Math.max(0, age), RESTRICTION_STALE_MS);
+  const secs = Math.max(0, Math.ceil((st.break_remaining_secs * 1000 - elapsed) / 1000));
+  return { secs, stale };
+}
+
+function outsideHoursText(e: PolicyEvaluation | undefined): string {
+  if (e?.next_window_in_secs === undefined || e.next_window_start_min === undefined) {
+    return tr.status.outside.none;
+  }
+  const clock = formatMinuteOfDay(e.next_window_start_min);
+  const toMidnight = (1440 - e.local_minute) * 60;
+  if (e.next_window_start_min > e.local_minute && e.next_window_in_secs <= toMidnight) {
+    return tr.status.outside.today(clock);
+  }
+  return e.next_window_in_secs <= toMidnight + 86_400
+    ? tr.status.outside.tomorrow(clock)
+    : tr.status.outside.later;
+}
+
+function statusFacts(st: ScreenTimeStatus): StatusFact[] {
+  const e = st.evaluation;
+  const dayKind = e ? ` (${tr.status.dayKind[e.day_kind]})` : "";
+  const facts: StatusFact[] = [
+    {
+      id: "remaining",
+      label: tr.status.facts.remaining,
+      value: st.limit_reached
+        ? tr.status.facts.remainingNone
+        : formatLongDuration(st.remaining_secs),
+      hint: tr.status.facts.limit(formatLongDuration(st.daily_limit_secs)) + dayKind,
+    },
+    {
+      id: "next-break",
+      label: tr.status.facts.nextBreak,
+      value:
+        st.break_phase === "BREAK_DUE" || st.next_break_in_secs === undefined
+          ? tr.status.facts.nextBreakNow
+          : tr.status.facts.nextBreakIn(formatLongDuration(st.next_break_in_secs)),
+      hint: tr.status.facts.breakRule(
+        formatLongDuration(st.policy.break_interval_secs),
+        formatLongDuration(st.policy.break_duration_secs),
+      ),
+    },
+  ];
+  if (e) {
+    const w = e.allowed_windows;
+    facts.push({
+      id: "hours",
+      label: tr.status.facts.hours,
+      value:
+        w === undefined
+          ? tr.status.facts.hoursAny
+          : w.length === 0
+            ? tr.status.facts.hoursNone
+            : w.map(([a, b]) => `${formatMinuteOfDay(a)}–${formatMinuteOfDay(b)}`).join(", "),
+    });
+  }
+  return facts;
+}
+
 export function kindoraStatus(view: AgentView, now: number): KindoraStatus {
   const kind = statusKind(view);
   const st = view.link === "connected" && !view.closing ? view.screen_time : null;
+  const restricted = kind === "BREAK" && view.restriction?.state === "RESTRICTED";
+  const breakSource: BreakSource | null =
+    kind === "BREAK" ? (restricted ? "restriction" : "policy") : null;
   let countdown: string | null = null;
-  if (kind === "RESTRICTED") {
-    const c = restrictionCountdown(view.restriction, now);
+  if (kind === "BREAK") {
+    const c = restricted
+      ? restrictionCountdown(view.restriction, now)
+      : policyBreakCountdown(st, now);
     if (c === null || c.stale) countdown = tr.status.countdownStale;
     else if (c.secs === 0) countdown = tr.status.countdownEnding;
     else countdown = tr.status.countdown(formatCountdown(c.secs));
   }
-  const showUsage = kind !== "NO_LINK" && kind !== "STARTING" && kind !== "CLOSING";
+  let text: string = tr.status.text[kind];
+  if (kind === "BREAK" && !restricted) text = tr.status.breakReminder;
+  if (kind === "OUTSIDE_HOURS") text = outsideHoursText(st?.evaluation);
+
+  const connected = kind !== "NO_LINK" && kind !== "STARTING" && kind !== "CLOSING";
+  const notes: string[] = [];
+  if (connected && st !== null) {
+    if (view.policy_problem !== undefined) notes.push(tr.status.notes.policyProblem);
+    else if ((st.evaluation?.degraded?.length ?? 0) > 0) notes.push(tr.status.notes.degraded);
+    const r = view.restriction;
+    if (r === null || r.state === "UNAVAILABLE") notes.push(tr.status.notes.restrictionUnknown);
+  }
   return {
     kind,
     tone: STATUS_TONE[kind],
     chip: tr.status.chip[kind],
     title: tr.status.title[kind],
-    text: tr.status.text[kind],
+    text,
     countdown,
+    breakSource,
     usage: st ? tr.status.usageToday(formatLongDuration(st.today.active_secs)) : null,
-    tracking: st ? tr.status.tracking[st.state] : showUsage ? tr.status.usageUnavailable : null,
+    tracking: st ? tr.status.tracking[st.state] : connected ? tr.status.usageUnavailable : null,
+    facts: st ? statusFacts(st) : [],
+    ratio: st ? usedRatio(st) : null,
+    low: st !== null && st.remaining_secs <= st.daily_limit_secs * 0.15,
+    notes,
+    meta: st
+      ? {
+          policy: policyText(st),
+          lastMeasured: formatLastSuccess(st.computed_at_ms, now),
+          background: backgroundText(st),
+        }
+      : null,
   };
 }
 
@@ -442,4 +599,15 @@ export function kindoraStatus(view: AgentView, now: number): KindoraStatus {
 export function restrictionDiagText(r: RestrictionView | null): string {
   if (r === null) return "Bilgi yok";
   return r.detail === undefined ? r.state : `${r.state} · ${r.detail}`;
+}
+
+/**
+ * Tanılama satırı: "ALLOWED · yalnız gösterim", "DAILY_LIMIT_REACHED · yalnız
+ * gösterim · CLOCK_ADJUSTED", "Doğrulanamadı · evaluation_mismatch".
+ */
+export function policyDiagText(st: ScreenTimeStatus | null, problem: string | undefined): string {
+  if (problem !== undefined) return `${tr.diag.policyInvalid} · ${problem}`;
+  const e = st?.evaluation;
+  if (!e) return tr.diag.policyMissing;
+  return [e.verdict, tr.diag.displayOnly, ...(e.degraded ?? [])].join(" · ");
 }

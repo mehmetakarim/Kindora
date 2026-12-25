@@ -517,6 +517,160 @@ pub struct DayUsage {
     pub unknown_secs: u64,
 }
 
+/// Politika değerlendirmesinin sürümü (P1.F, ADR-0017).
+pub const POLICY_EVALUATION_VERSION: u16 = 1;
+/// Bir günde tanımlanabilecek izinli saat aralığı sayısı.
+pub const MAX_ALLOWED_WINDOWS_PER_DAY: usize = 4;
+pub const MINUTES_PER_DAY: u16 = 1440;
+pub const MAX_POLICY_DEGRADED_CODES: usize = 8;
+
+/// Politika sonucu. Yalnız **hesaplanmış** sonuçtur; kısıtlama uygulamaz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PolicyVerdict {
+    Allowed,
+    /// Mola zamanı (`BREAK_DUE`); geri sayım `break_remaining_secs`.
+    BreakTime,
+    DailyLimitReached,
+    OutsideAllowedHours,
+}
+
+impl PolicyVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PolicyVerdict::Allowed => "ALLOWED",
+            PolicyVerdict::BreakTime => "BREAK_TIME",
+            PolicyVerdict::DailyLimitReached => "DAILY_LIMIT_REACHED",
+            PolicyVerdict::OutsideAllowedHours => "OUTSIDE_ALLOWED_HOURS",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DayKind {
+    Weekday,
+    Weekend,
+}
+
+/// Sonucun cihazda nasıl kullanıldığı. P1.F'de tek değer: yalnız gösterim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PolicyEnforcement {
+    /// Sonuç yalnız hesaplanır ve gösterilir; kısıtlama motoruna bağlı değildir.
+    DisplayOnly,
+}
+
+/// Agent'ın yerel süre politikası değerlendirmesi (P1.F, ADR-0017).
+///
+/// Bütün süreler agent'ın `computed_at_ms` anındaki hesabıdır. İzinli saatler
+/// yerel duvar saatiyle `[başlangıç, bitiş)` dakikalarıdır (0…1440).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyEvaluation {
+    pub version: u16,
+    pub verdict: PolicyVerdict,
+    /// `verdict == ALLOWED`.
+    pub usage_allowed: bool,
+    pub enforcement: PolicyEnforcement,
+    pub day_kind: DayKind,
+    /// 1 = Pazartesi … 7 = Pazar (gün anahtarına göre).
+    pub weekday: u8,
+    /// Değerlendirmenin yapıldığı yerel dakika (0…1439).
+    pub local_minute: u16,
+    /// Bugün geçerli günlük limit ve kullanım (yalnız `ACTIVE` süre).
+    pub limit_secs: u64,
+    pub used_secs: u64,
+    pub remaining_secs: u64,
+    /// Bugünün izinli saat aralıkları. `None`: saat kısıtı yok.
+    /// `Some([])`: bugün izinli saat yok.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_windows: Option<Vec<[u16; 2]>>,
+    /// İzinli aralığın bitmesine kalan süre (aralık içindeyken).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ends_in_secs: Option<u64>,
+    /// Sonraki izinli aralığın başlamasına kalan süre (aralık dışındayken).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_window_in_secs: Option<u64>,
+    /// Sonraki izinli aralığın yerel başlangıç dakikası.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_window_start_min: Option<u16>,
+    /// Şu an kesintisiz kullanılabilecek en uzun süre: kalan günlük hak,
+    /// sonraki mola ve izinli aralığın sonu arasından en küçüğü.
+    pub usable_now_secs: u64,
+    /// Sonucun güvenilirliğini azaltan durumlar (boşsa tam güvenilir).
+    /// Kodlar: `STORAGE_NOT_PERSISTENT`, `STORAGE_RECOVERED`, `CLOCK_ADJUSTED`,
+    /// `POLICY_FALLBACK`, `MEASUREMENT_UNKNOWN`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degraded: Vec<String>,
+}
+
+impl PolicyEvaluation {
+    /// Tüketici tarafı tutarlılık denetimi. Hata kodu döner.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.version != POLICY_EVALUATION_VERSION {
+            return Err("evaluation_version");
+        }
+        if self.usage_allowed != (self.verdict == PolicyVerdict::Allowed) {
+            return Err("evaluation_allowed_mismatch");
+        }
+        if !(1..=7).contains(&self.weekday) {
+            return Err("evaluation_weekday");
+        }
+        if (self.day_kind == DayKind::Weekend) != (self.weekday >= 6) {
+            return Err("evaluation_day_kind");
+        }
+        if self.local_minute >= MINUTES_PER_DAY {
+            return Err("evaluation_minute");
+        }
+        if self.limit_secs > 86_400
+            || self.remaining_secs > self.limit_secs
+            || self.remaining_secs != self.limit_secs.saturating_sub(self.used_secs)
+        {
+            return Err("evaluation_limit");
+        }
+        if let Some(w) = &self.allowed_windows {
+            if w.len() > MAX_ALLOWED_WINDOWS_PER_DAY {
+                return Err("evaluation_windows");
+            }
+            let mut prev_end = 0u16;
+            for (i, [a, b]) in w.iter().enumerate() {
+                if a >= b || *b > MINUTES_PER_DAY || (i > 0 && *a < prev_end) {
+                    return Err("evaluation_windows");
+                }
+                prev_end = *b;
+            }
+        }
+        if self
+            .next_window_start_min
+            .is_some_and(|m| m >= MINUTES_PER_DAY)
+        {
+            return Err("evaluation_next_window");
+        }
+        let outside = self.verdict == PolicyVerdict::OutsideAllowedHours;
+        if (outside && self.window_ends_in_secs.is_some())
+            || (!outside && self.next_window_in_secs.is_some())
+        {
+            return Err("evaluation_window_fields");
+        }
+        if self.verdict == PolicyVerdict::DailyLimitReached && self.remaining_secs != 0 {
+            return Err("evaluation_limit_verdict");
+        }
+        if self.usage_allowed == (self.usable_now_secs == 0) {
+            return Err("evaluation_usable");
+        }
+        if self.degraded.len() > MAX_POLICY_DEGRADED_CODES
+            || !self.degraded.iter().all(|c| {
+                !c.is_empty()
+                    && c.len() <= MAX_RESTRICTION_CODE_LEN
+                    && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            })
+        {
+            return Err("evaluation_degraded");
+        }
+        Ok(())
+    }
+}
+
 /// `GET_SCREEN_TIME` yanıtı: agent'ın hesapladığı gerçek kullanım durumu.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenTimeStatus {
@@ -542,6 +696,9 @@ pub struct ScreenTimeStatus {
     pub clock_adjusted_today: bool,
     /// Agent'ın bu durumu hesapladığı an (Unix ms).
     pub computed_at_ms: u64,
+    /// Yerel süre politikası sonucu (P1.F). Eski agent göndermez.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<PolicyEvaluation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -984,5 +1141,135 @@ mod tests {
         let json = String::from_utf8(e.to_bytes()).unwrap();
         assert!(json.contains("\"error_code\":\"UNAUTHORIZED\""));
         assert!(!json.contains("message_id"));
+    }
+
+    /// P1.E.7 ve öncesindeki agent'ın gönderdiği `GET_SCREEN_TIME` yükü (alan
+    /// alan; `evaluation` yok).
+    const OLD_SCREEN_TIME: &str = r#"{"day":"2026-12-25","state":"ACTIVE","today":{"active_secs":600,"idle_secs":0,"locked_secs":0,"suspended_secs":0,"unknown_secs":0},"daily_limit_secs":7200,"remaining_secs":6600,"limit_reached":false,"break_phase":"NORMAL","next_break_in_secs":1200,"notices":[],"policy":{"version":0,"source":"BUILTIN_DEFAULT","status":"OK","daily_limit_secs":7200,"break_interval_secs":1800,"break_duration_secs":300,"first_warning_secs":300,"final_warning_secs":60,"idle_threshold_secs":300},"measurement":{"source":"SESSION_HELPER","competing_reports":0},"storage":{"persistent":true,"schema_version":2,"recovered":false},"clock_adjusted_today":false,"computed_at_ms":5}"#;
+
+    fn sample_evaluation() -> PolicyEvaluation {
+        PolicyEvaluation {
+            version: POLICY_EVALUATION_VERSION,
+            verdict: PolicyVerdict::Allowed,
+            usage_allowed: true,
+            enforcement: PolicyEnforcement::DisplayOnly,
+            day_kind: DayKind::Weekday,
+            weekday: 5,
+            local_minute: 17 * 60,
+            limit_secs: 7200,
+            used_secs: 600,
+            remaining_secs: 6600,
+            allowed_windows: Some(vec![[420, 480], [960, 1200]]),
+            window_ends_in_secs: Some(10_800),
+            next_window_in_secs: None,
+            next_window_start_min: None,
+            usable_now_secs: 1200,
+            degraded: vec![],
+        }
+    }
+
+    #[test]
+    fn policy_evaluation_is_an_optional_addition_in_both_directions() {
+        // Eski agent → yeni istemci: alan yok, hata yok.
+        let old: ScreenTimeStatus = serde_json::from_str(OLD_SCREEN_TIME).unwrap();
+        assert_eq!(old.evaluation, None);
+        // Değerlendirmesiz durum eski biçimle bayt bayt aynı yazılır.
+        assert_eq!(serde_json::to_string(&old).unwrap(), OLD_SCREEN_TIME);
+
+        // Yeni agent → eski istemci: eski alanların hiçbiri değişmez; yalnız
+        // sona bir alan eklenir (eski istemci bilinmeyen alanı yok sayar).
+        let mut new = old.clone();
+        new.evaluation = Some(sample_evaluation());
+        let json = serde_json::to_string(&new).unwrap();
+        let prefix = &OLD_SCREEN_TIME[..OLD_SCREEN_TIME.len() - 1];
+        assert!(json.starts_with(prefix), "{json}");
+        assert!(json[prefix.len()..].starts_with(",\"evaluation\":{"));
+        let back: ScreenTimeStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, new);
+
+        // Tel biçimi sabit adlar taşır.
+        let e = serde_json::to_value(sample_evaluation()).unwrap();
+        assert_eq!(e["verdict"], "ALLOWED");
+        assert_eq!(e["enforcement"], "DISPLAY_ONLY");
+        assert_eq!(e["day_kind"], "WEEKDAY");
+        assert_eq!(
+            e["allowed_windows"],
+            serde_json::json!([[420, 480], [960, 1200]])
+        );
+        assert!(e.get("degraded").is_none() && e.get("next_window_in_secs").is_none());
+        for (v, name) in [
+            (PolicyVerdict::Allowed, "ALLOWED"),
+            (PolicyVerdict::BreakTime, "BREAK_TIME"),
+            (PolicyVerdict::DailyLimitReached, "DAILY_LIMIT_REACHED"),
+            (PolicyVerdict::OutsideAllowedHours, "OUTSIDE_ALLOWED_HOURS"),
+        ] {
+            assert_eq!(v.as_str(), name);
+            assert_eq!(serde_json::to_value(v).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn policy_evaluation_validation_rejects_inconsistent_results() {
+        assert_eq!(sample_evaluation().validate(), Ok(()));
+        type Break = fn(&mut PolicyEvaluation);
+        let cases: [(&str, Break); 17] = [
+            ("evaluation_version", |e| e.version = 0),
+            ("evaluation_allowed_mismatch", |e| e.usage_allowed = false),
+            ("evaluation_allowed_mismatch", |e| {
+                e.verdict = PolicyVerdict::BreakTime
+            }),
+            ("evaluation_weekday", |e| e.weekday = 8),
+            ("evaluation_day_kind", |e| e.day_kind = DayKind::Weekend),
+            ("evaluation_minute", |e| e.local_minute = 1440),
+            ("evaluation_limit", |e| e.limit_secs = 86_401),
+            ("evaluation_limit", |e| e.remaining_secs = 7000),
+            ("evaluation_limit", |e| e.used_secs = 601),
+            ("evaluation_windows", |e| {
+                e.allowed_windows = Some(vec![[0, 1]; 5])
+            }),
+            ("evaluation_windows", |e| {
+                e.allowed_windows = Some(vec![[10, 10]])
+            }),
+            ("evaluation_windows", |e| {
+                e.allowed_windows = Some(vec![[0, 100], [99, 200]])
+            }),
+            ("evaluation_windows", |e| {
+                e.allowed_windows = Some(vec![[0, 1441]])
+            }),
+            ("evaluation_next_window", |e| {
+                e.next_window_start_min = Some(1440)
+            }),
+            ("evaluation_window_fields", |e| {
+                e.next_window_in_secs = Some(5)
+            }),
+            ("evaluation_usable", |e| e.usable_now_secs = 0),
+            ("evaluation_degraded", |e| e.degraded = vec!["lower".into()]),
+        ];
+        for (code, break_it) in cases {
+            let mut e = sample_evaluation();
+            break_it(&mut e);
+            assert_eq!(e.validate(), Err(code));
+        }
+        // Tutarlı "izin yok" sonuçları geçerlidir.
+        let mut outside = sample_evaluation();
+        outside.verdict = PolicyVerdict::OutsideAllowedHours;
+        outside.usage_allowed = false;
+        outside.usable_now_secs = 0;
+        outside.window_ends_in_secs = None;
+        outside.next_window_in_secs = Some(60);
+        outside.next_window_start_min = Some(1021);
+        assert_eq!(outside.validate(), Ok(()));
+        outside.window_ends_in_secs = Some(1);
+        assert_eq!(outside.validate(), Err("evaluation_window_fields"));
+        let mut limit = sample_evaluation();
+        limit.verdict = PolicyVerdict::DailyLimitReached;
+        limit.usage_allowed = false;
+        limit.usable_now_secs = 0;
+        assert_eq!(limit.validate(), Err("evaluation_limit_verdict"));
+        limit.used_secs = 9000;
+        limit.remaining_secs = 0;
+        assert_eq!(limit.validate(), Ok(()));
+        limit.degraded = vec!["CLOCK_ADJUSTED".into(); MAX_POLICY_DEGRADED_CODES + 1];
+        assert_eq!(limit.validate(), Err("evaluation_degraded"));
     }
 }

@@ -8,12 +8,15 @@
 // - Bağlantı yokken agent verisi, kullanım süresi ve kısıtlama asla taşınmaz.
 // - Bozuk kullanım süresi gösterilmez (`null`); uydurma sayı üretilmez.
 // - Bozuk kısıtlama `UNAVAILABLE` olur; "kısıtlama yok" sayılmaz.
+// - Bozuk politika değerlendirmesi (P1.F) taşınmaz ve `policy_problem` olarak
+//   işaretlenir; "izinli" sayılmaz, kullanım süresi gösterilmeye devam eder.
 
 import type {
   AgentInfo,
   AgentView,
   HelperState,
   LinkState,
+  PolicyEvaluation,
   RestrictionState,
   RestrictionView,
   ScreenTimeStatus,
@@ -41,6 +44,13 @@ const NOTICES = [
   "LIMIT_REACHED",
 ];
 const CODE = /^[a-z0-9_]{1,48}$/;
+const DEGRADED_CODE = /^[A-Z_]{1,48}$/;
+const VERDICTS = ["ALLOWED", "BREAK_TIME", "DAILY_LIMIT_REACHED", "OUTSIDE_ALLOWED_HOURS"];
+/** `ipc_protocol` sınırları. */
+export const POLICY_EVALUATION_VERSION = 1;
+export const MAX_ALLOWED_WINDOWS_PER_DAY = 4;
+export const MINUTES_PER_DAY = 1440;
+const MAX_DEGRADED_CODES = 8;
 
 type Rec = Record<string, unknown>;
 
@@ -88,6 +98,136 @@ export function sanitizeRestriction(raw: unknown, now: number): RestrictionView 
     return invalid;
   }
   return view;
+}
+
+function isInt(v: unknown, min: number, max: number): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+}
+
+/**
+ * Politika değerlendirmesini doğrular (`PolicyEvaluation::validate` ile aynı
+ * kurallar). Geçerliyse yalnız bilinen alanları taşıyan bir kopya, değilse
+ * hata kodu döner.
+ */
+export function sanitizeEvaluation(raw: unknown): PolicyEvaluation | string {
+  if (!isRecord(raw)) return "evaluation_shape";
+  if (raw.version !== POLICY_EVALUATION_VERSION) return "evaluation_version";
+  if (!isOneOf(raw.verdict, VERDICTS as readonly PolicyEvaluation["verdict"][])) {
+    return "evaluation_verdict";
+  }
+  if (typeof raw.usage_allowed !== "boolean" || raw.usage_allowed !== (raw.verdict === "ALLOWED")) {
+    return "evaluation_allowed_mismatch";
+  }
+  if (raw.enforcement !== "DISPLAY_ONLY") return "evaluation_enforcement";
+  if (!isInt(raw.weekday, 1, 7)) return "evaluation_weekday";
+  if (
+    (raw.day_kind !== "WEEKDAY" && raw.day_kind !== "WEEKEND") ||
+    (raw.day_kind === "WEEKEND") !== raw.weekday >= 6
+  ) {
+    return "evaluation_day_kind";
+  }
+  if (!isInt(raw.local_minute, 0, MINUTES_PER_DAY - 1)) return "evaluation_minute";
+  if (
+    !isInt(raw.limit_secs, 0, 86_400) ||
+    !isCount(raw.used_secs) ||
+    !isCount(raw.remaining_secs) ||
+    raw.remaining_secs !== Math.max(0, raw.limit_secs - raw.used_secs)
+  ) {
+    return "evaluation_limit";
+  }
+  let windows: [number, number][] | undefined;
+  if (raw.allowed_windows !== undefined && raw.allowed_windows !== null) {
+    const w = raw.allowed_windows;
+    if (!Array.isArray(w) || w.length > MAX_ALLOWED_WINDOWS_PER_DAY) return "evaluation_windows";
+    windows = [];
+    let prevEnd = 0;
+    for (const pair of w as unknown[]) {
+      if (!Array.isArray(pair) || pair.length !== 2) return "evaluation_windows";
+      const [a, b] = pair as unknown[];
+      if (!isInt(a, 0, MINUTES_PER_DAY) || !isInt(b, 0, MINUTES_PER_DAY) || a >= b || a < prevEnd) {
+        return "evaluation_windows";
+      }
+      prevEnd = b;
+      windows.push([a, b]);
+    }
+  }
+  const outside = raw.verdict === "OUTSIDE_ALLOWED_HOURS";
+  const has = (v: unknown) => v !== undefined && v !== null;
+  if (!isOptCount(raw.window_ends_in_secs) || !isOptCount(raw.next_window_in_secs)) {
+    return "evaluation_window_fields";
+  }
+  if ((outside && has(raw.window_ends_in_secs)) || (!outside && has(raw.next_window_in_secs))) {
+    return "evaluation_window_fields";
+  }
+  if (has(raw.next_window_start_min) && !isInt(raw.next_window_start_min, 0, MINUTES_PER_DAY - 1)) {
+    return "evaluation_next_window";
+  }
+  if (raw.verdict === "DAILY_LIMIT_REACHED" && raw.remaining_secs !== 0) {
+    return "evaluation_limit_verdict";
+  }
+  if (!isCount(raw.usable_now_secs) || raw.usage_allowed === (raw.usable_now_secs === 0)) {
+    return "evaluation_usable";
+  }
+  let degraded: string[] | undefined;
+  if (raw.degraded !== undefined && raw.degraded !== null) {
+    const d = raw.degraded;
+    if (
+      !Array.isArray(d) ||
+      d.length > MAX_DEGRADED_CODES ||
+      !d.every((c) => typeof c === "string" && DEGRADED_CODE.test(c))
+    ) {
+      return "evaluation_degraded";
+    }
+    degraded = d as string[];
+  }
+  const out: PolicyEvaluation = {
+    version: POLICY_EVALUATION_VERSION,
+    verdict: raw.verdict,
+    usage_allowed: raw.usage_allowed,
+    enforcement: "DISPLAY_ONLY",
+    day_kind: raw.day_kind,
+    weekday: raw.weekday,
+    local_minute: raw.local_minute,
+    limit_secs: raw.limit_secs,
+    used_secs: raw.used_secs,
+    remaining_secs: raw.remaining_secs,
+    usable_now_secs: raw.usable_now_secs,
+  };
+  if (windows !== undefined) out.allowed_windows = windows;
+  if (has(raw.window_ends_in_secs)) out.window_ends_in_secs = raw.window_ends_in_secs as number;
+  if (has(raw.next_window_in_secs)) out.next_window_in_secs = raw.next_window_in_secs as number;
+  if (has(raw.next_window_start_min)) {
+    out.next_window_start_min = raw.next_window_start_min;
+  }
+  if (degraded !== undefined && degraded.length > 0) out.degraded = degraded;
+  return out;
+}
+
+/**
+ * Kullanım süresi ile değerlendirmeyi birlikte doğrular. Değerlendirme bozuksa
+ * ya da durumun geri kalanıyla çelişiyorsa taşınmaz; `problem` hata kodudur.
+ */
+export function sanitizeScreenTimeWithPolicy(raw: unknown): {
+  status: ScreenTimeStatus | null;
+  problem?: string;
+} {
+  const base = sanitizeScreenTime(raw);
+  if (base === null) return { status: null };
+  const { evaluation, ...rest } = base;
+  const rawEval: unknown = evaluation;
+  const status: ScreenTimeStatus = rest;
+  if (rawEval === undefined || rawEval === null) return { status };
+  const e = sanitizeEvaluation(rawEval);
+  if (typeof e === "string") return { status, problem: e };
+  if (
+    e.limit_secs !== status.daily_limit_secs ||
+    e.remaining_secs !== status.remaining_secs ||
+    e.used_secs !== status.today.active_secs
+  ) {
+    return { status, problem: "evaluation_mismatch" };
+  }
+  status.evaluation = e;
+  return { status };
 }
 
 export function sanitizeScreenTime(raw: unknown): ScreenTimeStatus | null {
@@ -185,6 +325,7 @@ export function sanitizeView(raw: unknown, now: number = Date.now()): AgentView 
   // "Bağlı" ama agent bilgisi yok/bozuk: bağlantı kanıtı yoktur.
   if (raw.link === "connected" && agent === null) return null;
   const connected = raw.link === "connected";
+  const screenTime = connected ? sanitizeScreenTimeWithPolicy(raw.screen_time) : { status: null };
 
   const view: AgentView = {
     helper: raw.helper,
@@ -194,12 +335,19 @@ export function sanitizeView(raw: unknown, now: number = Date.now()): AgentView 
     retry_in_ms: (raw.retry_in_ms as number | null | undefined) ?? null,
     link_reason: typeof raw.link_reason === "string" ? raw.link_reason : null,
     agent,
-    screen_time: connected ? sanitizeScreenTime(raw.screen_time) : null,
+    screen_time: screenTime.status,
     restriction: connected ? sanitizeRestriction(raw.restriction, now) : null,
     last_success_ms: (raw.last_success_ms as number | null | undefined) ?? null,
     closing: raw.closing,
     updated_ms: raw.updated_ms as number,
   };
   if (typeof raw.helper_detail === "string") view.helper_detail = raw.helper_detail;
+  // Rust katmanının bildirdiği hata da, burada bulunan da aynı alana yazılır.
+  const problem =
+    screenTime.problem ??
+    (connected && typeof raw.policy_problem === "string" && CODE.test(raw.policy_problem)
+      ? raw.policy_problem
+      : undefined);
+  if (problem !== undefined) view.policy_problem = problem;
   return view;
 }

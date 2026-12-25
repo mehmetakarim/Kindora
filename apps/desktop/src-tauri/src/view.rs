@@ -116,6 +116,26 @@ impl RestrictionView {
     }
 }
 
+/// Politika değerlendirmesini (P1.F) doğrular. Tutarsızsa değerlendirme
+/// durumdan **çıkarılır** ve hata kodu döner; kullanım süresi gösterilmeye
+/// devam eder, doğrulanamayan sonuç gösterilmez. Değerlendirme göndermeyen
+/// eski agent hata değildir.
+fn check_evaluation(st: &mut ScreenTimeStatus) -> Option<String> {
+    let e = st.evaluation.as_ref()?;
+    let problem = e.validate().err().or({
+        if e.limit_secs != st.daily_limit_secs
+            || e.remaining_secs != st.remaining_secs
+            || e.used_secs != st.today.active_secs
+        {
+            Some("evaluation_mismatch")
+        } else {
+            None
+        }
+    })?;
+    st.evaluation = None;
+    Some(problem.to_owned())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentView {
     pub helper: HelperState,
@@ -132,6 +152,10 @@ pub struct AgentView {
     /// Agent'ın kısıtlama durumu (P1.E.7). Bağlantı yokken `None`: son bilinen
     /// durum gösterilmeye devam etmez.
     pub restriction: Option<RestrictionView>,
+    /// Agent'ın politika değerlendirmesi tutarsızsa hata kodu (P1.F). Bu durumda
+    /// `screen_time.evaluation` taşınmaz: doğrulanamayan sonuç gösterilmez.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_problem: Option<String>,
     pub last_success_ms: Option<u64>,
     pub closing: bool,
     pub updated_ms: u64,
@@ -150,6 +174,7 @@ impl AgentView {
             agent: None,
             screen_time: None,
             restriction: None,
+            policy_problem: None,
             last_success_ms: None,
             closing: false,
             updated_ms: now_ms,
@@ -161,6 +186,7 @@ impl AgentView {
         self.agent = None;
         self.screen_time = None;
         self.restriction = None;
+        self.policy_problem = None;
         self.retry_in_ms = None;
         self.link_reason = reason;
     }
@@ -189,6 +215,7 @@ impl AgentView {
                     self.agent = None;
                     self.screen_time = None;
                     self.restriction = None;
+                    self.policy_problem = None;
                 }
                 self.link = state;
                 self.attempt = attempt;
@@ -202,6 +229,7 @@ impl AgentView {
                 self.link_reason = None;
                 self.last_success_ms = Some(s.received_at_ms);
                 self.screen_time = s.screen_time.take().map(|b| *b);
+                self.policy_problem = self.screen_time.as_mut().and_then(check_evaluation);
                 self.restriction = Some(RestrictionView::from_bridge(
                     s.restriction.take(),
                     s.received_at_ms,
@@ -352,10 +380,9 @@ mod tests {
         assert_eq!(v, before);
     }
 
-    #[test]
-    fn screen_time_is_shown_only_while_connected() {
+    fn sample_status() -> ScreenTimeStatus {
         use ipc_protocol::*;
-        let st = ScreenTimeStatus {
+        ScreenTimeStatus {
             day: "2026-10-29".into(),
             state: UsageState::Active,
             today: DayUsage {
@@ -394,7 +421,110 @@ mod tests {
             },
             clock_adjusted_today: false,
             computed_at_ms: 5,
+            evaluation: None,
+        }
+    }
+
+    fn sample_evaluation() -> ipc_protocol::PolicyEvaluation {
+        use ipc_protocol::*;
+        PolicyEvaluation {
+            version: POLICY_EVALUATION_VERSION,
+            verdict: PolicyVerdict::Allowed,
+            usage_allowed: true,
+            enforcement: PolicyEnforcement::DisplayOnly,
+            day_kind: DayKind::Weekday,
+            weekday: 5,
+            local_minute: 17 * 60,
+            limit_secs: 7200,
+            used_secs: 600,
+            remaining_secs: 6600,
+            allowed_windows: Some(vec![[960, 1200]]),
+            window_ends_in_secs: Some(10_800),
+            next_window_in_secs: None,
+            next_window_start_min: None,
+            usable_now_secs: 1200,
+            degraded: vec![],
+        }
+    }
+
+    fn with_screen_time(at: u64, st: ScreenTimeStatus) -> BridgeEvent {
+        let BridgeEvent::Snapshot(mut snap) = snapshot(at) else {
+            unreachable!()
         };
+        snap.screen_time = Some(Box::new(st));
+        BridgeEvent::Snapshot(snap)
+    }
+
+    #[test]
+    fn a_valid_policy_evaluation_is_passed_through_unchanged() {
+        let mut st = sample_status();
+        st.evaluation = Some(sample_evaluation());
+        let mut v = AgentView::new(0);
+        v.apply(with_screen_time(10, st.clone()), 1);
+        assert_eq!(v.policy_problem, None);
+        assert_eq!(v.screen_time, Some(st));
+        // Değerlendirme göndermeyen eski agent hata değildir.
+        v.apply(with_screen_time(11, sample_status()), 2);
+        assert_eq!(v.policy_problem, None);
+        assert_eq!(v.screen_time.unwrap().evaluation, None);
+    }
+
+    #[test]
+    fn an_inconsistent_policy_evaluation_is_withheld_and_reported() {
+        use ipc_protocol::PolicyVerdict;
+        type Break = fn(&mut ScreenTimeStatus);
+        let cases: [(&str, Break); 8] = [
+            ("evaluation_version", |s| {
+                s.evaluation.as_mut().unwrap().version = 2
+            }),
+            ("evaluation_allowed_mismatch", |s| {
+                s.evaluation.as_mut().unwrap().verdict = PolicyVerdict::DailyLimitReached
+            }),
+            ("evaluation_weekday", |s| {
+                s.evaluation.as_mut().unwrap().weekday = 0
+            }),
+            ("evaluation_minute", |s| {
+                s.evaluation.as_mut().unwrap().local_minute = 1440
+            }),
+            ("evaluation_windows", |s| {
+                s.evaluation.as_mut().unwrap().allowed_windows = Some(vec![[600, 500]])
+            }),
+            ("evaluation_usable", |s| {
+                s.evaluation.as_mut().unwrap().usable_now_secs = 0
+            }),
+            ("evaluation_degraded", |s| {
+                s.evaluation.as_mut().unwrap().degraded = vec!["<script>".into()]
+            }),
+            // Değerlendirme kendi içinde tutarlı ama durumun geri kalanıyla çelişiyor.
+            ("evaluation_mismatch", |s| s.remaining_secs = 6000),
+        ];
+        for (code, break_it) in cases {
+            let mut st = sample_status();
+            st.evaluation = Some(sample_evaluation());
+            break_it(&mut st);
+            let mut v = AgentView::new(0);
+            v.apply(with_screen_time(10, st), 1);
+            assert_eq!(v.policy_problem.as_deref(), Some(code));
+            let shown = v.screen_time.clone().expect("usage is still shown");
+            assert_eq!(shown.evaluation, None, "{code}");
+            assert_eq!(shown.today.active_secs, 600);
+            let json = serde_json::to_value(&v).unwrap();
+            assert_eq!(json["policy_problem"], code);
+            assert!(json["screen_time"].get("evaluation").is_none());
+            // Bağlantı kopunca hata da kalkar; yeni geçerli yanıtla düzelir.
+            v.apply(link(LinkState::Disconnected, 1, Some(1000)), 2);
+            assert_eq!(v.policy_problem, None);
+            let mut ok = sample_status();
+            ok.evaluation = Some(sample_evaluation());
+            v.apply(with_screen_time(20, ok), 3);
+            assert_eq!(v.policy_problem, None);
+            assert!(v.screen_time.unwrap().evaluation.is_some());
+        }
+    }
+
+    #[test]
+    fn screen_time_is_shown_only_while_connected() {
+        let st = sample_status();
         let mut v = AgentView::new(0);
         let BridgeEvent::Snapshot(mut snap) = snapshot(10) else {
             unreachable!()

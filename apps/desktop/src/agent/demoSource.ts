@@ -37,6 +37,24 @@ function demoScreenTime(at: number): ScreenTimeStatus {
     storage: { persistent: false, schema_version: 1, recovered: false },
     clock_adjusted_today: false,
     computed_at_ms: at,
+    evaluation: {
+      version: 1,
+      verdict: "ALLOWED",
+      usage_allowed: true,
+      enforcement: "DISPLAY_ONLY",
+      day_kind: "WEEKDAY",
+      weekday: 5,
+      local_minute: 17 * 60 + 5,
+      limit_secs: 7200,
+      used_secs: 3180,
+      remaining_secs: 4020,
+      allowed_windows: [
+        [420, 480],
+        [960, 1200],
+      ],
+      window_ends_in_secs: 10_500,
+      usable_now_secs: 1200,
+    },
   };
 }
 
@@ -95,7 +113,7 @@ export function createDemoSource(now: () => number = Date.now): AgentSource {
           : null,
         screen_time: connected ? demoScreenTime(now()) : null,
         restriction: connected
-          ? { state: "RESTRICTED", remaining_ms: 155_000, computed_at_ms: now() }
+          ? { state: "DISABLED", detail: "not_enabled", computed_at_ms: now() }
           : null,
         last_success_ms: connected ? now() : view.last_success_ms,
         updated_ms: now(),

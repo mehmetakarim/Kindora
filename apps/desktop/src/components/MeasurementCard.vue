@@ -5,6 +5,7 @@ import {
   formatLastSuccess,
   policyText,
   reporterText,
+  policyDiagText,
   restrictionDiagText,
   unknownReasonText,
   usageStateLabel,
@@ -15,6 +16,7 @@ import type { RestrictionView, ScreenTimeStatus } from "../agent/types";
 defineProps<{
   status: ScreenTimeStatus | null;
   restriction?: RestrictionView | null;
+  policyProblem?: string;
   now: number;
 }>();
 </script>
@@ -85,6 +87,8 @@ defineProps<{
         {{ formatDuration(status.policy.first_warning_secs) }} ve
         {{ formatDuration(status.policy.final_warning_secs) }} kala
       </dd>
+      <dt>Politika sonucu (agent)</dt>
+      <dd data-testid="diag-policy-verdict">{{ policyDiagText(status, policyProblem) }}</dd>
       <dt>Kısıtlama durumu (agent)</dt>
       <dd data-testid="diag-restriction">
         {{ restrictionDiagText(restriction ?? null)

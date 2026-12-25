@@ -18,7 +18,6 @@ use crate::engine::{DayUsageMs, LifecycleEvent, Piece};
 use crate::policy::{Policy, StoredPolicy};
 use ipc_protocol::{BreakPhase, PolicySource, StorageInfo, UsageState};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 pub const DB_FILE_NAME: &str = "kindora.db";
@@ -151,18 +150,6 @@ fn source_str(s: PolicySource) -> &'static str {
         PolicySource::BuiltinDefault => "BUILTIN_DEFAULT",
         PolicySource::DevFile => "DEV_FILE",
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CanonicalPolicy {
-    version: u32,
-    daily_limit_secs: u32,
-    break_interval_secs: u32,
-    break_duration_secs: u32,
-    first_warning_secs: u32,
-    final_warning_secs: u32,
-    idle_threshold_secs: u32,
 }
 
 fn to_i64(v: u64) -> i64 {
@@ -408,6 +395,21 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// Kullanım kaydı olan en son gün (yoksa `None`). Agent başlangıcında gün
+    /// anahtarını seçmek için kullanılır ([`crate::day::starting_day`]).
+    pub fn latest_usage_day(&self) -> Option<LocalDate> {
+        self.conn
+            .query_row(
+                "SELECT max(day) FROM daily_usage
+                 WHERE active_ms + idle_ms + locked_ms + suspended_ms + unknown_ms > 0",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .and_then(|s| LocalDate::parse(&s))
+    }
+
     pub fn day_clock_adjusted(&self, day: LocalDate) -> bool {
         self.conn
             .query_row(
@@ -465,17 +467,7 @@ impl Store {
             .optional()
             .ok()
             .flatten()?;
-        let c: CanonicalPolicy = serde_json::from_str(&json).ok()?;
-        let policy = Policy {
-            version: c.version,
-            daily_limit_secs: c.daily_limit_secs,
-            break_interval_secs: c.break_interval_secs,
-            break_duration_secs: c.break_duration_secs,
-            first_warning_secs: c.first_warning_secs,
-            final_warning_secs: c.final_warning_secs,
-            idle_threshold_secs: c.idle_threshold_secs,
-        };
-        policy.validate().ok()?;
+        let policy = Policy::from_canonical_json(&json)?;
         let source = match source.as_str() {
             "DEV_FILE" => PolicySource::DevFile,
             _ => return None,

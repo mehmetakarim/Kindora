@@ -164,11 +164,15 @@ describe("App screen time", () => {
     const f = fakeSource(connectedView({ screen_time: screenTime() }));
     const w = mount(App, { props: { source: f.source, motion: false }, attachTo: document.body });
     await flushPromises();
-    expect(w.get('[data-testid="active-today"]').text()).toBe("25 dk");
-    expect(w.get('[data-testid="daily-limit"]').text()).toBe("2 sa");
-    expect(w.get('[data-testid="remaining"]').text()).toBe("1 sa 35 dk");
-    expect(w.get('[data-testid="next-break"]').text()).toBe("20 dk kullanım sonra");
-    expect(w.get('[data-testid="usage-state"]').text()).toContain("Kullanılıyor");
+    expect(w.get('[data-testid="status-usage"]').text()).toContain("25 dakika");
+    expect(w.get('[data-testid="fact-remaining"]').text()).toBe("1 saat 35 dakika");
+    expect(w.get('[data-testid="fact-remaining-hint"]').text()).toBe("Günlük hakkın: 2 saat");
+    expect(w.get('[data-testid="fact-next-break"]').text()).toBe("20 dakika kullanım sonra");
+    expect(w.get('[data-testid="status-tracking"]').text()).toContain("takip ediyor");
+    // Aynı bilgi tek kartta: eski ayrı kartlar yok.
+    expect(w.findAll('[data-testid="status-card"]')).toHaveLength(1);
+    expect(w.find(".kd-today").exists()).toBe(false);
+    expect(w.find(".kd-break").exists()).toBe(false);
     expect(w.get('[data-testid="filiz-bubble"]').text()).toBe(tr.filiz.normal);
     expect(w.get('[data-testid="diagnostics"]').isVisible()).toBe(false);
     await w.get('[data-testid="tab-diagnostics"]').trigger("click");
@@ -187,8 +191,9 @@ describe("App screen time", () => {
       baseView({ link: "disconnected", attempt: 1, retry_in_ms: 500, last_success_ms: 1_000 }),
     );
     await flushPromises();
-    expect(w.find('[data-testid="active-today"]').exists()).toBe(false);
-    expect(w.get('[data-testid="usage-unavailable"]').text()).toContain("Bağlantı yok");
+    expect(w.find('[data-testid="status-usage"]').exists()).toBe(false);
+    expect(w.find('[data-testid="status-facts"]').exists()).toBe(false);
+    expect(w.get('[data-testid="status-card"]').attributes("data-kind")).toBe("NO_LINK");
     w.unmount();
   });
 
@@ -240,7 +245,8 @@ describe("App screen time", () => {
     const f = fakeSource(connectedView({ screen_time: st }));
     const w = mount(App, { props: { source: f.source, motion: false } });
     await flushPromises();
-    expect(w.get('[data-testid="remaining"]').text()).toBe("Süre doldu");
+    expect(w.get('[data-testid="fact-remaining"]').text()).toBe("Süren doldu");
+    expect(w.get('[data-testid="status-card"]').attributes("data-kind")).toBe("LIMIT_REACHED");
     expect(w.get('[data-testid="notice"]').text()).toContain("kilitlenmez");
     await w.get('[data-testid="notice-dismiss"]').trigger("click");
     expect(w.find('[data-testid="notice"]').exists()).toBe(false);

@@ -1,4 +1,10 @@
-import type { AgentSource, AgentView, RestrictionView, ScreenTimeStatus } from "../agent/types";
+import type {
+  AgentSource,
+  AgentView,
+  PolicyEvaluation,
+  RestrictionView,
+  ScreenTimeStatus,
+} from "../agent/types";
 
 export function screenTime(overrides: Partial<ScreenTimeStatus> = {}): ScreenTimeStatus {
   return {
@@ -32,6 +38,24 @@ export function screenTime(overrides: Partial<ScreenTimeStatus> = {}): ScreenTim
     storage: { persistent: true, schema_version: 1, recovered: false },
     clock_adjusted_today: false,
     computed_at_ms: 1_000,
+    ...overrides,
+  };
+}
+
+/** [`screenTime`] varsayılanlarıyla tutarlı bir değerlendirme (Cuma 17:00). */
+export function evaluation(overrides: Partial<PolicyEvaluation> = {}): PolicyEvaluation {
+  return {
+    version: 1,
+    verdict: "ALLOWED",
+    usage_allowed: true,
+    enforcement: "DISPLAY_ONLY",
+    day_kind: "WEEKDAY",
+    weekday: 5,
+    local_minute: 17 * 60,
+    limit_secs: 7200,
+    used_secs: 1500,
+    remaining_secs: 5700,
+    usable_now_secs: 1200,
     ...overrides,
   };
 }

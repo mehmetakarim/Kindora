@@ -148,6 +148,7 @@ impl Inner {
         let mut backoff = RESTART_MIN;
         let mut last_link: Option<LinkState> = None;
         let mut last_restriction: Option<(RestrictionState, Option<String>)> = None;
+        let mut last_policy: (Option<&'static str>, Option<String>) = (None, None);
         while !self.stopping() {
             if !self.cmd.program.is_file() {
                 let p = self.cmd.program.display().to_string();
@@ -247,6 +248,28 @@ impl Inner {
                                     .event("restriction_view", &[("state", "none".into())]);
                             }
                             last_restriction = seen;
+                        }
+                        // Politika sonucu (P1.F): yalnız sonuç ve hata kodu, yalnız
+                        // değişince. Süre, limit veya saat bilgisi yazılmaz.
+                        let policy = self.view.lock().ok().map(|v| {
+                            let verdict = v
+                                .screen_time
+                                .as_ref()
+                                .and_then(|s| s.evaluation.as_ref())
+                                .map(|e| e.verdict.as_str());
+                            (verdict, v.policy_problem.clone())
+                        });
+                        if let Some(policy) = policy {
+                            if policy != last_policy {
+                                self.log.event(
+                                    "policy_view",
+                                    &[
+                                        ("verdict", policy.0.unwrap_or("none").into()),
+                                        ("problem", policy.1.clone().unwrap_or_else(|| "-".into())),
+                                    ],
+                                );
+                                last_policy = policy;
+                            }
                         }
                     }
                     Err(e) => {

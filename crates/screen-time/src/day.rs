@@ -40,6 +40,21 @@ pub enum ClockEvent {
     },
 }
 
+/// Agent başlarken kullanılacak gün anahtarı (P1.F, ADR-0017 §4).
+///
+/// Çalışırken geçerli olan kural başlangıçta da geçerlidir: kayıtlı en son
+/// kullanım günü yerel tarihten **tam 1 gün ilerideyse** o gün korunur. Böylece
+/// saati bir gün geri alıp agent'ı yeniden başlatmak, dolmuş bir günün yerine
+/// dünün hakkını açmaz. İlk ölçümde [`DayTracker::observe`] bunu
+/// `ClockBehind` olarak kaydeder ve günü işaretler. Daha büyük fark saat
+/// düzeltmesi sayılır ve yerel tarih kullanılır.
+pub fn starting_day(local: LocalDate, latest_recorded: Option<LocalDate>) -> LocalDate {
+    match latest_recorded {
+        Some(latest) if local.days_until(latest) == 1 => latest,
+        _ => local,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Last {
     wall_ms: u64,
@@ -240,5 +255,32 @@ mod tests {
         let (ev, _) = t.observe(d("2026-10-29"), 1_000_000 + 7_200_000, 1000, 180, true);
         assert!(ev.is_empty());
         assert!(!t.adjusted_today());
+    }
+
+    #[test]
+    fn the_starting_day_keeps_a_recorded_day_that_is_one_day_ahead() {
+        let today = d("2026-12-25");
+        assert_eq!(starting_day(today, None), today);
+        assert_eq!(starting_day(today, Some(today)), today);
+        assert_eq!(starting_day(today, Some(d("2026-12-24"))), today);
+        assert_eq!(starting_day(today, Some(d("2026-12-01"))), today);
+        // Saat 1 gün geri alınmış: kayıtlı gün korunur.
+        assert_eq!(starting_day(today, Some(d("2026-12-26"))), d("2026-12-26"));
+        // Daha büyük fark düzeltme sayılır (ileri yanlış ayarlı saat takılı kalmaz).
+        assert_eq!(starting_day(today, Some(d("2026-12-27"))), today);
+        assert_eq!(starting_day(today, Some(d("2027-12-25"))), today);
+
+        // İlk ölçüm durumu kayda geçirir ve günü işaretler.
+        let mut t = DayTracker::new(starting_day(today, Some(d("2026-12-26"))));
+        let (ev, ch) = t.observe(today, 1_000_000, 0, 180, false);
+        assert_eq!(ch, None);
+        assert_eq!(
+            ev,
+            vec![ClockEvent::ClockBehind {
+                local: today,
+                kept: d("2026-12-26")
+            }]
+        );
+        assert!(t.adjusted_today());
     }
 }

@@ -5,7 +5,6 @@ import { filizLine, kindoraStatus, visibleNotice } from "./agent/presentation";
 import { createAgentSource } from "./agent/source";
 import type { AgentSource } from "./agent/types";
 import AgentStatusCard from "./components/AgentStatusCard.vue";
-import BreakCard from "./components/BreakCard.vue";
 import FilizSettings from "./components/FilizSettings.vue";
 import KindoraStatusCard from "./components/KindoraStatusCard.vue";
 import KdLogo from "./components/KdLogo.vue";
@@ -13,7 +12,6 @@ import MascotPanel from "./components/MascotPanel.vue";
 import MeasurementCard from "./components/MeasurementCard.vue";
 import NoticeBanner from "./components/NoticeBanner.vue";
 import SafetyCard from "./components/SafetyCard.vue";
-import TodayCard from "./components/TodayCard.vue";
 import { useAgent } from "./composables/useAgent";
 import { usePreferences } from "./composables/usePreferences";
 
@@ -57,7 +55,7 @@ const disconnected = computed(
       <KdLogo :size="36" />
       <div class="kd-topbar__title">
         <h1>Kindora</h1>
-        <p>Masaüstü · P1.E önizleme</p>
+        <p>Masaüstü · P1.F önizleme</p>
       </div>
       <nav class="kd-tabs" aria-label="Görünüm">
         <button
@@ -133,13 +131,16 @@ const disconnected = computed(
               @dismiss="dismiss"
             />
             <KindoraStatusCard v-if="kindora" :status="kindora" />
-            <TodayCard :status="screenTime" :now="now" />
-            <BreakCard :status="screenTime" :now="now" />
           </div>
         </div>
         <div v-show="tab === 'diagnostics'" class="kd-grid" data-testid="diagnostics">
           <AgentStatusCard :view="view" :now="now" :refreshing="refreshing" @refresh="refresh" />
-          <MeasurementCard :status="screenTime" :restriction="restriction" :now="now" />
+          <MeasurementCard
+            :status="screenTime"
+            :restriction="restriction"
+            :policy-problem="view.policy_problem"
+            :now="now"
+          />
           <SafetyCard class="kd-grid__wide" />
         </div>
       </template>

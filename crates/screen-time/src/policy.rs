@@ -10,8 +10,11 @@
 //! - [`BUILTIN_DEFAULT`] yalnız test için önerilen başlangıç değerleridir;
 //!   ebeveyn tercihi olarak kaydedilmez.
 
+use crate::calendar::LocalDate;
+use crate::schedule::{self, DayRule, ScheduleError, WeekSchedule, DAY_NAMES};
 use ipc_protocol::{PolicyInfo, PolicySource, PolicyStatus};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 pub const DEV_POLICY_FILE_NAME: &str = "kindora-dev-policy.json";
 pub const DEV_POLICY_KIND: &str = "kindora-dev-policy";
@@ -27,6 +30,8 @@ pub struct Policy {
     pub first_warning_secs: u32,
     pub final_warning_secs: u32,
     pub idle_threshold_secs: u32,
+    /// Güne göre limit ve izinli saatler (P1.F). Kural yoksa [`WeekSchedule::NONE`].
+    pub schedule: WeekSchedule,
 }
 
 /// Test için önerilen varsayılanlar: 120 dk limit, 30 dk'da bir 5 dk mola,
@@ -39,6 +44,7 @@ pub const BUILTIN_DEFAULT: Policy = Policy {
     first_warning_secs: 5 * 60,
     final_warning_secs: 60,
     idle_threshold_secs: 5 * 60,
+    schedule: WeekSchedule::NONE,
 };
 
 /// Kabul edilen aralıklar. Alt sınırlar kısa DEV senaryolarına (birkaç dakikalık
@@ -62,6 +68,7 @@ pub enum PolicyError {
     NotMarkedDev,
     OutOfRange(&'static str),
     WarningOrder,
+    Schedule(ScheduleError),
 }
 
 impl std::fmt::Display for PolicyError {
@@ -72,6 +79,7 @@ impl std::fmt::Display for PolicyError {
             PolicyError::WrongKind => write!(f, "kind must be {DEV_POLICY_KIND}"),
             PolicyError::NotMarkedDev => write!(f, "dev_only must be true"),
             PolicyError::OutOfRange(field) => write!(f, "{field} out of range"),
+            PolicyError::Schedule(e) => write!(f, "schedule: {e}"),
             PolicyError::WarningOrder => {
                 write!(
                     f,
@@ -127,13 +135,71 @@ impl Policy {
         {
             return Err(PolicyError::WarningOrder);
         }
+        for d in &self.schedule.days {
+            if let Some(l) = d.limit_secs {
+                check(l, bounds::DAILY_LIMIT, "schedule.limit_secs")?;
+            }
+        }
         Ok(())
     }
 
+    /// `day` için geçerli günlük limit (saniye).
+    pub fn limit_secs_for(&self, day: LocalDate) -> u32 {
+        self.schedule
+            .rule_for(day)
+            .limit_secs
+            .unwrap_or(self.daily_limit_secs)
+    }
+
+    pub fn limit_ms_for(&self, day: LocalDate) -> u64 {
+        u64::from(self.limit_secs_for(day)) * 1000
+    }
+
+    /// [`Self::canonical_json`] çıktısını okur. Geçersiz kayıt `None`.
+    pub fn from_canonical_json(json: &str) -> Option<Policy> {
+        let c: CanonicalPolicy = serde_json::from_str(json).ok()?;
+        let mut schedule = WeekSchedule::NONE;
+        if let Some(days) = c.schedule {
+            for (i, d) in days.iter().enumerate() {
+                schedule.days[i] = DayRule {
+                    limit_secs: d.limit_secs,
+                    windows: match &d.windows {
+                        None => None,
+                        Some(w) => {
+                            let pairs: Vec<(u16, u16)> = w.iter().map(|p| (p[0], p[1])).collect();
+                            Some(schedule::Windows::new(&pairs).ok()?)
+                        }
+                    },
+                };
+            }
+        }
+        let p = Policy {
+            version: c.version,
+            daily_limit_secs: c.daily_limit_secs,
+            break_interval_secs: c.break_interval_secs,
+            break_duration_secs: c.break_duration_secs,
+            first_warning_secs: c.first_warning_secs,
+            final_warning_secs: c.final_warning_secs,
+            idle_threshold_secs: c.idle_threshold_secs,
+            schedule,
+        };
+        p.validate().ok()?;
+        Some(p)
+    }
+
     /// Karşılaştırma ve saklama için kanonik JSON (alan sırası sabit).
+    ///
+    /// Çizelgesi olmayan politika P1.C biçimiyle **aynı** yazılır; böylece
+    /// eski agent ikilisi kaydı okumayı sürdürür. Çizelgeli kaydı eski ikili
+    /// okuyamaz ve yok sayar (yerleşik varsayılana düşer; kısıtlama yoktur).
     pub fn canonical_json(&self) -> String {
+        let schedule = if self.schedule.is_none() {
+            String::new()
+        } else {
+            format!(",\"schedule\":{}", self.schedule.canonical_json())
+        };
         format!(
-            "{{\"version\":{},\"daily_limit_secs\":{},\"break_interval_secs\":{},\"break_duration_secs\":{},\"first_warning_secs\":{},\"final_warning_secs\":{},\"idle_threshold_secs\":{}}}",
+            "{{\"version\":{},\"daily_limit_secs\":{},\"break_interval_secs\":{},\"break_duration_secs\":{},\"first_warning_secs\":{},\"final_warning_secs\":{},\"idle_threshold_secs\":{}{schedule}}}",
             self.version,
             self.daily_limit_secs,
             self.break_interval_secs,
@@ -159,6 +225,94 @@ impl Policy {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanonicalDay {
+    limit_secs: Option<u32>,
+    windows: Option<Vec<[u16; 2]>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanonicalPolicy {
+    version: u32,
+    daily_limit_secs: u32,
+    break_interval_secs: u32,
+    break_duration_secs: u32,
+    first_warning_secs: u32,
+    final_warning_secs: u32,
+    idle_threshold_secs: u32,
+    #[serde(default)]
+    schedule: Option<[CanonicalDay; 7]>,
+}
+
+/// Hafta içi / hafta sonu izinli saatleri (`HH:MM` çiftleri).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowedHoursFile {
+    #[serde(default)]
+    weekday: Option<Vec<[String; 2]>>,
+    #[serde(default)]
+    weekend: Option<Vec<[String; 2]>>,
+}
+
+/// Tek bir günün çizelge kuralı; verilen alan genel kuralın yerine geçer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DayFile {
+    #[serde(default)]
+    limit_secs: Option<u32>,
+    #[serde(default)]
+    allowed_hours: Option<Vec<[String; 2]>>,
+}
+
+/// Dosyadaki isteğe bağlı kuralları 7 günlük çizelgeye indirger.
+/// Öncelik: `schedule.<gün>` → `weekday_*` / `weekend_*` → genel limit.
+fn build_schedule(
+    weekday_limit: Option<u32>,
+    weekend_limit: Option<u32>,
+    hours: Option<&AllowedHoursFile>,
+    days: Option<&BTreeMap<String, DayFile>>,
+) -> Result<WeekSchedule, ScheduleError> {
+    let mut out = WeekSchedule::NONE;
+    let weekday_windows = match hours.and_then(|h| h.weekday.as_ref()) {
+        Some(w) => Some(schedule::parse_windows(w)?),
+        None => None,
+    };
+    let weekend_windows = match hours.and_then(|h| h.weekend.as_ref()) {
+        Some(w) => Some(schedule::parse_windows(w)?),
+        None => None,
+    };
+    for (i, rule) in out.days.iter_mut().enumerate() {
+        let weekend = i >= 5;
+        rule.limit_secs = if weekend {
+            weekend_limit
+        } else {
+            weekday_limit
+        };
+        rule.windows = if weekend {
+            weekend_windows
+        } else {
+            weekday_windows
+        };
+    }
+    if let Some(days) = days {
+        for (name, d) in days {
+            let i = DAY_NAMES
+                .iter()
+                .position(|n| n == name)
+                .ok_or(ScheduleError::UnknownDay)?;
+            if let Some(l) = d.limit_secs {
+                out.days[i].limit_secs = Some(l);
+            }
+            if let Some(w) = &d.allowed_hours {
+                out.days[i].windows = Some(schedule::parse_windows(w)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// DEV test dosyasının biçimi. Bilinmeyen alan reddedilir; `kind` ve
 /// `dev_only: true` dosyanın test amaçlı olduğunu açıkça belirtir.
 #[derive(Deserialize)]
@@ -173,6 +327,16 @@ struct DevPolicyFile {
     first_warning_secs: u32,
     final_warning_secs: u32,
     idle_threshold_secs: u32,
+    /// P1.F — isteğe bağlı kurallar; hiçbiri yoksa dosya P1.C biçimidir.
+    #[serde(default)]
+    weekday_limit_secs: Option<u32>,
+    #[serde(default)]
+    weekend_limit_secs: Option<u32>,
+    #[serde(default)]
+    allowed_hours: Option<AllowedHoursFile>,
+    /// Gün adları: `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`.
+    #[serde(default)]
+    schedule: Option<BTreeMap<String, DayFile>>,
     /// Serbest açıklama (ör. "Lenovo hızlı mola testi"); yorumlanmaz.
     #[serde(default)]
     #[allow(dead_code)]
@@ -201,6 +365,13 @@ pub fn parse_dev_policy(bytes: &[u8]) -> Result<Policy, PolicyError> {
         first_warning_secs: f.first_warning_secs,
         final_warning_secs: f.final_warning_secs,
         idle_threshold_secs: f.idle_threshold_secs,
+        schedule: build_schedule(
+            f.weekday_limit_secs,
+            f.weekend_limit_secs,
+            f.allowed_hours.as_ref(),
+            f.schedule.as_ref(),
+        )
+        .map_err(PolicyError::Schedule)?,
     };
     p.validate()?;
     Ok(p)
@@ -448,5 +619,178 @@ mod tests {
         // Dosya kaldırılınca varsayılana döner (DEV dosyası üretim varsayılanını değiştirmez).
         let r = resolve(&DevFileRead::Missing, Some(&stored));
         assert_eq!(r.active, BUILTIN_DEFAULT);
+    }
+
+    fn with(extra: &str) -> Vec<u8> {
+        format!(
+            r#"{{"kind":"kindora-dev-policy","dev_only":true,"version":7,
+               "daily_limit_secs":7200,"break_interval_secs":1800,"break_duration_secs":300,
+               "first_warning_secs":300,"final_warning_secs":60,"idle_threshold_secs":300{extra}}}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_file_without_the_new_rules_is_the_p1c_policy_and_keeps_its_stored_form() {
+        let p = parse_dev_policy(&with("")).unwrap();
+        assert!(p.schedule.is_none());
+        // P1.C ikilisinin yazdığı ve okuduğu kayıtla bayt bayt aynı.
+        assert_eq!(
+            p.canonical_json(),
+            "{\"version\":7,\"daily_limit_secs\":7200,\"break_interval_secs\":1800,\"break_duration_secs\":300,\"first_warning_secs\":300,\"final_warning_secs\":60,\"idle_threshold_secs\":300}"
+        );
+        assert_eq!(Policy::from_canonical_json(&p.canonical_json()), Some(p));
+    }
+
+    #[test]
+    fn schedule_rules_parse_and_round_trip_through_the_stored_form() {
+        let p = parse_dev_policy(&with(
+            r#","weekday_limit_secs":3600,"weekend_limit_secs":10800,
+               "allowed_hours":{"weekday":[["07:00","08:00"],["16:00","20:30"]],"weekend":[["09:00","24:00"]]},
+               "schedule":{"wed":{"limit_secs":1800},"sun":{"allowed_hours":[]}}"#,
+        ))
+        .unwrap();
+        assert_eq!(p.schedule.days[0].limit_secs, Some(3600));
+        assert_eq!(p.schedule.days[2].limit_secs, Some(1800));
+        assert_eq!(p.schedule.days[5].limit_secs, Some(10_800));
+        assert_eq!(
+            p.schedule.days[2].windows.unwrap().as_slice(),
+            &[(420, 480), (960, 1230)]
+        );
+        assert_eq!(
+            p.schedule.days[5].windows.unwrap().as_slice(),
+            &[(540, 1440)]
+        );
+        assert_eq!(p.schedule.days[6].windows.unwrap().as_slice(), &[]);
+        let json = p.canonical_json();
+        assert!(json.contains("\"schedule\":["), "{json}");
+        assert_eq!(Policy::from_canonical_json(&json), Some(p));
+        assert!(json.len() < 1024, "{}", json.len());
+
+        // En büyük çizelge de dosya ve kayıt sınırlarının içinde kalır.
+        let day = r#"{"limit_secs":86400,"allowed_hours":[["00:00","05:59"],["06:00","11:59"],["12:00","17:59"],["18:00","24:00"]]}"#;
+        let all: Vec<String> = crate::schedule::DAY_NAMES
+            .iter()
+            .map(|n| format!("\"{n}\":{day}"))
+            .collect();
+        let big = with(&format!(",\"schedule\":{{{}}}", all.join(",")));
+        assert!(big.len() < MAX_POLICY_FILE_BYTES, "{}", big.len());
+        let p = parse_dev_policy(&big).unwrap();
+        assert_eq!(Policy::from_canonical_json(&p.canonical_json()), Some(p));
+    }
+
+    #[test]
+    fn invalid_schedule_rules_reject_the_whole_file() {
+        let bad = [
+            (r#","weekday_limit_secs":59"#, "limit below range"),
+            (r#","weekend_limit_secs":86401"#, "limit above range"),
+            (r#","schedule":{"mon":{"limit_secs":0}}"#, "zero limit"),
+            (
+                r#","schedule":{"monday":{"limit_secs":3600}}"#,
+                "unknown day",
+            ),
+            (r#","schedule":{"mon":{"limit":3600}}"#, "unknown field"),
+            (
+                r#","allowed_hours":{"weekday":[["20:00","16:00"]]}"#,
+                "reversed",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["16:00","16:00"]]}"#,
+                "empty window",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["16:00","18:00"],["17:00","19:00"]]}"#,
+                "overlap",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["16:00","18:00"],["07:00","08:00"]]}"#,
+                "unsorted",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["16:00","24:01"]]}"#,
+                "past midnight",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["4pm","8pm"]]}"#,
+                "bad time",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["16:00"]]}"#,
+                "single value",
+            ),
+            (
+                r#","allowed_hours":{"holiday":[["16:00","20:00"]]}"#,
+                "unknown group",
+            ),
+            (
+                r#","allowed_hours":{"weekday":[["00:00","01:00"],["02:00","03:00"],["04:00","05:00"],["06:00","07:00"],["08:00","09:00"]]}"#,
+                "too many windows",
+            ),
+            (r#","lock_screen":true"#, "unknown top-level field"),
+        ];
+        for (extra, why) in bad {
+            assert!(parse_dev_policy(&with(extra)).is_err(), "{why}");
+        }
+        // Bozuk çizelge son geçerli politikayı değiştirmez, kısıtlama da getirmez.
+        let stored = StoredPolicy {
+            policy: parse_dev_policy(&with("")).unwrap(),
+            source: PolicySource::DevFile,
+        };
+        let r = resolve(
+            &DevFileRead::Content(with(r#","weekday_limit_secs":59"#)),
+            Some(&stored),
+        );
+        assert_eq!(r.info.status, PolicyStatus::InvalidKeptLast);
+        assert_eq!(r.active, stored.policy);
+    }
+
+    #[test]
+    fn stored_form_rejects_tampered_or_unknown_content() {
+        for bad in [
+            "",
+            "{}",
+            "{\"version\":1}",
+            // Bilinmeyen alan (ör. gelecekteki bir sürümün kaydı).
+            "{\"version\":7,\"daily_limit_secs\":7200,\"break_interval_secs\":1800,\"break_duration_secs\":300,\"first_warning_secs\":300,\"final_warning_secs\":60,\"idle_threshold_secs\":300,\"lock\":true}",
+            // 6 günlük çizelge.
+            "{\"version\":7,\"daily_limit_secs\":7200,\"break_interval_secs\":1800,\"break_duration_secs\":300,\"first_warning_secs\":300,\"final_warning_secs\":60,\"idle_threshold_secs\":300,\"schedule\":[]}",
+        ] {
+            assert_eq!(Policy::from_canonical_json(bad), None, "{bad}");
+        }
+        let seven = |day: &str| {
+            let days = [day; 7].join(",");
+            format!("{{\"version\":7,\"daily_limit_secs\":7200,\"break_interval_secs\":1800,\"break_duration_secs\":300,\"first_warning_secs\":300,\"final_warning_secs\":60,\"idle_threshold_secs\":300,\"schedule\":[{days}]}}")
+        };
+        assert!(Policy::from_canonical_json(&seven(
+            "{\"limit_secs\":null,\"windows\":[[60,120]]}"
+        ))
+        .is_some());
+        for day in [
+            "{\"limit_secs\":10,\"windows\":null}",
+            "{\"limit_secs\":null,\"windows\":[[120,60]]}",
+            "{\"limit_secs\":null,\"windows\":[[0,1441]]}",
+            "{\"limit_secs\":null,\"windows\":[[0,1],[2,3],[4,5],[6,7],[8,9]]}",
+        ] {
+            assert_eq!(Policy::from_canonical_json(&seven(day)), None, "{day}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_change_needs_a_newer_version_like_any_other_change() {
+        let first = resolve(&DevFileRead::Content(with("")), None);
+        let stored = first.store.unwrap();
+        let r = resolve(
+            &DevFileRead::Content(with(r#","weekday_limit_secs":3600"#)),
+            Some(&stored),
+        );
+        assert_eq!(r.info.status, PolicyStatus::VersionRejected);
+        assert!(r.active.schedule.is_none());
+        let newer = String::from_utf8(with(r#","weekday_limit_secs":3600"#))
+            .unwrap()
+            .replace("\"version\":7", "\"version\":8");
+        let r = resolve(&DevFileRead::Content(newer.into_bytes()), Some(&stored));
+        assert_eq!(r.info.status, PolicyStatus::Ok);
+        assert_eq!(r.active.schedule.days[0].limit_secs, Some(3600));
+        assert!(r.store.is_some());
     }
 }

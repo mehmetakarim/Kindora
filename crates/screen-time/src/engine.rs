@@ -8,10 +8,11 @@ use crate::accounting::{Accountant, Ctx, Segment};
 use crate::breaks::{BreakEvent, BreakState};
 use crate::calendar::LocalDate;
 use crate::day::{ClockEvent, DayTracker};
+use crate::evaluate::{self, EvalInput};
 use crate::policy::{Policy, Resolution};
 use ipc_protocol::{
-    BreakPhase, DayUsage, MeasurementInfo, MeasurementSource, Notice, NoticeKind, PolicyInfo,
-    ScreenTimeStatus, StorageInfo, UsageState,
+    BreakPhase, DayUsage, MeasurementInfo, MeasurementSource, Notice, NoticeKind, PolicyEvaluation,
+    PolicyInfo, PolicyStatus, PolicyVerdict, ScreenTimeStatus, StorageInfo, UsageState,
 };
 
 /// İki ölçüm arası bundan uzunsa aralık uyku/duraklama sayılır.
@@ -103,6 +104,10 @@ pub struct Engine {
     measurement: MeasurementInfo,
     storage: StorageInfo,
     limit_announced: bool,
+    /// Son ölçümdeki UTC farkı; izinli saatler yerel saate göre değerlendirilir.
+    utc_offset_min: i32,
+    /// Kayda geçen son politika sonucu (yalnız geçişler yazılır).
+    verdict: Option<PolicyVerdict>,
 }
 
 fn blocking(s: UsageState) -> bool {
@@ -121,7 +126,7 @@ impl Engine {
         brk: BreakState,
     ) -> Self {
         let threshold = u64::from(policy.active.idle_threshold_secs) * 1000;
-        let limit_ms = u64::from(policy.active.daily_limit_secs) * 1000;
+        let limit_ms = policy.active.limit_ms_for(day);
         Engine {
             policy: policy.active,
             policy_info: policy.info.clone(),
@@ -141,6 +146,8 @@ impl Engine {
             },
             storage,
             limit_announced: today.active_ms >= limit_ms,
+            utc_offset_min: 0,
+            verdict: None,
         }
     }
 
@@ -149,7 +156,7 @@ impl Engine {
         self.policy_info = policy.info.clone();
         self.acct
             .set_threshold(u64::from(policy.active.idle_threshold_secs) * 1000);
-        let limit_ms = u64::from(policy.active.daily_limit_secs) * 1000;
+        let limit_ms = policy.active.limit_ms_for(self.day.key());
         if self.today.active_ms < limit_ms {
             self.limit_announced = false;
         }
@@ -224,7 +231,7 @@ impl Engine {
         if let Some(new_day) = changed {
             self.boundary = Some((now, old_key));
             self.today = load_day(new_day);
-            let limit_ms = u64::from(self.policy.daily_limit_secs) * 1000;
+            let limit_ms = self.policy.limit_ms_for(new_day);
             self.limit_announced = self.today.active_ms >= limit_ms;
             out.day_changed = Some(new_day);
         }
@@ -295,7 +302,7 @@ impl Engine {
         self.measurement = input.measurement.clone();
 
         // 5. Günlük limit: yalnız bilgilendirme.
-        let limit_ms = u64::from(self.policy.daily_limit_secs) * 1000;
+        let limit_ms = self.policy.limit_ms_for(key);
         if !self.limit_announced && self.today.active_ms >= limit_ms {
             self.limit_announced = true;
             out.events.push(ev(
@@ -304,13 +311,63 @@ impl Engine {
             ));
         }
 
+        // 6. Politika sonucu: yalnız hesap ve kayıt; kısıtlama uygulanmaz.
+        self.utc_offset_min = input.utc_offset_min;
+        let verdict = self.evaluation(input.wall_ms).verdict;
+        if self.verdict != Some(verdict) {
+            out.events.push(ev(
+                "POLICY_VERDICT",
+                format!(
+                    "from={} to={} day={key} enforcement=display_only",
+                    self.verdict.map_or("NONE", PolicyVerdict::as_str),
+                    verdict.as_str()
+                ),
+            ));
+            self.verdict = Some(verdict);
+        }
+
         self.last_mono = Some(now);
         out
     }
 
+    /// Sonucun güvenilirliğini azaltan durumlar (ADR-0017 §5).
+    fn degraded(&self) -> Vec<String> {
+        let mut d = vec![];
+        if !self.storage.persistent {
+            d.push("STORAGE_NOT_PERSISTENT");
+        }
+        if self.storage.recovered {
+            d.push("STORAGE_RECOVERED");
+        }
+        if self.day.adjusted_today() {
+            d.push("CLOCK_ADJUSTED");
+        }
+        if self.policy_info.status != PolicyStatus::Ok {
+            d.push("POLICY_FALLBACK");
+        }
+        if self.state == UsageState::Unknown {
+            d.push("MEASUREMENT_UNKNOWN");
+        }
+        d.into_iter().map(str::to_owned).collect()
+    }
+
+    /// `wall_ms` anı için politika sonucu (son ölçümün UTC farkıyla).
+    pub fn evaluation(&self, wall_ms: u64) -> PolicyEvaluation {
+        evaluate::evaluate(
+            &self.policy,
+            &EvalInput {
+                day: self.day.key(),
+                second_of_day: evaluate::second_of_day(wall_ms, self.utc_offset_min),
+                active_today_ms: self.today.active_ms,
+                brk: self.brk,
+                degraded: self.degraded(),
+            },
+        )
+    }
+
     pub fn status(&self, wall_ms: u64) -> ScreenTimeStatus {
         let key = self.day.key();
-        let limit_secs = u64::from(self.policy.daily_limit_secs);
+        let limit_secs = u64::from(self.policy.limit_secs_for(key));
         let today = self.today.to_secs();
         let limit_reached = today.active_secs >= limit_secs;
         let mut notices = vec![];
@@ -362,6 +419,7 @@ impl Engine {
             storage: self.storage.clone(),
             clock_adjusted_today: self.day.adjusted_today(),
             computed_at_ms: wall_ms,
+            evaluation: Some(self.evaluation(wall_ms)),
         }
     }
 }

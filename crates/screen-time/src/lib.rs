@@ -7,6 +7,8 @@
 //!
 //! - [`calendar`]: yerel takvim günü.
 //! - [`policy`]: yerel ebeveyn kuralları, doğrulama ve DEV test dosyası.
+//! - [`schedule`]: güne göre limit ve izinli saatler (P1.F).
+//! - [`evaluate`]: politika sonucunun saf hesabı (P1.F, ADR-0017).
 //! - [`accounting`]: monoton saatle aktif / boşta / kilitli / uyku / bilinmeyen ayrımı.
 //! - [`day`]: gün değişimi ve saat/saat dilimi değişikliği tespiti.
 //! - [`breaks`]: mola hatırlatma durumu.
@@ -22,5 +24,7 @@ pub mod breaks;
 pub mod calendar;
 pub mod day;
 pub mod engine;
+pub mod evaluate;
 pub mod policy;
+pub mod schedule;
 pub mod store;

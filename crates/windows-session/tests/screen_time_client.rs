@@ -153,6 +153,7 @@ fn status() -> ScreenTimeStatus {
         },
         clock_adjusted_today: false,
         computed_at_ms: 1,
+        evaluation: None,
     }
 }
 

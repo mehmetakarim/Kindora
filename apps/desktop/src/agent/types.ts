@@ -65,6 +65,33 @@ export interface ReporterInfo {
   since_ms: number;
 }
 
+// P1.F — `ipc_protocol::PolicyEvaluation` ile birebir. Agent'ın yerel süre
+// politikası sonucu; yalnız hesaplanmış sonuçtur, kısıtlama uygulamaz.
+export type PolicyVerdict =
+  "ALLOWED" | "BREAK_TIME" | "DAILY_LIMIT_REACHED" | "OUTSIDE_ALLOWED_HOURS";
+export type DayKind = "WEEKDAY" | "WEEKEND";
+
+export interface PolicyEvaluation {
+  version: number;
+  verdict: PolicyVerdict;
+  usage_allowed: boolean;
+  enforcement: "DISPLAY_ONLY";
+  day_kind: DayKind;
+  /** 1 = Pazartesi … 7 = Pazar. */
+  weekday: number;
+  local_minute: number;
+  limit_secs: number;
+  used_secs: number;
+  remaining_secs: number;
+  /** Bugünün izinli saatleri (dakika çiftleri). Yoksa saat kısıtı yok; boşsa bugün izin yok. */
+  allowed_windows?: [number, number][];
+  window_ends_in_secs?: number;
+  next_window_in_secs?: number;
+  next_window_start_min?: number;
+  usable_now_secs: number;
+  degraded?: string[];
+}
+
 export interface ScreenTimeStatus {
   day: string;
   state: UsageState;
@@ -93,6 +120,8 @@ export interface ScreenTimeStatus {
   storage: { persistent: boolean; schema_version: number; recovered: boolean };
   clock_adjusted_today: boolean;
   computed_at_ms: number;
+  /** P1.F. Eski agent göndermez; doğrulanamayan değerlendirme taşınmaz. */
+  evaluation?: PolicyEvaluation;
 }
 
 // P1.E.7 — `view::RestrictionView` ile birebir. Agent'ın doğrulanmış kısıtlama
@@ -121,6 +150,8 @@ export interface AgentView {
   screen_time: ScreenTimeStatus | null;
   /** Bağlantı yokken `null`: son bilinen kısıtlama gösterilmeye devam etmez. */
   restriction: RestrictionView | null;
+  /** Politika değerlendirmesi tutarsızsa hata kodu; değerlendirme gösterilmez. */
+  policy_problem?: string;
   last_success_ms: number | null;
   closing: boolean;
   updated_ms: number;

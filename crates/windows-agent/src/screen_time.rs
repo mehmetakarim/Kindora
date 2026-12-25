@@ -561,7 +561,9 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
     }
     pending_events.extend(policy_event(&resolution, wall));
 
-    let (day, _) = platform::local_stamp();
+    let (local_day, _) = platform::local_stamp();
+    // Saat geri alınıp yeniden başlatılırsa dolmuş günün yerine dünün hakkı açılmaz.
+    let day = screen_time::day::starting_day(local_day, store.latest_usage_day());
     let brk = store
         .load_break()
         .map(|(b, saved)| b.restore_after_downtime(wall.saturating_sub(saved), &resolution.active))
@@ -620,7 +622,7 @@ fn run(cfg: ScreenTimeConfig, rt: &ScreenTimeRuntime, shutdown: &AtomicBool) {
                     }
                 }
                 pending_events.extend(policy_event(&r, wall));
-                if r.info != resolution.info {
+                if r.info != resolution.info || r.active != resolution.active {
                     engine.set_policy(&r);
                     resolution = r;
                 }
