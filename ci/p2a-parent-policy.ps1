@@ -298,7 +298,8 @@ try {
     Assert-True (-not (Test-Path $requestFile)) 'opening the parent panel wrote no request file'
     Assert-True ((Get-Policy).base_revision -eq 2) 'the policy is unchanged'
     Assert-True (@(Get-DesktopLog | Where-Object { $_ -match 'parent_policy_request' }).Count -eq 0) 'the panel sent no save request on its own'
-    $leak = @(Get-DesktopLog | Where-Object { $_ -match 'limit_secs|allowed_hours|break_interval|request_id' })
+    # Case-sensitive: the verdict name OUTSIDE_ALLOWED_HOURS is not a rule.
+    $leak = @(Get-DesktopLog | Where-Object { $_ -cmatch 'limit_secs|allowed_hours|break_interval|request_id|"rules"' })
     Assert-True ($leak.Count -eq 0) "the desktop log holds no rules ($($leak.Count) lines)"
     $null = $parent.CloseMainWindow()
     Assert-True ($parent.WaitForExit(15000)) 'the parent panel closes'
