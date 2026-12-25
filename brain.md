@@ -5,11 +5,11 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-25 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P2.A yerel ebeveyn paneli (dal `wp-p2a`)
+- **Güncelleyen:** Claude Code — P2.A yerel ebeveyn paneli; `wp-p2a` → `main` fast-forward
 
 ## Git durumu (son kontrol)
 
-- **Branch:** `wp-p2a` (`main` `f534c1f` üzerinden; P2.A kodu ve belgeleri, **`main`'e birleştirilmedi**). `main` — P1.F (`wp-f` `77f95fd`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.7 (`wp-e7` `ed1b2f5`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
+- **Branch:** `main`. P2.A (`wp-p2a` `58fd578`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi; `main` `58fd578` 21 / 21 PASS. P1.F (`wp-f` `77f95fd`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.7 (`wp-e7` `ed1b2f5`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
 - **Prerelease'ler:**
   - `a031ab7` → `p1a-windows-test.2`
   - `2fb82cf` → `p1b-windows-test.1`
@@ -20,7 +20,7 @@
 
 ## Aktif hedef
 
-**TASK-013 (P2.A): yerel ebeveyn paneli dal `wp-p2a`'da kodlandı ve test edildi; `main` birleştirmesi kullanıcı kararı.** Karar: [ADR-0018](docs/decisions/0018-yerel-ebeveyn-politika-yonetimi.md).
+**TASK-013 (P2.A): yerel ebeveyn paneli kodlandı, test edildi ve `main`'e birleştirildi; yazma kapısı varsayılan kapalı, üretimde panel salt okunur.** Karar: [ADR-0018](docs/decisions/0018-yerel-ebeveyn-politika-yonetimi.md).
 
 - **Güvenilir ebeveyn kimlik doğrulaması yok.** Yazma yolu DEV kapısıdır: agent `--dev-parent-policy` ile başlatıldıysa, agent klasöründeki yalnız yöneticinin yazabildiği istek dosyası (`kindora-parent-policy-request.json`) kabul edilir. Varsayılan kapalı; kapalıyken panel salt okunur. Üretimde açılmaz.
 - **IPC'de yazma komutu yok:** `GET_POLICY`, `PREVIEW_POLICY` salt okunur. Önizleme agent'ın P1.F değerlendirmesidir; arayüzde politika motoru yok.
@@ -115,7 +115,7 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. **Kullanıcı kararı — `wp-p2a`'nın `main`'e birleştirilmesi** (P2.A; sonuçlar [TASK-013](docs/tasks.md)). Ardından olası adımlar (her biri ayrı karar): güvenilir ebeveyn kimlik doğrulaması ve yetkili yazma kapısı (ADR-0008 / ADR-0018 §1), politika sonucunun kısıtlama motoruna bağlanması (ADR-0017 §6).
+1. **Sonraki ürün geliştirme aşaması kullanıcıdan gelir.** Olası adımlar (her biri ayrı karar): güvenilir ebeveyn kimlik doğrulaması ve yetkili yazma kapısı (ADR-0008 / ADR-0018 §1), politika sonucunun kısıtlama motoruna bağlanması (ADR-0017 §6). `--dev-parent-policy` üretimde açılmaz.
 2. Açık kalan gerçek cihaz senaryoları (E.6B.1: birlikte donma, gerçek oturum kapatma; E.6B.2: M-09…M-13) — NOT RUN olarak açık duruyor. E.6B.3'e başlanmaz.
 3. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
 4. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2`, `wp-e7`, `wp-f`, `wp-p2a` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
