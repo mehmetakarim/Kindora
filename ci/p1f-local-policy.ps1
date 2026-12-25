@@ -72,9 +72,12 @@ function Try-ScreenTime {
     if ($q.Code -ne 0) { return $null }
     return ($q.Text | ConvertFrom-Json).payload
 }
-function Wait-Status([scriptblock]$cond, [int]$ms, [string]$what) {
+# The parameter must not be named $cond: Wait-Until has a $cond of its own and
+# the script block below is evaluated in ITS scope (dynamic scoping).
+function Wait-Status([scriptblock]$statusCheck, [int]$ms, [string]$what) {
     $script:st = $null
-    $t = Wait-Until { $script:st = Try-ScreenTime; ($null -ne $script:st) -and ($null -ne $script:st.evaluation) -and (& $cond) } $ms $what 500
+    $script:statusCheck = $statusCheck
+    $t = Wait-Until { $script:st = Try-ScreenTime; ($null -ne $script:st) -and ($null -ne $script:st.evaluation) -and (& $script:statusCheck) } $ms $what 500
     return $script:st
 }
 function Wait-PolicyVersion([int]$version) {
