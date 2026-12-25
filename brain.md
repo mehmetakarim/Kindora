@@ -5,11 +5,11 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-25 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.F yerel süre politikaları (dal `wp-f`)
+- **Güncelleyen:** Claude Code — P1.F yerel süre politikaları; `wp-f` → `main` fast-forward
 
 ## Git durumu (son kontrol)
 
-- **Branch:** `wp-f` (`main` `17ab0fc` üzerinden; P1.F kodu ve belgeleri, **`main`'e birleştirilmedi**). `main` — E.7 (`wp-e7` `ed1b2f5`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
+- **Branch:** `main`. P1.F (`wp-f` `77f95fd`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.7 (`wp-e7` `ed1b2f5`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
 - **Prerelease'ler:**
   - `a031ab7` → `p1a-windows-test.2`
   - `2fb82cf` → `p1b-windows-test.1`
@@ -20,7 +20,7 @@
 
 ## Aktif hedef
 
-**TASK-012 (P1.F): yerel süre politikaları dal `wp-f`'de kodlandı ve test edildi; `main` birleştirmesi kullanıcı kararı.** Karar: [ADR-0017](docs/decisions/0017-yerel-sure-politikasi-motoru.md).
+**TASK-012 (P1.F): yerel süre politikaları kodlandı, test edildi ve `main`'e birleştirildi; Windows'ta görünüm ve Lenovo NOT RUN.** Karar: [ADR-0017](docs/decisions/0017-yerel-sure-politikasi-motoru.md).
 
 - **Model:** `screen-time/src/schedule.rs` — 7 günlük çizelge, gün başına isteğe bağlı limit ve en çok 4 izinli saat aralığı. DEV dosyasında isteğe bağlı `weekday_limit_secs`, `weekend_limit_secs`, `allowed_hours`, `schedule` (öncelik: gün → hafta içi/sonu → genel).
 - **Sonuç:** `screen-time/src/evaluate.rs` saf işlev → `GET_SCREEN_TIME` yanıtında isteğe bağlı `evaluation`. Öncelik: saat dışı → limit → mola → izinli. `degraded` kodları güvenilirliği işaretler.
@@ -28,7 +28,7 @@
 - **Şema değişmedi:** çizelge `policy_state.policy_json` içinde; çizelgesiz kayıt P1.C ile bayt bayt aynı. Yeni geçiş yok.
 - **Yeniden başlatma:** sonuç her ölçümde kayıttan türetilir; `day::starting_day` saat 1 gün geri + yeniden başlatmada dolmuş günü korur. Saati **ileri** almak yeni hak açar (bilinen sınır, yalnız işaretlenir).
 - **Masaüstü:** tek kart `KindoraStatusCard.vue` (kullanım, kalan hak, sıradaki mola, izinli saatler, etkin mola); `TodayCard` / `BreakCard` kaldırıldı. Öncelik: bağlantı → uygulanan kısıtlama → politika sonucu. Doğrulanamayan değerlendirme gösterilmez (`policy_problem`).
-- **CI:** `windows-p1f` (`ci/p1f-local-policy.ps1`) — ilk iki tur FAIL (test betiği kusurları), üçüncü PASS; regresyon 19 / 19 PASS. Ayrıntı: [TASK-012](docs/tasks.md).
+- **CI:** `windows-p1f` (`ci/p1f-local-policy.ps1`) — ilk iki tur FAIL (test betiği kusurları), üçüncü PASS; regresyon 19 / 19 PASS. `main` `77f95fd`: 19 PASS, 1 FAIL (`windows-p1e6b2`, OBS-015 etiket yarışı; test düzeltildi). Ayrıntı: [TASK-012](docs/tasks.md).
 - **NOT RUN:** Windows'ta gece yarısı / hafta sonu / saat dilimi / yaz saati (yalnız birim testleri), kartın Windows görünümü, Lenovo.
 
 **TASK-010 (P1.E): E.7 (masaüstünde salt okunur kısıtlama durumu) kodlandı, test edildi ve `main`'e birleştirildi; Windows'ta görünüm ve Lenovo NOT RUN.** E.6B.1 ve E.6B.2 nihai PASS **değildir** (Lenovo'da operatör bildirimi var, açık senaryolar NOT RUN; kullanıcı kararıyla E.7'nin ön koşulu yapılmadı). E.6B.3 başlamadı. Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci, §20 agent kimliği, §21 birlikte donma, §22 watchdog güvenilirliği, §23 tam boyutlu pencere ve kabul kapısı, §24 monitör başına pencere, DPI, birleştirme ve paket, §25 masaüstü gösterimi).
@@ -72,7 +72,7 @@
 - **Agent:** tek raporlayıcı kiralaması (arka plan > köprü); olaylar SQLite'ta, şema v1.
 - **Başlatma:** kullanıcı başına Zamanlanmış Görev `\Kindora\SessionHelper-<SID>` (yöneticisiz); betikler `packaging/p1d/*.ps1`.
 - **Taşıma:** boru okuması zaman aşımı iptaliyle yarışınca tamamlanan okumanın baytları artık korunur (OBS-014).
-- **Masaüstü (P1.F ile, dal `wp-f`):** tek kartta bağlantı, bugünkü kullanım, kalan hak, sıradaki mola, izinli saatler, etkin mola; hepsi agent verisi.
+- **Masaüstü (P1.F ile):** tek kartta bağlantı, bugünkü kullanım, kalan hak, sıradaki mola, izinli saatler, etkin mola; hepsi agent verisi.
 - **IPC:** altı komut (`PING`, `GET_STATUS`, `HEALTH_CHECK`, `REPORT_ACTIVITY`, `GET_SCREEN_TIME`, `GET_RESTRICTION`). Kural veya kısıtlama değiştiren komut yok.
 - **Masaüstü:** arka plan helper'ını başlatmaz/durdurmaz; kısıtlamayı değiştiremez.
 - **Kapsam dışı:** kilit, engelleme, program kapatma, uzaktan kontrol, ebeveyn yetkilendirmesi, Supabase, Flutter.
@@ -114,7 +114,7 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. **Kullanıcı kararı — `wp-f`'nin `main`'e birleştirilmesi** (P1.F; sonuçlar [TASK-012](docs/tasks.md)). Birleşince `windows-p1e6b2-package` yeni ikililerle paket üretir; Lenovo kurulumu ayrı onay ister. Sonraki olası adımlar (ayrı karar): politika sonucunun kısıtlama motoruna bağlanması (ADR-0017 §6), ebeveyn kaynaklı politika.
+1. **Sonraki ürün geliştirme aşaması kullanıcıdan gelir** (yeni manuel test turu açılmayacak). Olası adımlar (her biri ayrı karar): politika sonucunun kısıtlama motoruna bağlanması (ADR-0017 §6), ebeveyn kaynaklı politika. P1.F ikilileri Lenovo'da kurulu değil; kurulum ayrı onay ister.
 2. Açık kalan gerçek cihaz senaryoları (E.6B.1: birlikte donma, gerçek oturum kapatma; E.6B.2: M-09…M-13) — NOT RUN olarak açık duruyor. E.6B.3'e başlanmaz.
 3. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
 4. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2`, `wp-e7`, `wp-f` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.

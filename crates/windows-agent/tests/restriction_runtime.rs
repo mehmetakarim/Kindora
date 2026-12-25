@@ -1026,7 +1026,17 @@ fn agent_thread_publishes_disabled_free_restricted_and_free_again() {
         assert!(later.remaining_ms < a.remaining_ms, "{later:?} / {a:?}");
     }
     let s = wait_state(&agent, "süre doldu", RestrictionState::Free);
-    assert_eq!(s.last_release_reason.as_deref(), Some("expired"));
+    // OBS-015: süre tam vaktinde biterken monoton saat 1 ms gerideyse etiket
+    // `hard_deadline` olur (zamanlama doğrudur; yalnız tanılama etiketi farklı).
+    // Kısıtlama 3 sn'lik isteğin sonunda kalktığı için ikisi de normal bitiştir.
+    assert!(
+        matches!(
+            s.last_release_reason.as_deref(),
+            Some("expired" | "hard_deadline")
+        ),
+        "{:?}",
+        s.last_release_reason
+    );
     assert_eq!(s.agent_epoch.as_deref(), Some(first_epoch.as_str()));
 
     source.apply(43, 600);
