@@ -23,6 +23,77 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
 ## Aktif / son görevler
 
+### TASK-012 — P1.F: Yerel süre politikaları (politika motoru ve tek durum kartı)
+
+- **Öncelik:** Yüksek
+- **Durum:** Kodlandı ve test edildi — macOS ve Windows CI (2026-12-25, dal `wp-f`). **`main`'e birleştirilmedi** (kullanıcı kararı). Lenovo'da çalıştırılmadı (NOT RUN); kullanıcı kabulü yok.
+- **Amaç ve kapsam:**
+  - Agent'ta merkezi, çevrimdışı politika değerlendirmesi: günlük limit, hafta içi / hafta sonu limitleri, izinli saatler, isteğe bağlı günlük çizelge, mola. Tasarım: [ADR-0017](decisions/0017-yerel-sure-politikasi-motoru.md).
+  - Politika sonucu **yalnız hesaplanır ve gösterilir**; kısıtlama otomatik uygulanmaz. DEV kısıtlama davranışı değişmedi.
+  - Masaüstünde aynı bilgiyi gösteren kartlar tek kartta birleştirildi.
+  - Kapsam dışı: Supabase / ebeveyn uygulaması, `TOPMOST`, girdi engelleme, Windows oturum kilidi, yeni SQLite geçişi, Lenovo testi.
+- **Kabul kriterleri:**
+  - [x] Günlük limit; hafta içi ve hafta sonu için ayrı limit; izinli saatler; isteğe bağlı günlük çizelge; mola aralığı, süresi ve geri sayımı.
+  - [x] Yalnız `ACTIVE` süre limiti tüketir; `IDLE` / kilit / uyku / `UNKNOWN` tüketmez.
+  - [x] Gün değişimi, saat dilimi, yaz saati ve yeniden başlatma kuralları tanımlı (ADR-0017 §4) ve testli.
+  - [x] Yeniden başlatma günlük limiti sıfırlamaz (saat 1 gün geri alınıp yeniden başlatılsa da).
+  - [x] Mola bitince kullanılabilir süre yeniden hesaplanır.
+  - [x] Bozuk politika veya veritabanında güvenli davranış: son geçerli politika / eksik sayım yönü, sonuç `degraded` ile işaretli, kısıtlama önerisi yok.
+  - [x] SQLite şeması değişmedi; mevcut kullanım verisi korunur; eski veritabanı ve IPC uyumlu.
+  - [x] Varsayılan yapılandırmada otomatik kısıtlama kapalı; kısıtlama motoru açıkken de politika sonucu kısıtlama üretmez (Windows CI'da ölçüldü).
+  - [x] Masaüstü: bugünkü kullanım, kalan hak, sıradaki mola, etkin mola, kullanımın izinli olup olmadığı — tek kartta, tek kaynaktan; değiştirme denetimi yok.
+  - [ ] Kartın Windows'taki görünümü (metin, yerleşim, %125 / %150) — NOT RUN.
+  - [ ] Gerçek cihaz (Lenovo) — NOT RUN.
+  - [ ] Kullanıcı kabulü ve `main` birleştirmesi.
+- **Bağımlılıklar:** TASK-008 (P1.C ölçüm ve politika temeli), TASK-010 (E.5B `GET_RESTRICTION`, E.7 durum kartı).
+- **İlgili dosyalar:**
+  - `crates/screen-time/src/{schedule,evaluate,policy,engine,day,store}.rs`, `crates/screen-time/tests/policy_engine.rs`
+  - `crates/ipc-protocol/src/{message,bridge}.rs` (`PolicyEvaluation`), `crates/windows-agent/src/screen_time.rs`
+  - `apps/desktop/src-tauri/src/{view,supervisor}.rs`
+  - `apps/desktop/src/agent/{types,validate,presentation,demoSource}.ts`, `apps/desktop/src/i18n/tr.ts`
+  - `apps/desktop/src/components/{KindoraStatusCard,MeasurementCard}.vue`, `apps/desktop/src/App.vue`; `TodayCard.vue` ve `BreakCard.vue` kaldırıldı
+  - `apps/desktop/src/__tests__/{policy,restriction,screenTime}.spec.ts`
+  - `ci/p1f-local-policy.ps1`, `.github/workflows/windows-p1f.yml`
+- **Doğrulama sonucu:**
+  - **macOS (benzetilmiş saat; Windows kabulü değildir):**
+    - Rust çalışma alanı: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS — 299 test.
+    - Yeni Rust testleri: çizelge ve saat ayrıştırma (4), DEV dosyası ve kanonik kayıt (5), değerlendirme sınırları (11; 9 800 girdilik tutarlılık taraması dahil), başlangıç günü (1), motor + SQLite senaryoları (12), IPC uyumluluğu ve doğrulama (2), en büyük yanıtın köprü satırı sınırına sığması.
+    - Masaüstü Rust: fmt, clippy, test PASS — 21 test (2 yeni).
+    - Ön yüz `npm run check` (Prettier, ESLint, vue-tsc, Vitest, derleme) PASS — Vitest 115 test / 6 dosya (21 yeni).
+    - Tarayıcıda demo veriyle kart 1024 px ve 720 px genişlikte görüldü; yatay taşma yok (720 px'te `scrollWidth` 720). Windows penceresi değildir.
+  - **Windows CI, dal `wp-f`:**
+
+    | Commit | `windows-p1f` | Not |
+    |---|---|---|
+    | `316a232` (kod) | [51771269721](https://github.com/mehmetakarim/Kindora/actions/runs/51771269721) **FAIL** | Rust, ön yüz ve derleme adımları PASS; uçtan uca betik P-01'de durdu — **test betiği kusuru**: `Wait-Status` parametresi `Wait-Until`'in `$cond` parametresini gölgeledi (PowerShell dinamik kapsam), betik kendini çağırdı |
+    | `6083d24` (yalnız betik + belge) | [51774454580](https://github.com/mehmetakarim/Kindora/actions/runs/51774454580) **FAIL** | P-01'de **test varsayımı**: kullanım deposu açtığı şemayı bildirir (aynı başlatmada kısıtlama adımı v2'ye geçmeden önce v1) |
+    | `b8f633e` (yalnız betik) | [51776830962](https://github.com/mehmetakarim/Kindora/actions/runs/51776830962) **PASS** | P-01…P-10 PASS |
+
+    Ürün kodu `316a232`'den sonra değişmedi. İki FAIL kayıttan silinmez.
+  - **`windows-p1f` uçtan uca senaryoları (`b8f633e`; gerçek LocalService agent'ı, gerçek arka plan helper'ı — DEV kısıtlama ekranı etkin —, gerçek Tauri penceresi; sentetik runner, benzetilmiş girdi):**
+
+    | # | Senaryo | Sonuç |
+    |---|---|---|
+    | P-01 | Politika dosyası yok: sonuç `ALLOWED`, `DISPLAY_ONLY` | PASS |
+    | P-02 | P1.C biçimli dosya değişmeden kabul edilir | PASS |
+    | P-03 | İzinli saat dışı: `OUTSIDE_ALLOWED_HOURS`; agent `FREE`, `RESTRICTION_APPLIED` yok, kısıtlama penceresi açılmadı (10 sn izlendi) | PASS |
+    | P-04 | İzinli saat içi: `ALLOWED`, aralığın bitişine kalan süre | PASS |
+    | P-05 | Çizelgeden gelen 60 sn'lik gün limiti ölçülen kullanımla doldu: `DAILY_LIMIT_REACHED`; kısıtlama yok | PASS |
+    | P-06 | Servis iki kez yeniden başlatıldı: ilk yanıt yine `DAILY_LIMIT_REACHED`; agent hiç `ALLOWED` hesaplamadı; `LIMIT_REACHED` olayı bir kez | PASS |
+    | P-07 | Mola: `BREAK_TIME` → `ALLOWED`; kullanılabilir süre sonraki molayla sınırlı (60 sn) | PASS |
+    | P-08 | Çakışan aralıklar → `INVALID_KEPT_LAST` + `POLICY_FALLBACK`; eski sürüm → `VERSION_REJECTED` | PASS |
+    | P-09 | Dosya kaldırıldı: varsayılanlar, bugünkü kullanım korundu, şema v2, karantina yok | PASS |
+    | P-10 | Masaüstü dört sonucu da gösterdi; kayıtta yalnız sonuç adı; temiz kapanış | PASS |
+
+    Bütün çalıştırma boyunca kısıtlama motoru hiçbir şey uygulamadı ve kısıtlama penceresi hiç gösterilmedi.
+  - **Regresyon, `wp-f` `316a232` — 19 / 19 PASS:** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/51771300594) · [lenovo-l0](https://github.com/mehmetakarim/Kindora/actions/runs/51771304044) · [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/51771307238) · [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/51771310643) · [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/51771313929) · [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/51771317265) · [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/51771320636) · [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/51771323906) · [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/51771327165) · [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/51771330310) · [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/51771333390) · [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/51771336781) · [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/51771339755) · [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/51771343061) · [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/51771346462) · [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/51771349764) · [p1e6b2](https://github.com/mehmetakarim/Kindora/actions/runs/51771353415) · [p1e6b2-package](https://github.com/mehmetakarim/Kindora/actions/runs/51771357034) · [p1e7](https://github.com/mehmetakarim/Kindora/actions/runs/51771360582)
+  - **NOT RUN:**
+    - Windows'ta hafta içi / hafta sonu geçişi, gece yarısı, saat dilimi ve yaz saati değişikliği (yalnız benzetilmiş saatli birim testleri).
+    - Kartın Windows'taki görünümü; Lenovo; standart kullanıcı hesabı.
+    - Eski ikili (P1.E.7 ve öncesi) ile yeni agent'ın birlikte çalıştırılması (tel biçimi uyumluluğu birim testiyle sınandı).
+    - Çizelgeli bir kayıttan sonra eski agent ikilisine geri dönüş (tasarım: kayıt yok sayılır; çalıştırılmadı).
+- **Yayın durumu:** Yok (paket veya prerelease üretilmedi; `wp-f`'de çalışan `windows-p1e6b2-package` yalnız regresyon denetimidir).
+
 ### TASK-011 — BUG-012 düzeltmesi: kullanım süresi köprüsü başlangıç yarışı ve test süreç temizliği
 
 - **Öncelik:** Yüksek
