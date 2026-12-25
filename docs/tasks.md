@@ -23,6 +23,82 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
 ## Aktif / son görevler
 
+### TASK-013 — P2.A: Yerel ebeveyn yönetim paneli
+
+- **Öncelik:** Yüksek
+- **Durum:** Kodlandı ve test edildi — macOS ve Windows CI (2026-12-25, dal `wp-p2a`). **`main`'e birleştirilmedi** (kullanıcı kararı). Lenovo'da çalıştırılmadı (NOT RUN); kullanıcı kabulü yok.
+- **Adlandırma:** "P2.A" kullanıcının görev kodudur. [Yol haritasındaki](feasibility/implementation-roadmap.md) P2 (Rust servis + helper) ile ilgisi yoktur; içerik olarak yol haritasındaki P6'nın (ebeveyn Tauri/Vue arayüzü) yerel, bulutsuz ön dilimidir.
+- **Amaç ve kapsam:**
+  - Ebeveynin süre kurallarını görüp düzenleyebildiği tek sayfalık Türkçe panel; kaydetmeden önce agent'ın değerlendirmesiyle önizleme.
+  - Yetkili, denetlenebilir, atomik politika yazma yolu — **varsayılan kapalı bir DEV kapısının arkasında**. Tasarım: [ADR-0018](decisions/0018-yerel-ebeveyn-politika-yonetimi.md).
+  - **Güvenilir ebeveyn kimlik doğrulaması yoktur.** Yazma, agent klasörüne yönetici yazma iznine dayanır; bu ebeveyn kimliği değildir ve üretimde açılmaz. Kapı kapalıyken panel salt okunurdur.
+  - Kapsam dışı: Supabase, Flutter, otomatik kısıtlama, `TOPMOST`, girdi engelleme, Windows oturum kilidi, DEV kısıtlama davranışı, Lenovo.
+- **Kabul kriterleri:**
+  - [x] Ekranlar tek sayfada: genel bakış, günlük limit (hafta içi / hafta sonu), izinli saatler, haftalık çizelge, mola, önizleme, özet ve değişiklik geçmişi.
+  - [x] Kurallar düzenlenir, kaydedilir ve sonra yeniden değiştirilir (sürüm + 1, aynı politika kimliği).
+  - [x] DEV politika dosyası ebeveyn yönetiminin veri kaynağı değildir; yönetilen politika ayrı depodadır.
+  - [x] Çocuk arayüzü salt okunur kalır; köprüsü politika komutu göndermez.
+  - [x] Yönetici olmayan süreç politikayı değiştiremez (Windows CI: gerçek standart kullanıcı yazamadı; yönetici olmayanın yazabildiği dosya reddedildi).
+  - [x] Doğrulama ve atomik uygulama; geçersiz politikada, çakışmada ve kayıt başarısızlığında önceki politika sürer.
+  - [x] Her istek (uygulanan ve reddedilen) denetim kaydına yazılır.
+  - [x] Önizleme P1.F değerlendirmesidir; arayüzde ikinci politika motoru yok.
+  - [x] Veri modeli: politika kimliği, sürüm, cihaz / çocuk ilişkisi alanları, kurallar, son güncelleme, yetkili değişiklik kaydı.
+  - [x] Kullanım veritabanı şeması ve verisi değişmedi; geçiş yok.
+  - [x] Kısıtlama uygulanmaz; politika sonucu yalnız hesaplanır.
+  - [ ] Panelin "Kaydet" düğmesiyle Windows'ta uçtan uca kayıt — NOT RUN (düğmenin yazdığı dosya biçimi ve agent tarafı ayrı ayrı sınandı).
+  - [ ] Panelin Windows'taki görünümü (%125 / %150) — NOT RUN.
+  - [ ] Gerçek cihaz (Lenovo) — NOT RUN.
+  - [ ] Güvenilir ebeveyn kimlik doğrulaması — bu görevin dışında (ayrı uygulama kapısı).
+- **Bağımlılıklar:** TASK-012 (P1.F politika modeli ve değerlendirme), TASK-010 (E.4 dosya güven denetimleri).
+- **İlgili dosyalar:**
+  - `crates/policy-admin/` (yeni), `crates/ipc-protocol/src/policy_admin.rs` (yeni), `crates/ipc-protocol/src/message.rs`
+  - `crates/windows-agent/src/{policy_admin,screen_time,restriction,service,main}.rs`, `crates/agent-core/src/{lib,handler}.rs`
+  - `crates/restriction-control/src/{file,windows}.rs` (`load_bytes`: aynı güven denetimleri, adı verilen dosya için)
+  - `crates/screen-time/src/{policy,engine}.rs` (`from_rules` / `to_rules` / `week_preview`, `preview_input`)
+  - `crates/windows-session/src/{lib,main}.rs` (`policy`, `policy-preview`)
+  - `apps/desktop/src-tauri/src/{parent,lib}.rs`, `build.rs`, `capabilities/main.json`
+  - `apps/desktop/src/ParentApp.vue`, `src/parent/*`, `src/components/parent/*`, `src/i18n/trParent.ts`, `src/appMode.ts`, `src/main.ts`
+  - `apps/desktop/src/__tests__/parent.spec.ts`, `crates/policy-admin/tests/manager.rs`, `crates/windows-agent/tests/parent_policy.rs`
+  - `ci/p2a-parent-policy.ps1`, `.github/workflows/windows-p2a.yml`
+- **Doğrulama sonucu:**
+  - **macOS (istek dosyası kaynağı ve saat benzetimli; Windows kabulü değildir):**
+    - Rust çalışma alanı: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` PASS — 317 test.
+    - Yeni Rust testleri: istek → depo senaryoları (9: ilk kayıt, geçersiz politika, eşzamanlı düzenleme, tekrar, yazma başarısızlığı, yeniden başlatma, bozuk / yeni şemalı / elle bozulmuş depo, güvenilmeyen dosya ve kayıt sınırı, katı ayrıştırma), agent çalışma zamanı (6: varsayılan kapalı, uygulama + yeniden başlatma, retler, önizleme, DEV dosyasına öncelik, kullanılamayan depo), IPC (2: en büyük iletiler 4 KiB içinde, yazma komutu yok), kural belgesi dönüşümü (1).
+    - Windows hedefiyle `cargo check`: `restriction-control`, `ipc-protocol`, `agent-core` PASS (SQLite'a bağlı crate'ler bu makinede Windows için derlenemiyor; CI derler).
+    - Masaüstü Rust: fmt, clippy, test PASS — 25 test (4 yeni: kip, istek dosyası yazımı, yazılamayan klasör, eksik helper).
+    - Ön yüz `npm run check` PASS — Vitest 142 test / 7 dosya (27 yeni).
+    - Tarayıcıda demo veriyle panel 1024 px ve 720 px genişlikte görüldü; yatay taşma yok. Windows penceresi değildir.
+  - **Windows CI, dal `wp-p2a`:**
+
+    | Commit | `windows-p2a` | Not |
+    |---|---|---|
+    | `0b35272` (kod) | [51799835833](https://github.com/mehmetakarim/Kindora/actions/runs/51799835833) **FAIL** | Rust, ön yüz ve derleme adımları PASS; uçtan uca A-01…A-08 PASS, A-09'da **test betiği kusuru**: PowerShell `-match` büyük/küçük harfe duyarsız olduğundan sızıntı denetimi `verdict=OUTSIDE_ALLOWED_HOURS` satırını kural alanı saydı |
+    | `3f4939f` (yalnız betik + belge) | [51802656812](https://github.com/mehmetakarim/Kindora/actions/runs/51802656812) **PASS** | A-01…A-10 PASS |
+
+    Ürün kodu `0b35272`'den sonra değişmedi. FAIL kayıttan silinmez.
+  - **`windows-p2a` uçtan uca senaryoları (`3f4939f`; gerçek LocalService agent'ı, gerçek sahip + DACL denetimi, gerçek helper komutları; sentetik, yükseltilmiş runner):**
+
+    | # | Senaryo | Sonuç |
+    |---|---|---|
+    | A-01 | Varsayılan: kapı `DISABLED`; agent klasörüne konan istek yok sayıldı; politika deposu oluşturulmadı | PASS |
+    | A-02 | `--dev-parent-policy`: kapı `DEV_ADMIN_FILE`; depo LocalService veri klasöründe, Users erişimi yok | PASS |
+    | A-03 | Panelin yazdığı biçimde (klasör içinde geçici dosya + yeniden adlandırma, devralınan ACL, sahip `BUILTIN\Administrators`) istek uygulandı: sürüm 1, motor `PARENT_LOCAL` | PASS |
+    | A-04 | Aynı dosya `BUILTIN\Users` için yazılabilir yapılınca `REJECTED_UNTRUSTED` (`file_insecure`); içerik okunmadı; aynı hata yinelenmedi | PASS |
+    | A-05 | Gerçek standart kullanıcı (geçici yerel hesap) agent klasörüne yazamadı | PASS |
+    | A-06 | Çakışan aralık ve sınır dışı mola → `REJECTED_INVALID`; eski sürüm → `REJECTED_CONFLICT`; aynı istek kimliği yeniden uygulanmadı; geçerli istek sürüm 2 | PASS |
+    | A-07 | `policy-preview`: geçerli taslak değerlendirildi, geçersiz taslak hata kodu döndü; sürüm, geçmiş ve olay sayısı değişmedi | PASS |
+    | A-08 | Agent yeniden başlatıldı: sürüm, politika kimliği ve 5 geçmiş kaydı korundu | PASS |
+    | A-09 | Masaüstü yalnız `--parent` ile ebeveyn kipinde açıldı ("Kindora — Ebeveyn paneli"); paneli açmak istek yazmadı; kayıtta kural yok | PASS |
+    | A-10 | Kapı kapatılınca yönetilen politika kullanılmadı, depoya dokunulmadı (karma aynı); kullanım veritabanı şema v2, bütünlük tamam; kısıtlama hiç uygulanmadı | PASS |
+
+  - **Regresyon, `wp-p2a` `0b35272` — 20 / 20 PASS:** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/51799864643) · [lenovo-l0](https://github.com/mehmetakarim/Kindora/actions/runs/51799869297) · [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/51799874453) · [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/51799879369) · [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/51799884695) · [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/51799889506) · [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/51799895042) · [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/51799899615) · [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/51799903970) · [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/51799907631) · [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/51799912062) · [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/51799917564) · [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/51799923253) · [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/51799928466) · [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/51799933832) · [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/51799938517) · [p1e6b2](https://github.com/mehmetakarim/Kindora/actions/runs/51799943297) · [p1e6b2-package](https://github.com/mehmetakarim/Kindora/actions/runs/51799948570) · [p1e7](https://github.com/mehmetakarim/Kindora/actions/runs/51799954345) · [p1f](https://github.com/mehmetakarim/Kindora/actions/runs/51799959413)
+  - **NOT RUN:**
+    - Panelin "Kaydet" düğmesinin Windows'ta tıklanarak uçtan uca kaydı; yükseltilmemiş panelin gerçek bir yönetici hesabında `write_denied` alması.
+    - Panelin Windows'taki görünümü; Lenovo.
+    - İstemci Windows sürümlerinde yükseltilmiş sürecin oluşturduğu dosyanın sahibi (CI'da Windows Server: `BUILTIN\Administrators`). Sahip kullanıcı hesabı olursa agent isteği güvenilmez sayıp **reddeder** (kapalı yönde).
+    - Yeni `PolicySource` değeriyle eski helper / masaüstü ikilisinin birlikte çalışması.
+- **Yayın durumu:** Yok (paket veya prerelease üretilmedi).
+
 ### TASK-012 — P1.F: Yerel süre politikaları (politika motoru ve tek durum kartı)
 
 - **Öncelik:** Yüksek

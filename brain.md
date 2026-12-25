@@ -5,11 +5,11 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-25 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P1.F yerel süre politikaları; `wp-f` → `main` fast-forward
+- **Güncelleyen:** Claude Code — P2.A yerel ebeveyn paneli (dal `wp-p2a`)
 
 ## Git durumu (son kontrol)
 
-- **Branch:** `main`. P1.F (`wp-f` `77f95fd`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.7 (`wp-e7` `ed1b2f5`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
+- **Branch:** `wp-p2a` (`main` `f534c1f` üzerinden; P2.A kodu ve belgeleri, **`main`'e birleştirilmedi**). `main` — P1.F (`wp-f` `77f95fd`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.7 (`wp-e7` `ed1b2f5`) 2026-12-25'te kullanıcı onayıyla fast-forward ile birleştirildi. E.6B.2 (`wp-e6b2` `0f521d9`) ve Lenovo araçları (`wp-lenovo-l0` `38a9820`, birleştirme `1374b2d`) 2026-12-24'te kullanıcı onayıyla birleştirildi; paket commit'i `2ca45a1`.
 - **Prerelease'ler:**
   - `a031ab7` → `p1a-windows-test.2`
   - `2fb82cf` → `p1b-windows-test.1`
@@ -20,16 +20,17 @@
 
 ## Aktif hedef
 
-**TASK-012 (P1.F): yerel süre politikaları kodlandı, test edildi ve `main`'e birleştirildi; Windows'ta görünüm ve Lenovo NOT RUN.** Karar: [ADR-0017](docs/decisions/0017-yerel-sure-politikasi-motoru.md).
+**TASK-013 (P2.A): yerel ebeveyn paneli dal `wp-p2a`'da kodlandı ve test edildi; `main` birleştirmesi kullanıcı kararı.** Karar: [ADR-0018](docs/decisions/0018-yerel-ebeveyn-politika-yonetimi.md).
 
-- **Model:** `screen-time/src/schedule.rs` — 7 günlük çizelge, gün başına isteğe bağlı limit ve en çok 4 izinli saat aralığı. DEV dosyasında isteğe bağlı `weekday_limit_secs`, `weekend_limit_secs`, `allowed_hours`, `schedule` (öncelik: gün → hafta içi/sonu → genel).
-- **Sonuç:** `screen-time/src/evaluate.rs` saf işlev → `GET_SCREEN_TIME` yanıtında isteğe bağlı `evaluation`. Öncelik: saat dışı → limit → mola → izinli. `degraded` kodları güvenilirliği işaretler.
-- **Uygulanmaz:** `enforcement = DISPLAY_ONLY`; `screen-time` ile `restriction` arasında çağrı yok. `enforcement_advice` yalnız tasarım sözleşmesidir, hiçbir yerden çağrılmaz.
-- **Şema değişmedi:** çizelge `policy_state.policy_json` içinde; çizelgesiz kayıt P1.C ile bayt bayt aynı. Yeni geçiş yok.
-- **Yeniden başlatma:** sonuç her ölçümde kayıttan türetilir; `day::starting_day` saat 1 gün geri + yeniden başlatmada dolmuş günü korur. Saati **ileri** almak yeni hak açar (bilinen sınır, yalnız işaretlenir).
-- **Masaüstü:** tek kart `KindoraStatusCard.vue` (kullanım, kalan hak, sıradaki mola, izinli saatler, etkin mola); `TodayCard` / `BreakCard` kaldırıldı. Öncelik: bağlantı → uygulanan kısıtlama → politika sonucu. Doğrulanamayan değerlendirme gösterilmez (`policy_problem`).
-- **CI:** `windows-p1f` (`ci/p1f-local-policy.ps1`) — ilk iki tur FAIL (test betiği kusurları), üçüncü PASS; regresyon 19 / 19 PASS. `main` `77f95fd`: 19 PASS, 1 FAIL (`windows-p1e6b2`, OBS-015 etiket yarışı; test düzeltildi); `d08b142`: 20 / 20 PASS. Ayrıntı: [TASK-012](docs/tasks.md).
-- **NOT RUN:** Windows'ta gece yarısı / hafta sonu / saat dilimi / yaz saati (yalnız birim testleri), kartın Windows görünümü, Lenovo.
+- **Güvenilir ebeveyn kimlik doğrulaması yok.** Yazma yolu DEV kapısıdır: agent `--dev-parent-policy` ile başlatıldıysa, agent klasöründeki yalnız yöneticinin yazabildiği istek dosyası (`kindora-parent-policy-request.json`) kabul edilir. Varsayılan kapalı; kapalıyken panel salt okunur. Üretimde açılmaz.
+- **IPC'de yazma komutu yok:** `GET_POLICY`, `PREVIEW_POLICY` salt okunur. Önizleme agent'ın P1.F değerlendirmesidir; arayüzde politika motoru yok.
+- **Depo:** ayrı `kindora-policy.db` (yönetilen politika + denetim kaydı). `kindora.db` şeması ve verisi değişmedi; geçiş yok.
+- **Uygulama:** `crates/policy-admin` — tekrar koruması, `base_revision` çakışması, P1.F doğrulaması, tek işlemde kayıt; her hatada önceki politika sürer.
+- **Masaüstü:** `kindora-desktop --parent` → `src-tauri/src/parent.rs`, `src/ParentApp.vue`, `src/parent/`. Kaydetme iyimser değil: "Uygulandı" yalnız agent'ın sonucuyla. Çocuk arayüzünde yazma yolu yok.
+- **CI:** `windows-p2a` (`ci/p2a-parent-policy.ps1`) ilk tur FAIL (test betiği), ikinci PASS; regresyon 20 / 20 PASS. Ayrıntı: [TASK-013](docs/tasks.md).
+- **NOT RUN:** panelin Kaydet düğmesiyle Windows'ta uçtan uca kayıt, panelin Windows görünümü, Lenovo.
+
+**TASK-012 (P1.F): yerel süre politikaları `main`'de (`77f95fd`).** [ADR-0017](docs/decisions/0017-yerel-sure-politikasi-motoru.md): 7 günlük çizelge (`schedule.rs`), saf değerlendirme (`evaluate.rs`), `GET_SCREEN_TIME` yanıtında `evaluation`; sonuç `DISPLAY_ONLY` — kısıtlama motoruna çağrı yok; şema değişmedi; çocuk arayüzünde tek kart. Saati ileri almak yeni hak açar (bilinen sınır). Windows'ta gece yarısı / saat dilimi / yaz saati ve kartın görünümü NOT RUN.
 
 **TASK-010 (P1.E): E.7 (masaüstünde salt okunur kısıtlama durumu) kodlandı, test edildi ve `main`'e birleştirildi; Windows'ta görünüm ve Lenovo NOT RUN.** E.6B.1 ve E.6B.2 nihai PASS **değildir** (Lenovo'da operatör bildirimi var, açık senaryolar NOT RUN; kullanıcı kararıyla E.7'nin ön koşulu yapılmadı). E.6B.3 başlamadı. Plan: [docs/plans/p1e-proposal.md](docs/plans/p1e-proposal.md); karar: [ADR-0016](docs/decisions/0016-yerel-kindora-kisitlamasi-poc.md) (§13 zaman, §14 SQLite v2, §15 DEV dosyası, §16 agent entegrasyonu, §17 salt okunur IPC, §18 ekran yaşam döngüsü, §19 ayrı ekran süreci, §20 agent kimliği, §21 birlikte donma, §22 watchdog güvenilirliği, §23 tam boyutlu pencere ve kabul kapısı, §24 monitör başına pencere, DPI, birleştirme ve paket, §25 masaüstü gösterimi).
 
@@ -114,10 +115,10 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. **Sonraki ürün geliştirme aşaması kullanıcıdan gelir** (yeni manuel test turu açılmayacak). Olası adımlar (her biri ayrı karar): politika sonucunun kısıtlama motoruna bağlanması (ADR-0017 §6), ebeveyn kaynaklı politika. P1.F ikilileri Lenovo'da kurulu değil; kurulum ayrı onay ister.
+1. **Kullanıcı kararı — `wp-p2a`'nın `main`'e birleştirilmesi** (P2.A; sonuçlar [TASK-013](docs/tasks.md)). Ardından olası adımlar (her biri ayrı karar): güvenilir ebeveyn kimlik doğrulaması ve yetkili yazma kapısı (ADR-0008 / ADR-0018 §1), politika sonucunun kısıtlama motoruna bağlanması (ADR-0017 §6).
 2. Açık kalan gerçek cihaz senaryoları (E.6B.1: birlikte donma, gerçek oturum kapatma; E.6B.2: M-09…M-13) — NOT RUN olarak açık duruyor. E.6B.3'e başlanmaz.
 3. İsteğe bağlı kararlar: OBS-015 etiket semantiği (E.2); UI iş parçacığındaki geçiş kayıtları (§22.5).
-4. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2`, `wp-e7`, `wp-f` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
+4. Uzak geçici dallar `p1e1-obs011`, `wp-a-bug012`, `wp-b-p1e4`, `wp-e5a-agent`, `wp-e5b`, `wp-obs013`, `wp-e6a`, `wp-obs014`, `wp-obs014-fix`, `wp-e6b0`, `wp-e6b0a`, `wp-e6b0a-r2`, `wp-e6b0a-final`, `wp-e6b0b`, `wp-e6b1`, `wp-lenovo-l0`, `wp-e6b2`, `wp-e7`, `wp-f`, `wp-p2a` duruyor (önceki kanıtlar); silinmesi kullanıcı kararı.
 
 ## İlgili belgeler
 
