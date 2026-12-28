@@ -11,9 +11,11 @@ import KdLogo from "./components/KdLogo.vue";
 import MascotPanel from "./components/MascotPanel.vue";
 import MeasurementCard from "./components/MeasurementCard.vue";
 import NoticeBanner from "./components/NoticeBanner.vue";
+import PairingCard from "./components/PairingCard.vue";
 import SafetyCard from "./components/SafetyCard.vue";
 import { useAgent } from "./composables/useAgent";
 import { usePreferences } from "./composables/usePreferences";
+import { trPairing } from "./i18n/trPairing";
 
 const props = withDefaults(defineProps<{ source?: AgentSource; motion?: boolean }>(), {
   source: () => createAgentSource(),
@@ -28,7 +30,7 @@ watchEffect(() => {
   else if (props.motion) document.documentElement.removeAttribute("data-kd-motion");
 });
 
-type Tab = "home" | "diagnostics";
+type Tab = "home" | "pairing" | "diagnostics";
 const tab = shallowRef<Tab>("home");
 
 // Kapatılan bildirim kimlikleri: aynı olay bir daha gösterilmez (yeni olay yeni kimlik alır).
@@ -55,7 +57,7 @@ const disconnected = computed(
       <KdLogo :size="36" />
       <div class="kd-topbar__title">
         <h1>Kindora</h1>
-        <p>Masaüstü · P1.F önizleme</p>
+        <p>Masaüstü · P2.B önizleme</p>
       </div>
       <nav class="kd-tabs" aria-label="Görünüm">
         <button
@@ -67,6 +69,16 @@ const disconnected = computed(
           @click="tab = 'home'"
         >
           Ana görünüm
+        </button>
+        <button
+          type="button"
+          class="kd-tab"
+          :class="{ 'kd-tab--active': tab === 'pairing' }"
+          :aria-pressed="tab === 'pairing'"
+          data-testid="tab-pairing"
+          @click="tab = 'pairing'"
+        >
+          {{ trPairing.tab }}
         </button>
         <button
           type="button"
@@ -116,6 +128,7 @@ const disconnected = computed(
         {{ error }}
       </div>
 
+      <PairingCard v-if="tab === 'pairing'" />
       <template v-if="view && mascot">
         <div v-show="tab === 'home'" class="kd-grid" data-testid="home">
           <div class="kd-col">
@@ -144,7 +157,7 @@ const disconnected = computed(
           <SafetyCard class="kd-grid__wide" />
         </div>
       </template>
-      <p v-else-if="!error" class="kd-loading">Yükleniyor…</p>
+      <p v-else-if="!error && tab !== 'pairing'" class="kd-loading">Yükleniyor…</p>
     </main>
   </div>
 </template>
@@ -199,6 +212,7 @@ const disconnected = computed(
 .kd-tabs {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   border-radius: 999px;

@@ -33,8 +33,11 @@ import { useParentPolicy } from "./parent/useParentPolicy";
 // P2.A — yerel ebeveyn paneli. Tek sayfa: kurallar düzenlenir, agent'ın
 // önizlemesi yanında görünür, kayıt agent onaylayınca "uygulandı" olur.
 // Panel politika değerlendirmez ve kısıtlama uygulamaz.
-const props = withDefaults(defineProps<{ source?: ParentSource }>(), {
+const props = withDefaults(defineProps<{ source?: ParentSource; rulesVisible?: boolean }>(), {
   source: () => createParentSource(),
+  // P2.B: kabuk (ParentShell) başka sekmedeyken kurallar gizlenir, sökülmez:
+  // kaydedilmemiş taslak korunur.
+  rulesVisible: true,
 });
 
 const p = useParentPolicy(props.source);
@@ -93,9 +96,10 @@ const saveHint = computed(() => {
         <h1>Kindora · {{ trParent.title }}</h1>
         <p>{{ trParent.subtitle }}</p>
       </div>
+      <slot name="nav" />
     </header>
 
-    <main class="kd-parent__main">
+    <main v-show="rulesVisible" class="kd-parent__main">
       <div
         v-if="p.kind === 'demo'"
         class="kd-note kd-note--demo"
@@ -457,6 +461,7 @@ const saveHint = computed(() => {
         </div>
       </template>
     </main>
+    <slot />
   </div>
 </template>
 
@@ -468,6 +473,7 @@ const saveHint = computed(() => {
 }
 .kd-parent__top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   min-height: 72px;

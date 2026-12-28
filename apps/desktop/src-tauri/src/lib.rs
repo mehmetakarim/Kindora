@@ -21,7 +21,7 @@ pub mod parent;
 pub mod supervisor;
 pub mod view;
 
-use ipc_protocol::{PolicyAdminStatus, PolicyPreview, PolicyRules};
+use ipc_protocol::{PairingStatus, PolicyAdminStatus, PolicyPreview, PolicyRules};
 use logging::Logger;
 use parent::{AppMode, SaveReceipt};
 use std::path::PathBuf;
@@ -117,6 +117,36 @@ async fn parent_save_policy(
     result
 }
 
+/// Cihaz eşleştirme (P2.B, ADR-0019). İki kipte de çalışır; yetki vermez:
+/// cihazı aileye yalnız ebeveynin sunucudaki onayı bağlar. Yanıtta anahtar,
+/// imza veya cihaz kimliği yoktur; eşleştirme kodu kayda yazılmaz.
+#[tauri::command]
+async fn pairing_status(state: State<'_, AppState>) -> Result<PairingStatus, String> {
+    parent::pairing(&state.helper, "pairing")
+}
+
+#[tauri::command]
+async fn pairing_start(state: State<'_, AppState>) -> Result<PairingStatus, String> {
+    let r = parent::pairing(&state.helper, "pairing-start");
+    log_pairing(&state.log, "start", &r);
+    r
+}
+
+#[tauri::command]
+async fn pairing_cancel(state: State<'_, AppState>) -> Result<PairingStatus, String> {
+    let r = parent::pairing(&state.helper, "pairing-cancel");
+    log_pairing(&state.log, "cancel", &r);
+    r
+}
+
+fn log_pairing(log: &Logger, op: &str, r: &Result<PairingStatus, String>) {
+    let result = match r {
+        Ok(s) => s.request_result.clone().unwrap_or_default(),
+        Err(code) => code.clone(),
+    };
+    log.event("pairing_request", &[("op", op.into()), ("result", result)]);
+}
+
 fn helper_command() -> std::io::Result<HelperCommand> {
     // Yalnız geliştirme derlemesi: `tauri dev` sırasında helper başka klasördedir.
     #[cfg(debug_assertions)]
@@ -137,7 +167,10 @@ pub fn run() {
             get_app_mode,
             parent_get_policy,
             parent_preview_policy,
-            parent_save_policy
+            parent_save_policy,
+            pairing_status,
+            pairing_start,
+            pairing_cancel
         ])
         .setup(|app| {
             let log = Arc::new(Logger::open_in(app.path().app_log_dir().ok()));

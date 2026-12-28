@@ -85,11 +85,15 @@ const sha = (b: string | Uint8Array) => createHash("sha256").update(b).digest();
 
 /** Windows agent'ının protokol eşi (crates/device-cloud). */
 export class FakeDevice {
-  private constructor(
-    private readonly keys: webcrypto.CryptoKeyPair,
-    readonly publicKey: string,
-    readonly thumb: string,
-  ) {}
+  private readonly keys: webcrypto.CryptoKeyPair;
+  readonly publicKey: string;
+  readonly thumb: string;
+  // Node'un tür silme kipi kurucu parametresinde alan tanımını desteklemez.
+  private constructor(keys: webcrypto.CryptoKeyPair, publicKey: string, thumb: string) {
+    this.keys = keys;
+    this.publicKey = publicKey;
+    this.thumb = thumb;
+  }
   static async create(): Promise<FakeDevice> {
     const keys = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
       "sign",

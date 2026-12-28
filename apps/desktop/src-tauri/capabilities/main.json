@@ -11,6 +11,9 @@
     "allow-get-app-mode",
     "allow-parent-get-policy",
     "allow-parent-preview-policy",
-    "allow-parent-save-policy"
+    "allow-parent-save-policy",
+    "allow-pairing-status",
+    "allow-pairing-start",
+    "allow-pairing-cancel"
   ]
 }

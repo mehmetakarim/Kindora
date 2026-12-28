@@ -8,7 +8,7 @@ import "./styles/main.scss";
 
 import { createApp } from "vue";
 import App from "./App.vue";
-import ParentApp from "./ParentApp.vue";
+import ParentShell from "./ParentShell.vue";
 import { resolveAppMode } from "./appMode";
 import { applyEnvironmentPreferences } from "./theme";
 
@@ -18,7 +18,7 @@ const motion = applyEnvironmentPreferences(document.documentElement, window);
 void resolveAppMode().then((mode) => {
   if (mode === "parent") {
     document.title = "Kindora — Ebeveyn paneli";
-    createApp(ParentApp).mount("#app");
+    createApp(ParentShell).mount("#app");
   } else {
     createApp(App, { motion }).mount("#app");
   }

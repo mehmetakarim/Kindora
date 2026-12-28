@@ -12,8 +12,9 @@
 //! - Çocuk kipinde bu modülün komutları `not_parent_mode` ile reddedilir.
 
 use ipc_protocol::{
-    decode_response, encode_policy_request, Payload, PolicyAdminStatus, PolicyPreview, PolicyRules,
-    ResponseStatus, MAX_POLICY_REQUEST_FILE_BYTES, MAX_POLICY_REQUEST_ID, POLICY_REQUEST_FILE_NAME,
+    decode_response, encode_policy_request, PairingStatus, Payload, PolicyAdminStatus,
+    PolicyPreview, PolicyRules, ResponseStatus, MAX_POLICY_REQUEST_FILE_BYTES,
+    MAX_POLICY_REQUEST_ID, POLICY_REQUEST_FILE_NAME,
 };
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -122,6 +123,14 @@ pub fn preview_policy(helper: &Path, draft: &PolicyRules) -> Result<PolicyPrevie
     let text = serde_json::to_string(draft).map_err(|_| "invalid_draft")?;
     match run_helper(helper, "policy-preview", Some(&text))? {
         Payload::PolicyPreview(p) => Ok(*p),
+        _ => Err("invalid_response".into()),
+    }
+}
+
+/// Eşleştirme komutu (P2.B). `command` sabit alt komut adıdır.
+pub fn pairing(helper: &Path, command: &'static str) -> Result<PairingStatus, String> {
+    match run_helper(helper, command, None)? {
+        Payload::Pairing(s) if s.validate().is_ok() => Ok(*s),
         _ => Err("invalid_response".into()),
     }
 }

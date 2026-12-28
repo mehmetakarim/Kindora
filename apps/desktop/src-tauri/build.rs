@@ -9,6 +9,9 @@ fn main() {
             "parent_get_policy",
             "parent_preview_policy",
             "parent_save_policy",
+            "pairing_status",
+            "pairing_start",
+            "pairing_cancel",
         ]),
     ))
     .expect("tauri-build failed");

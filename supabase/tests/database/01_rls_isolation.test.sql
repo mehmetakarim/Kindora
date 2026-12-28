@@ -2,17 +2,18 @@
 -- işlem sonunda geri alınır.
 begin;
 create extension if not exists pgtap with schema extensions;
-set local search_path = public, extensions;
+create schema tap;
+grant usage on schema tap to authenticated;
+set local search_path = public, extensions, tap;
 select no_plan();
 
 -- Yardımcı: sonraki sorgular bu kullanıcının API isteği gibi çalışır.
-create function pg_temp.act_as(p_user uuid) returns void language plpgsql as $$
+create function tap.act_as(p_user uuid) returns void language plpgsql as $$
 begin
   perform set_config('request.jwt.claims',
     json_build_object('sub', p_user, 'role', 'authenticated')::text, true);
   perform set_config('role', 'authenticated', true);
 end $$;
-grant usage on schema pg_temp to authenticated, anon, service_role;
 
 insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data) values
   ('a0000000-0000-0000-0000-000000000001', 'a@example.test', now(), '{"display_name":"Ebeveyn A"}'),
@@ -69,7 +70,7 @@ select is((select display_name from profiles where id = 'b0000000-0000-0000-0000
   'Ebeveyn', 'ad verilmemişse profil varsayılan adla açılır');
 
 -- ── Ebeveyn A ──
-select pg_temp.act_as('a0000000-0000-0000-0000-000000000001');
+select tap.act_as('a0000000-0000-0000-0000-000000000001');
 select results_eq('select name from families', array['Aile A'], 'A yalnız kendi ailesini görür');
 select results_eq('select display_name from children', array['Çocuk A'], 'A yalnız kendi çocuğunu görür');
 select results_eq('select name from devices', array['PC A'], 'A yalnız kendi cihazını görür');
@@ -110,12 +111,12 @@ select is((select display_name from children where id = 'bc000000-0000-0000-0000
 select is((select status from devices where id = 'bd000000-0000-0000-0000-000000000001'), 'active', 'B cihazı değişmedi');
 
 -- ── Oturum açmış olmak yetki değildir ──
-select pg_temp.act_as('c0000000-0000-0000-0000-000000000001');
+select tap.act_as('c0000000-0000-0000-0000-000000000001');
 select is((select count(*)::int from families), 0, 'e-postası doğrulanmamış üye aileyi göremez');
 select is(create_family('Yeni') ->> 'error', 'not_verified_parent', 'doğrulanmamış hesap aile kuramaz');
 select is(revoke_device('ad000000-0000-0000-0000-000000000001') ->> 'error', 'not_authorized', 'doğrulanmamış hesap cihaz kaldıramaz');
 reset role;
-select pg_temp.act_as('d0000000-0000-0000-0000-000000000001');
+select tap.act_as('d0000000-0000-0000-0000-000000000001');
 select is((select count(*)::int from devices), 0, 'aileden çıkarılan üye cihazları göremez');
 select is(approve_pairing('ae000000-0000-0000-0000-000000000001', 'ac000000-0000-0000-0000-000000000001', 'x') ->> 'error', 'not_authorized', 'aileden çıkarılan üye onaylayamaz');
 reset role;
