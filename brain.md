@@ -54,6 +54,7 @@
 - **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazı yanlış aile (ör. çocuğun kendi hesabı) sahiplenebilir. Kapanmadan bulut eşleştirme üretimde açılmaz (ADR-0019 "Açık üretim engeli").
 - **Üretim öncesi kararlar:** barındırılan proje ve bölge, SMTP, saklama / hesap silme (KVKK) — ADR-0019 son bölüm.
 - **ADR durumları:** 0017, 0018, 0019, 0006, 0007, 0009, 0010, 0011 Önerildi; 0008 yerine 0019.
+- **`main` CI (`de1edf5`):** 21 / 23 ilk denemede, 2'si yeniden denemede PASS; `windows-p1e6a` pencere takılması OBS-017 (kök neden belirlenmedi).
 - **OBS-016:** tarihsel olayın kök nedeni **kanıtlanmadı** (ADR-0016 §22.5). **OBS-015:** `expired` / `hard_deadline` etiketi ara sıra değişir; semantik önerisi uygulanmadı.
 - **E.5A / E.6B açık riskleri:** kurulum klasörü sahipliği, `request_id` işaretinin kalıcı yükselmesi, gözetmen ile ekran sürecinin birlikte donması — TASK-010 ve ADR-0016 §16, §21.
 - **Teslim:** kurucu ve imzalama yok. R-14 (Bootstrap 6 alfa).

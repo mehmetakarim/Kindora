@@ -483,3 +483,10 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Kanıt:** `windows-p2b` [52222857796](https://github.com/mehmetakarim/Kindora/actions/runs/52222857796) — silinen anahtar `key_not_found` yerine `key_open_failed` döndürdü.
 - **Neden:** iki sağlayıcı da "yok" demeden yokluk kabul edilmiyordu; TPM sağlayıcısı TPM yokken başka bir hata döndürür. Sonuç: silme yinelenemez, kaybolan anahtar algılanmazdı.
 - **Düzeltme:** anahtarı oluşturan sağlayıcı anahtar adına yazılır (`tpm:` / `sw:`) ve yalnız ona sorulur. Geçici TPM hatası eşleştirmeyi yine kaldırmaz.
+
+### OBS-017 — Yeni açılan iki pencereden biri 1 saniyede yanıt vermedi (`windows-p1e6a`; tek gözlem, kök neden belirlenmedi, 2026-12-28)
+
+- **Gözlem:** `main` `de1edf5`, [52275598306](https://github.com/mehmetakarim/Kindora/actions/runs/52275598306) 1. deneme: `all_monitors_opens_one_harmless_window_per_work_area`, `surface_window.rs:840`, `responds(…, 1000 ms)` yanlış döndü.
+- **Kanıt:** pencereler 21,7 µs içinde doğru yerde bulundu; sonra UI döngüsü 3 542 ms'de yalnız 10 adım attı (200 ms aralıkla ~17 beklenir). Kısa bir UI takılmasıyla uyumludur; takılmanın nedeni kayıttan çıkarılamıyor. 3 sn'lik `ui_stalled` eşiği aşılmadı.
+- **Karşı kanıt:** test aynı commit'te beş başka iş akışında ve 2. denemede (6 / 6) geçti. P2.B `crates/windows-session/src` içinde yalnız `main.rs`'e 7 satır ekledi; pencere kodu değişmedi.
+- **Karar:** kod ve test beklentisi değiştirilmedi. Yinelenirse UI adımlarının zaman damgaları kaydedilerek incelenir.
