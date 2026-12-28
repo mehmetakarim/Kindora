@@ -412,7 +412,7 @@ mod tests {
                 ErrorCode::UnknownCommand
             );
         }
-        assert_eq!(CommandType::ALL.len(), 8);
+        assert_eq!(CommandType::ALL.len(), 11);
         assert_eq!(
             serde_json::to_value(PolicyWriteGate::DevAdminFile).unwrap(),
             "DEV_ADMIN_FILE"

@@ -18,6 +18,9 @@ pub const MAX_MESSAGE_ID_LEN: usize = 64;
 ///   Kısıtlama uygulayan veya kaldıran komut **yoktur**.
 /// - P2.A: `GET_POLICY` ve `PREVIEW_POLICY` (salt okunur; ADR-0018). Politika
 ///   yazan komut **yoktur**.
+/// - P2.B: `GET_PAIRING` (salt okunur), `START_PAIRING` ve `CANCEL_PAIRING`
+///   (yalnız eşleştirilmemiş cihazda kod ister / iptal eder; ADR-0019). Yetki
+///   vermez: cihazı aileye yalnız ebeveynin sunucudaki onayı bağlar.
 ///
 /// Kilit, süreç sonlandırma veya kural değiştirme komutu **yoktur**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,10 +34,13 @@ pub enum CommandType {
     GetRestriction,
     GetPolicy,
     PreviewPolicy,
+    GetPairing,
+    StartPairing,
+    CancelPairing,
 }
 
 impl CommandType {
-    pub const ALL: [CommandType; 8] = [
+    pub const ALL: [CommandType; 11] = [
         CommandType::Ping,
         CommandType::GetStatus,
         CommandType::HealthCheck,
@@ -43,6 +49,9 @@ impl CommandType {
         CommandType::GetRestriction,
         CommandType::GetPolicy,
         CommandType::PreviewPolicy,
+        CommandType::GetPairing,
+        CommandType::StartPairing,
+        CommandType::CancelPairing,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -55,6 +64,9 @@ impl CommandType {
             CommandType::GetRestriction => "GET_RESTRICTION",
             CommandType::GetPolicy => "GET_POLICY",
             CommandType::PreviewPolicy => "PREVIEW_POLICY",
+            CommandType::GetPairing => "GET_PAIRING",
+            CommandType::StartPairing => "START_PAIRING",
+            CommandType::CancelPairing => "CANCEL_PAIRING",
         }
     }
 
@@ -237,6 +249,8 @@ pub enum Payload {
     PolicyAdmin(Box<crate::policy_admin::PolicyAdminStatus>),
     /// `PREVIEW_POLICY` yanıtı (P2.A): taslağın doğrulaması ve değerlendirmesi.
     PolicyPreview(Box<crate::policy_admin::PolicyPreview>),
+    /// `GET_PAIRING` / `START_PAIRING` / `CANCEL_PAIRING` yanıtı (P2.B).
+    Pairing(Box<crate::pairing::PairingStatus>),
 }
 
 /// `GET_RESTRICTION` anlık görüntüsünün sürümü. Alan eklemek sürümü

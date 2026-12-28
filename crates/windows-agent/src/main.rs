@@ -15,7 +15,7 @@ Kullanım:
                         [--data-dir DIR | --no-store] [--dev-policy FILE]
                         [--dev-engine-start-gate FILE]
                         [--dev-restriction [--dev-restriction-migrate]]
-                        [--dev-parent-policy]
+                        [--dev-parent-policy] [--dev-cloud-config FILE]
       Ön planda çalışır. Ctrl+C ile güvenli kapanır.
       --socket yalnız Unix geliştirme taşımasında geçerlidir.
       --data-dir: SQLite klasörü (varsayılan: Windows %LOCALAPPDATA%\\Kindora\\dev-console,
@@ -35,6 +35,9 @@ Kullanım:
         Politika yalnız agent klasöründeki güvenli
         kindora-parent-policy-request.json dosyasıyla değişir (yalnız yönetici
         yazabilir). Ebeveyn kimlik doğrulaması DEĞİLDİR. Kısıtlama uygulamaz.
+      --dev-cloud-config: DEV/CI. Bulut ayarını (kindora-cloud.json biçimi)
+        verilen dosyadan okur. Servis modunda ayar yalnız agent klasöründeki,
+        yalnız yöneticinin yazabildiği kindora-cloud.json dosyasıdır.
   kindora-agent service [--dev-restriction [--dev-restriction-migrate]] [--dev-parent-policy]
       Yalnız Windows Service Control Manager tarafından çağrılır.
       Kurulum otomatik değildir; bkz. docs/agent/p1a-windows-agent.md
@@ -64,6 +67,9 @@ fn parse_console(args: &[String]) -> Result<AgentConfig, String> {
             "--dev-restriction" => restriction.enabled = true,
             "--dev-restriction-migrate" => restriction.migrate = true,
             "--dev-parent-policy" => restriction.parent_policy = true,
+            "--dev-cloud-config" => {
+                cfg.cloud = windows_agent::cloud::CloudSetup::DevFile(value()?.into());
+            }
             other => return Err(format!("bilinmeyen argüman: {other}")),
         }
     }

@@ -1,0 +1,25 @@
+{
+  "name": "kindora-supabase",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Kindora P2.B - local Supabase stack, migrations, RLS and pairing tests",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "2.121.0",
+    "supabase": "3.8.0"
+  },
+  "scripts": {
+    "start": "supabase start --workdir ..",
+    "stop": "supabase stop --workdir ..",
+    "reset": "supabase db reset --workdir ..",
+    "test:db": "supabase test db --workdir ..",
+    "test:unit": "node --test tests/e2e/verify.test.ts",
+    "test:e2e": "node --test tests/e2e/cloud.test.ts",
+    "test:agent": "node --test tests/e2e/agent.test.ts",
+    "lint": "supabase db lint --workdir .. --level warning --fail-on warning"
+  }
+}

@@ -53,6 +53,10 @@ Kullanım:
       stdin'den bir kural taslağı (JSON) okur; agent'ın doğrulamasını ve
       değerlendirmesini yazar (PREVIEW_POLICY). Hiçbir şeyi DEĞİŞTİRMEZ.
       Politika yazan komut yoktur.
+  kindora-helper pairing|pairing-start|pairing-cancel [--socket PATH]
+      Cihaz eşleştirme durumu; eşleştirilmemiş cihazda kısa ömürlü kod ister
+      ya da bekleyen isteği iptal eder. Yetki vermez: cihazı aileye yalnız
+      ebeveynin sunucudaki onayı bağlar. Eşleştirmeyi kaldıran komut yoktur.
   kindora-helper report-activity [--socket PATH]
       Bu oturumun son girdiden bu yana geçen süresini bir kez bildirir.
   kindora-helper idle
@@ -412,6 +416,9 @@ fn main() -> ExitCode {
         "health" => one_shot(&cfg, CommandType::HealthCheck),
         "screen-time" => one_shot(&cfg, CommandType::GetScreenTime),
         "restriction" => one_shot(&cfg, CommandType::GetRestriction),
+        "pairing" => one_shot(&cfg, CommandType::GetPairing),
+        "pairing-start" => one_shot(&cfg, CommandType::StartPairing),
+        "pairing-cancel" => one_shot(&cfg, CommandType::CancelPairing),
         "policy" => one_shot(&cfg, CommandType::GetPolicy),
         "policy-preview" => policy_preview(&cfg),
         "report-activity" => {

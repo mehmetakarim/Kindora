@@ -215,9 +215,12 @@ fn usual(req: &Request) -> Vec<u8> {
                 }],
             },
         ),
-        CommandType::GetRestriction | CommandType::GetPolicy | CommandType::PreviewPolicy => {
-            err(req, ErrorCode::UnknownCommand)
-        }
+        CommandType::GetRestriction
+        | CommandType::GetPolicy
+        | CommandType::PreviewPolicy
+        | CommandType::GetPairing
+        | CommandType::StartPairing
+        | CommandType::CancelPairing => err(req, ErrorCode::UnknownCommand),
     }
 }
 
@@ -547,6 +550,10 @@ fn snapshot_polling_only_reads_and_does_not_disturb_screen_time() {
         CommandType::Ping,
         CommandType::GetPolicy,
         CommandType::PreviewPolicy,
+        // P2.B: eşleştirme ayrı, tek seferlik komutlarla yürür.
+        CommandType::GetPairing,
+        CommandType::StartPairing,
+        CommandType::CancelPairing,
     ];
     for c in CommandType::ALL {
         let expected = if never.contains(&c) { 0 } else { 5 };

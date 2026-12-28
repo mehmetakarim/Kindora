@@ -123,6 +123,7 @@ fn run_service() -> windows_service::Result<()> {
     }
     let cfg = AgentConfig {
         screen_time: Some(st),
+        cloud: crate::cloud::CloudSetup::BesideExe,
         ..AgentConfig::default()
     };
     let result = run_agent(RunMode::Service, cfg, shutdown);

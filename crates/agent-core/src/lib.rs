@@ -11,8 +11,8 @@ pub mod connection;
 pub mod handler;
 
 use ipc_protocol::{
-    ActivityReport, HealthCheckResult, PolicyAdminStatus, PolicyPreview, PolicyRules,
-    RestrictionStatus, RunMode, ScreenTimeStatus,
+    ActivityReport, HealthCheckResult, PairingStatus, PolicyAdminStatus, PolicyPreview,
+    PolicyRules, RestrictionStatus, RunMode, ScreenTimeStatus,
 };
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -65,6 +65,15 @@ pub trait PolicyAdminQuery: Send + Sync + std::fmt::Debug {
     fn preview_policy(&self, draft: &PolicyRules) -> Option<PolicyPreview>;
 }
 
+/// Cihaz eşleştirme (P2.B, ADR-0019). Komutlar yalnız istek bırakır; ağ işlemi
+/// ayrı iş parçacığındadır. Hiçbiri politika, kısıtlama veya var olan bir
+/// eşleştirmeyi değiştirmez.
+pub trait PairingService: Send + Sync + std::fmt::Debug {
+    fn pairing_status(&self) -> PairingStatus;
+    fn start_pairing(&self) -> PairingStatus;
+    fn cancel_pairing(&self) -> PairingStatus;
+}
+
 /// Agent süreci genelinde paylaşılan durum.
 #[derive(Debug)]
 pub struct AgentState {
@@ -75,6 +84,7 @@ pub struct AgentState {
     screen_time: Option<Arc<dyn ScreenTimeService>>,
     restriction: Option<Arc<dyn RestrictionQuery>>,
     policy_admin: Option<Arc<dyn PolicyAdminQuery>>,
+    pairing: Option<Arc<dyn PairingService>>,
 }
 
 impl AgentState {
@@ -87,7 +97,17 @@ impl AgentState {
             screen_time: None,
             restriction: None,
             policy_admin: None,
+            pairing: None,
         }
+    }
+
+    pub fn with_pairing(mut self, service: Arc<dyn PairingService>) -> Self {
+        self.pairing = Some(service);
+        self
+    }
+
+    pub fn pairing(&self) -> Option<&dyn PairingService> {
+        self.pairing.as_deref()
     }
 
     pub fn with_policy_admin(mut self, query: Arc<dyn PolicyAdminQuery>) -> Self {

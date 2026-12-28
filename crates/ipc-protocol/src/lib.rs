@@ -14,8 +14,10 @@
 pub mod bridge;
 pub mod frame;
 pub mod message;
+pub mod pairing;
 pub mod policy_admin;
 pub mod transport;
 
 pub use message::*;
+pub use pairing::*;
 pub use policy_admin::*;

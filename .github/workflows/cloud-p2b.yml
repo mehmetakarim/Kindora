@@ -1,0 +1,74 @@
+# Kindora P2.B — Supabase migration, RLS, eşleştirme ve agent uyumu (ADR-0019).
+#
+# Runner içinde açılan YEREL Supabase kullanılır; barındırılan (üretim) projeye
+# bağlanılmaz, gizli anahtar kullanılmaz. Bütün hesaplar sentetiktir.
+
+name: cloud-p2b
+
+on:
+  push:
+    branches: [main, wp-p2b]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SUPABASE_TELEMETRY_DISABLED: "1"
+  DO_NOT_TRACK: "1"
+  RUST_TOOLCHAIN: "1.94.0"
+
+jobs:
+  cloud:
+    name: Ubuntu — migration, RLS, Auth, eşleştirme ve gerçek agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: supabase
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: supabase/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: İmza biçimi
+        run: npm run test:unit
+      - name: Agent ve helper derlemesi (arka planda, yığınla birlikte)
+        working-directory: .
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          nohup cargo "+$RUST_TOOLCHAIN" build --locked -p windows-agent -p windows-session > "$RUNNER_TEMP/cargo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cargo.pid"
+      - name: Yerel Supabase (migration boş veritabanına uygulanır)
+        run: npm run start > "$RUNNER_TEMP/start.log" 2>&1 || { grep -v -iE 'key|secret' "$RUNNER_TEMP/start.log" | tail -60; exit 1; }
+      - name: Veritabanı denetimi (lint)
+        run: npm run lint
+      - name: pgTAP — RLS yalıtımı ve eşleştirme yaşam döngüsü
+        run: npm run test:db
+      - name: Uçtan uca — Auth, RLS, eşleştirme, saldırı senaryoları
+        run: npm run test:e2e
+      - name: Gerçek agent ve helper ile uyum
+        run: |
+          while kill -0 "$(cat "$RUNNER_TEMP/cargo.pid")" 2>/dev/null; do sleep 2; done
+          tail -20 "$RUNNER_TEMP/cargo.log"
+          test -x ../target/debug/kindora-agent && test -x ../target/debug/kindora-helper
+          npm run test:agent
+      - name: Sunucu kayıtlarında imza, belirteç veya gizli anahtar yok
+        if: ${{ !cancelled() }}
+        run: |
+          name=$(docker ps --format '{{.Names}}' | grep edge_runtime)
+          docker logs "$name" > "$RUNNER_TEMP/edge.log" 2>&1
+          wc -l "$RUNNER_TEMP/edge.log"
+          if grep -qE 'sb_secret_|eyJ[A-Za-z0-9_-]{20}|x-kindora-signature' "$RUNNER_TEMP/edge.log"; then echo "SIZINTI"; exit 1; fi
+      - name: Başarısızlıkta sunucu hata satırları
+        if: failure()
+        run: |
+          for c in edge_runtime rest auth; do n=$(docker ps -a --format '{{.Names}}' | grep "$c" | head -1); echo "== $c"; docker logs "$n" 2>&1 | grep -iE 'error|fail' | sed -E 's/(eyJ|sb_secret_)[A-Za-z0-9._-]+/…/g' | tail -15; done

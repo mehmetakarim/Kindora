@@ -2,8 +2,8 @@
 
 use crate::{AgentState, ClientInfo, ConnectionLimits, AGENT_VERSION};
 use ipc_protocol::{
-    decode_request, CommandType, ErrorCode, HealthCheckResult, Payload, Request, Response,
-    RestrictionStatus,
+    decode_request, CommandType, ErrorCode, HealthCheckResult, PairingPhase, PairingStatus,
+    Payload, Request, Response, RestrictionStatus,
 };
 use std::time::{Duration, Instant};
 
@@ -138,6 +138,16 @@ impl SessionHandler {
                     Some(preview) => Payload::PolicyPreview(Box::new(preview)),
                     None => return self.fail(Some(req.message_id), ErrorCode::Unavailable),
                 }
+            }
+            // Bulut yapılandırılmamışsa hata değil, `DISABLED` durumudur.
+            CommandType::GetPairing | CommandType::StartPairing | CommandType::CancelPairing => {
+                let status = match (state.pairing(), req.command) {
+                    (None, _) => PairingStatus::inactive(PairingPhase::Disabled, None),
+                    (Some(p), CommandType::StartPairing) => p.start_pairing(),
+                    (Some(p), CommandType::CancelPairing) => p.cancel_pairing(),
+                    (Some(p), _) => p.pairing_status(),
+                };
+                Payload::Pairing(Box::new(status))
             }
         };
         (

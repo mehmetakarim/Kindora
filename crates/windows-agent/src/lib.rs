@@ -12,8 +12,12 @@
 //! P1.E.5B: bu iç durum salt okunur `GET_RESTRICTION` ile sorgulanabilir.
 //! Kısıtlama uygulayan veya kaldıran IPC komutu yoktur.
 //!
+//! P2.B ([`cloud`], ADR-0019): cihaz eşleştirme. Yalnız agent klasöründe
+//! güvenilir `kindora-cloud.json` varsa etkindir; politika uygulamaz.
+//!
 //! Servis hesabı ADR-0006 kapsamında açıktır; kod LocalSystem varsaymaz.
 
+pub mod cloud;
 pub mod log;
 pub mod platform;
 pub mod policy_admin;
@@ -43,6 +47,8 @@ pub struct AgentConfig {
     pub socket_path: std::path::PathBuf,
     /// `None`: kullanım süresi motoru çalışmaz (`GET_SCREEN_TIME` → UNAVAILABLE).
     pub screen_time: Option<screen_time::ScreenTimeConfig>,
+    /// Bulut eşleştirmesi (P2.B). Varsayılan: kapalı, ağ erişimi yok.
+    pub cloud: cloud::CloudSetup,
 }
 
 impl Default for AgentConfig {
@@ -54,6 +60,7 @@ impl Default for AgentConfig {
             #[cfg(unix)]
             socket_path: ipc_protocol::transport::unix_dev::default_socket_path(),
             screen_time: None,
+            cloud: cloud::CloudSetup::Disabled,
         }
     }
 }
@@ -165,6 +172,12 @@ pub fn run_agent(mode: RunMode, cfg: AgentConfig, shutdown: Arc<AtomicBool>) -> 
             .with_policy_admin(rt);
         screen_time_thread = Some(handle);
     }
+    // Ayrı iş parçacığı ve ayrı veritabanı: ağ sorunu süre ölçümünü etkilemez.
+    let data_dir = cfg.screen_time.as_ref().and_then(|s| s.data_dir.clone());
+    let (pairing, cloud_thread) = cloud::start(cfg.cloud.clone(), data_dir, shutdown.clone());
+    if let Some(p) = pairing {
+        state = state.with_pairing(p);
+    }
     let ctx = Ctx {
         state: Arc::new(state),
         policy: Arc::new(helper_policy()),
@@ -191,6 +204,9 @@ pub fn run_agent(mode: RunMode, cfg: AgentConfig, shutdown: Arc<AtomicBool>) -> 
     }
     if let Some(h) = screen_time_thread {
         let _ = h.join();
+    }
+    if let Some(h) = cloud_thread {
+        cloud::join_briefly(h);
     }
     match &result {
         Ok(()) => log::event("agent_stopped", &[]),
