@@ -471,3 +471,15 @@ Yalnızca **gerçekte yaşanmış ve doğrulanmış** teknik sorunlar kaydedilir
 - **Kanıtlanmayan:** gerçek ikinci monitörde ileti sırası, tak-çıkar sırasında Windows'un pencereleri kendiliğinden taşıması, gerçek ölçekte çizim. Bunlar yalnız gerçek donanımda kabul edilebilir.
 - **Test notu:** yerleşim sayaçları pencereler taşındıktan hemen **sonra** artar; pencerelerin konumunu bekleyip sayacı beklemeden okuyan test ara sıra bir eksik görür ([51425404059](https://github.com/mehmetakarim/Kindora/actions/runs/51425404059) FAIL; test düzeltildi, ürün kodu değişmedi).
 - **İlgili:** TASK-010 (P1.E.6B.2); ADR-0016 §24.6.
+
+### NOTE-017 — Yerel Supabase imajları dahili diski doldurdu; Docker salt okunura düştü (P2.B, 2026-12-28)
+
+- **Olay:** geliştirme Mac'inde ilk `supabase start` birkaç GB imaj indirirken **dahili** disk doldu (projenin bulunduğu harici diskte yer vardı). Docker'ın iç dosya sistemi salt okunura düştü, Docker komutları askıda kaldı. Makine sonradan yeniden başladı; yeniden başlamanın nedeni belirlenmedi.
+- **Ders:** Docker verisi projenin diskinde değil dahili disktedir; `df -h /` ile bakılmadan yığın başlatılmaz. Askıda kalan Docker, `supabase status` çağıran testleri de askıda bırakır.
+- **Seçilen yol:** veritabanı, Auth ve uçtan uca testler `cloud-p2b` iş akışında çalışır; yerelde Docker gerekmez.
+
+### BUG-015 — TPM'siz bilgisayarda "anahtar yok" ayırt edilemiyordu (P2.B, 2026-12-28, düzeltildi)
+
+- **Kanıt:** `windows-p2b` [52222857796](https://github.com/mehmetakarim/Kindora/actions/runs/52222857796) — silinen anahtar `key_not_found` yerine `key_open_failed` döndürdü.
+- **Neden:** iki sağlayıcı da "yok" demeden yokluk kabul edilmiyordu; TPM sağlayıcısı TPM yokken başka bir hata döndürür. Sonuç: silme yinelenemez, kaybolan anahtar algılanmazdı.
+- **Düzeltme:** anahtarı oluşturan sağlayıcı anahtar adına yazılır (`tpm:` / `sw:`) ve yalnız ona sorulur. Geçici TPM hatası eşleştirmeyi yine kaldırmaz.

@@ -23,6 +23,44 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
 ## Aktif / son görevler
 
+### TASK-014 — P2.B: Supabase Auth, aile yönetimi ve güvenli cihaz eşleştirme
+
+- **Öncelik:** Yüksek
+- **Durum:** Kodlandı ve test edildi — macOS, yerel Supabase (CI) ve Windows CI (2026-12-28). Dal `wp-p2b`; `main`'e birleştirilmedi. Barındırılan proje ve Lenovo NOT RUN.
+- **Adlandırma:** "P2.B" kullanıcının görev kodudur; [yol haritasındaki](feasibility/implementation-roadmap.md) P4'ün (Supabase Auth + cihaz eşleştirme) karşılığıdır.
+- **Amaç ve kapsam:** Ebeveyn hesabı, aile ve çocuk profilleri, cihaz kimliği, kod / QR ile eşleştirme ve iptal. Tasarım: [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md). Kapsam dışı: uzaktan kısıtlama veya kural uygulama, Flutter, kurulum paketi, Lenovo, barındırılan proje.
+- **Kabul kriterleri:**
+  - [x] Çok aileli veri modeli; bütün tablolarda RLS; aileler arası yalıtım (doğrudan SQL ve API üzerinden).
+  - [x] Kayıt, e-posta doğrulama, giriş / çıkış, parola sıfırlama, oturum yenileme, aile ve çocuk profili.
+  - [x] Yetkisiz kullanıcı eşleştiremez; kod tek kullanımlık; süresi dolan ve iptal edilen kod reddedilir; kaba kuvvet ve yeniden oynatma koruması.
+  - [x] İptal edilen cihaz işlem yapamaz; başka aileye geçiş yalnız iptalden sonra, yeni anahtarla.
+  - [x] Kesinti, iptal ve ebeveyn çıkışı yerel kuralları ve kullanım verisini değiştirmez; bağlantı gelince kendiliğinden eşitlenir.
+  - [x] Kayıtlarda kod, ad, kimlik, anahtar, imza veya belirteç yok.
+  - [x] Örnek veri ile gerçek veri arayüzde ayrılır; `--dev-parent-policy` kapısı değişmedi.
+  - [ ] Barındırılan Supabase projesi (Auth, SMTP, Edge Function dağıtımı, vekil IP başlığı) — NOT RUN.
+  - [ ] Ekranların Windows'taki görünümü (%125 / %150), TPM'li gerçek donanım, Lenovo — NOT RUN.
+- **Bağımlılıklar:** TASK-013, TASK-010 (dosya güven denetimleri).
+- **İlgili dosyalar:** `supabase/`, `crates/device-cloud/`, `crates/windows-agent/src/cloud.rs` + `cloud/`, `crates/ipc-protocol/src/pairing.rs`, `apps/desktop/src/{cloud,pairing}/`, `src/ParentShell.vue`, `src/components/{PairingCard.vue,cloud/}`, `apps/desktop/src-tauri/src/{lib,parent}.rs`, `ci/p2b-device-pairing.ps1`, `.github/workflows/{cloud,windows}-p2b.yml`
+- **Doğrulama sonucu:**
+  - **macOS:** `cargo fmt`, clippy `-D warnings`; `cargo test --workspace` 334 PASS (son düzeltmeden önce; sonrasında `agent-core` 25 PASS). Masaüstü Rust 25 PASS. Ön yüz: biçim, lint, tür denetimi, Vitest 163 PASS, derleme. Tarayıcı demosu 1024 ve 640 px'te görüldü, yatay taşma yok (Windows penceresi değildir).
+  - **CI, dal `wp-p2b`** (FAIL'ler kayıttan silinmez):
+
+    | Commit | `cloud-p2b` | `windows-p2b` |
+    |---|---|---|
+    | `c9c237f` | [52220439051](https://github.com/mehmetakarim/Kindora/actions/runs/52220439051) FAIL — denetim Supabase'in kendi şemasını da kapsıyordu | — |
+    | `2dd97a7` | [52220908105](https://github.com/mehmetakarim/Kindora/actions/runs/52220908105) FAIL — test düzeneği (`pg_temp`, TS sözdizimi) | — |
+    | `2e1fffa` | [52222688246](https://github.com/mehmetakarim/Kindora/actions/runs/52222688246) FAIL — bir pgTAP verisi; Auth e-posta şablonunu yükleyemedi (başlangıç yarışı) | — |
+    | `8b0f323` | [52222857729](https://github.com/mehmetakarim/Kindora/actions/runs/52222857729) FAIL — aynı nedenler | [52222857796](https://github.com/mehmetakarim/Kindora/actions/runs/52222857796) FAIL — **ürün hatası** [BUG-015](solutions.md) |
+    | `e67a0b6` | [52225492549](https://github.com/mehmetakarim/Kindora/actions/runs/52225492549) FAIL — **güvenlik bulgusu:** var olan adresle yeniden kayıt hesabı açığa çıkarıyordu | [52225492553](https://github.com/mehmetakarim/Kindora/actions/runs/52225492553) FAIL — **ürün hatası:** bulut kapalıyken istek yanıtsız kalıyordu |
+    | `9a17636` | [52225922365](https://github.com/mehmetakarim/Kindora/actions/runs/52225922365) PASS | iptal edildi (yerine yenisi) |
+    | `90713c3` | [52227862960](https://github.com/mehmetakarim/Kindora/actions/runs/52227862960) **PASS** | [52227862908](https://github.com/mehmetakarim/Kindora/actions/runs/52227862908) **PASS** |
+
+  - **`cloud-p2b` (gerçek yerel Supabase, sentetik hesaplar):** pgTAP 89 / 89; uçtan uca 8 / 8 (hesap akışları, API üzerinden yalıtım, tek kullanım, iptal ve aile değiştirme, sahte / bayat / yinelenen istek, kaba kuvvet, eşzamanlı kullanım); panelin veri katmanı; gerçek agent + helper; sunucu kaydında sır yok.
+  - **`windows-p2b` (gerçek LocalService agent'ı, CNG yazılım anahtarı, dosya güveni; geri döngü test sunucusu):** B-01 varsayılan kapalı · B-02 güvenilmeyen / güvensiz ayar reddi · B-03 kod istenmeden ağ yok · B-04 eşleştirme, sunucu politikası uygulanmadı · B-05 çocuk tarafı yeniden eşleştiremez / kaldıramaz · B-06 kesinti + yeniden başlatma · B-07 iptal, yerel veri korunur, yeni anahtar · B-08 masaüstü kendiliğinden eşleştirmez · B-09 kayıtlar temiz, kısıtlama yok — hepsi PASS.
+  - **Regresyon, `90713c3` — 21 / 21 PASS:** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/52227892858) · [lenovo-l0](https://github.com/mehmetakarim/Kindora/actions/runs/52227896917) · [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/52227901754) · [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/52227905246) · [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/52227908716) · [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/52227912654) · [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/52227916170) · [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/52227920997) · [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/52227923878) · [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/52227926794) · [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/52227929910) · [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/52227935594) · [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/52227938836) · [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/52227942592) · [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/52227946695) · [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/52227949992) · [p1e6b2](https://github.com/mehmetakarim/Kindora/actions/runs/52227956968) · [p1e6b2-package](https://github.com/mehmetakarim/Kindora/actions/runs/52227953408) · [p1e7](https://github.com/mehmetakarim/Kindora/actions/runs/52227959758) · [p1f](https://github.com/mehmetakarim/Kindora/actions/runs/52227963072) · [p2a](https://github.com/mehmetakarim/Kindora/actions/runs/52227967386). 60 dakikalık dayanıklılık (`windows-p1e6b0a-soak`) NOT RUN.
+  - **NOT RUN:** barındırılan Supabase; gerçek sunucuya HTTPS; TPM anahtarı; ekranların Windows görünümü; Lenovo. Önceki görevlerin NOT RUN maddeleri değişmedi.
+- **Yayın durumu:** Yayınlanmadı. Dağıtım, prerelease veya barındırılan projede işlem yapılmadı.
+
 ### TASK-013 — P2.A: Yerel ebeveyn yönetim paneli
 
 - **Öncelik:** Yüksek
