@@ -6,16 +6,22 @@
 //! - Ağ hatası, tanınmayan ya da bozuk yanıt durumu **değiştirmez**. Eşleştirme
 //!   yalnız sunucunun açık `device_revoked` yanıtıyla (ya da anahtar kalıcı
 //!   olarak yoksa) kalkar. Yerel kurallar ve kullanım verisi bundan etkilenmez.
+//! - Sahiplik onayı (P2.C, ADR-0020) yalnız güvenilir dosyadan gelir ve
+//!   [`CloudMachine::offer_approval`] ile verilir; çocuk komutları veremez.
+//! - Kurtarma başvurusu sahipliği değiştirmez: cihaz, sunucu eski bağı kapatana
+//!   (`device_revoked`) kadar ailesine bağlı kalır.
 //! - Durum sunucudan önce diske değil, **sunucu yanıtından sonra** diske yazılır;
 //!   yazılamazsa aynı adım yeniden denenir (sunucu yanıtları yinelenebilir).
 
 use crate::protocol::{
-    self, check_number, signed_headers, Action, Failure, PairingBody, PairingState, StartBody,
-    SyncBody,
+    self, check_number, signed_headers, Action, ApprovalBody, Claim, EmptyBody, Failure,
+    PairingBody, PairingState, RecoveryBody, RecoveryState, StartBody, SyncBody,
 };
 use crate::store::{CloudStore, Paired, Pending, Phase, StoreError};
 use crate::{KeyError, KeyStore, Transport};
-use ipc_protocol::pairing::{PairingPhase, PairingStatus};
+use ipc_protocol::pairing::{PairingPhase, PairingStatus, RecoveryPhase, RecoveryStatus};
+use ipc_protocol::transport::AccountKind;
+use ipc_protocol::{ApprovalSubject, OwnershipApproval};
 use serde::Serialize;
 
 const STATUS_POLL_MS: u64 = 3_000;
@@ -26,6 +32,8 @@ const RETRY_MAX_MS: u64 = 15 * 60_000;
 const RETRY_MAX_PAIRING_MS: u64 = 15_000;
 /// İki "kod iste" komutu arasındaki en kısa süre.
 const START_GAP_MS: u64 = 5_000;
+/// Karar günler sürebilir; cihaz sonucu eşitlemeden de öğrenir.
+const RECOVERY_REVIEW_POLL_MS: u64 = 60_000;
 pub const KEY_NOT_FOUND: &str = "key_not_found";
 
 /// Kayda geçecek olay. Ayrıntı yalnız kod içerir; ad, kimlik, kod, anahtar yok.
@@ -44,6 +52,16 @@ pub struct CloudConfig {
     pub device_name: String,
 }
 
+/// Açık kurtarma başvurusu. Kimlik ve hesap türü diskte; gerisi bellekte.
+struct Recovery {
+    id: String,
+    account: String,
+    phase: RecoveryPhase,
+    code: Option<String>,
+    owner_hint: Option<String>,
+    expires_wall_ms: Option<u64>,
+}
+
 pub struct CloudMachine {
     cfg: CloudConfig,
     store: CloudStore,
@@ -51,7 +69,21 @@ pub struct CloudMachine {
     transport: Box<dyn Transport>,
     random: fn() -> Option<[u8; 16]>,
     phase: Phase,
-    claimed: bool,
+    /// `Some`: kod kullanıldı.
+    claim: Option<Claim>,
+    start_account: AccountKind,
+    /// Gönderilmeyi bekleyen onay anahtarı. Yalnız bellekte; kayda yazılmaz.
+    approval: Option<String>,
+    /// Son denenen anahtar: aynı dosya her yoklamada yeniden gönderilmez.
+    last_approval: Option<OwnershipApproval>,
+    approval_problem: Option<&'static str>,
+    recovery: Option<Recovery>,
+    want_recovery: Option<AccountKind>,
+    last_recovery_start: Option<u64>,
+    recovery_due: u64,
+    recovery_result: Option<&'static str>,
+    /// Sunucu kurtarma sonucu eski bağı kapattı; ayrılma eşitlemeyle kesinleşir.
+    released: bool,
     /// Yalnız bellekte.
     code: Option<String>,
     check: Option<String>,
@@ -74,6 +106,14 @@ impl CloudMachine {
         random: fn() -> Option<[u8; 16]>,
     ) -> Result<Self, StoreError> {
         let phase = store.phase()?;
+        let recovery = store.recovery().map(|(id, account)| Recovery {
+            id,
+            account,
+            phase: RecoveryPhase::Pending,
+            code: None,
+            owner_hint: None,
+            expires_wall_ms: None,
+        });
         let mut m = CloudMachine {
             cfg,
             store,
@@ -81,7 +121,17 @@ impl CloudMachine {
             transport,
             random,
             phase,
-            claimed: false,
+            claim: None,
+            start_account: AccountKind::Unknown,
+            approval: None,
+            last_approval: None,
+            approval_problem: None,
+            recovery,
+            want_recovery: None,
+            last_recovery_start: None,
+            recovery_due: 0,
+            recovery_result: None,
+            released: false,
             code: None,
             check: None,
             want_start: false,
@@ -134,10 +184,25 @@ impl CloudMachine {
         }
     }
 
+    /// Bu hesap türüyle sahiplenme istenebilir mi? `None`: evet.
+    ///
+    /// Çocuğun günlük hesabı yöneticiyse cihazdaki onayı çocuk da verebilir;
+    /// bu yüzden istek hiç başlatılmaz (güvenli ret, ADR-0020).
+    pub fn account_problem(account: AccountKind) -> Option<&'static str> {
+        match account {
+            AccountKind::Standard | AccountKind::Dev => None,
+            AccountKind::Administrator => Some("account_not_supported"),
+            AccountKind::Unknown => Some("account_unverified"),
+        }
+    }
+
     /// `START_PAIRING`. Ağ isteği sonraki [`Self::tick`]'te yapılır.
-    pub fn request_start(&mut self, mono_ms: u64) -> &'static str {
+    pub fn request_start(&mut self, mono_ms: u64, account: AccountKind) -> &'static str {
         if matches!(self.phase, Phase::Paired(_)) {
             return "already_paired";
+        }
+        if let Some(code) = Self::account_problem(account) {
+            return code;
         }
         if self.want_start
             || self
@@ -148,10 +213,74 @@ impl CloudMachine {
         }
         self.last_start = Some(mono_ms);
         self.want_start = true;
+        self.start_account = account;
         self.next_due = mono_ms;
         self.failures = 0;
         self.detail = None;
         "accepted"
+    }
+
+    /// `START_RECOVERY`: yalnız eşleştirilmiş cihaz. Sahipliği değiştirmez;
+    /// hesap türü ret nedeni değil, incelemeye eklenen bilgidir.
+    pub fn request_recovery(&mut self, mono_ms: u64, account: AccountKind) -> &'static str {
+        if !matches!(self.phase, Phase::Paired(_)) {
+            return "not_paired";
+        }
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.phase == RecoveryPhase::Reviewing)
+        {
+            return "recovery_open";
+        }
+        if self.want_recovery.is_some()
+            || self
+                .last_recovery_start
+                .is_some_and(|t| mono_ms.saturating_sub(t) < START_GAP_MS)
+        {
+            return "throttled";
+        }
+        self.last_recovery_start = Some(mono_ms);
+        self.want_recovery = Some(account);
+        self.recovery_result = None;
+        "accepted"
+    }
+
+    /// Cihazda onay bekleniyor mu? Bekleniyorsa onay dosyası okunmalıdır.
+    pub fn wants_approval(&self) -> Option<ApprovalSubject> {
+        if self.approval.is_some() {
+            return None;
+        }
+        if self.claim.as_ref().is_some_and(|c| !c.locally_approved) {
+            return Some(ApprovalSubject::Pairing);
+        }
+        self.recovery
+            .as_ref()
+            .filter(|r| r.phase == RecoveryPhase::Claimed)
+            .map(|_| ApprovalSubject::Recovery)
+    }
+
+    /// Güvenilir dosyadan okunan onay. Başka istek için yazılmış ya da daha önce
+    /// denenmiş onay yok sayılır.
+    pub fn offer_approval(&mut self, a: &OwnershipApproval) {
+        if self.wants_approval() != Some(a.subject)
+            || self.check.as_deref() != Some(a.check_number.as_str())
+            || self.last_approval.as_ref() == Some(a)
+        {
+            return;
+        }
+        self.last_approval = Some(a.clone());
+        self.approval = Some(a.approval_key.clone());
+        self.approval_problem = None;
+        self.next_due = 0;
+    }
+
+    /// Onay dosyası var ama kullanılamıyor (izinleri güvensiz ya da biçimi bozuk).
+    pub fn approval_unusable(&mut self, code: &'static str) {
+        if self.approval_problem != Some(code) {
+            self.log("CLOUD_APPROVAL_REFUSED", format!("code={code}"));
+        }
+        self.approval_problem = Some(code);
     }
 
     /// `CANCEL_PAIRING`: yalnız bekleyen istek. Eşleştirilmiş cihazı etkilemez.
@@ -189,7 +318,13 @@ impl CloudMachine {
         self.phase = Phase::Unpaired;
         self.code = None;
         self.check = None;
-        self.claimed = false;
+        self.claim = None;
+        self.approval = None;
+        self.last_approval = None;
+        self.approval_problem = None;
+        self.recovery = None;
+        self.want_recovery = None;
+        self.released = false;
         self.detail = None;
         self.failures = 0;
         self.drop_retired_keys();
@@ -261,7 +396,20 @@ impl CloudMachine {
             self.start(wall_ms, mono_ms);
             return;
         }
+        if let Phase::Paired(p) = &self.phase {
+            // Başka sunucuya ait kimlikle kurtarma da istenmez.
+            if p.server == self.cfg.server {
+                let key = p.key_name.clone();
+                if self.tick_recovery(&key, wall_ms, mono_ms) {
+                    return;
+                }
+            }
+        }
         if mono_ms < self.next_due {
+            return;
+        }
+        if self.approval.is_some() {
+            self.send_approval(wall_ms, mono_ms);
             return;
         }
         match self.phase.clone() {
@@ -274,6 +422,179 @@ impl CloudMachine {
             }
             Phase::Pending(p) => self.poll(&p, wall_ms, mono_ms),
             Phase::Paired(p) => self.sync(p, wall_ms, mono_ms),
+        }
+    }
+
+    fn send_approval(&mut self, wall_ms: u64, mono_ms: u64) {
+        let Some(key_text) = self.approval.clone() else {
+            return;
+        };
+        let (key, subject, account) = match (&self.phase, &self.recovery) {
+            (Phase::Pending(p), _) if p.server == self.cfg.server => (
+                p.key_name.clone(),
+                ApprovalSubject::Pairing,
+                p.account.clone(),
+            ),
+            (Phase::Paired(p), Some(r)) if p.server == self.cfg.server => (
+                p.key_name.clone(),
+                ApprovalSubject::Recovery,
+                r.account.clone(),
+            ),
+            _ => {
+                self.approval = None;
+                return;
+            }
+        };
+        let body = ApprovalBody {
+            subject: subject.as_str(),
+            approval_key: &key_text,
+            account_kind: &account,
+        };
+        let sent = self
+            .send(&key, Action::LocalApproval, &body, wall_ms)
+            .and_then(|(s, b)| protocol::read_cancel(s, &b).map_err(Problem::Server));
+        // Yanıt gelmediyse anahtar saklanır ve yinelenir: sunucuda aynı
+        // anahtarın yinelenmesi yeni bir etki doğurmaz.
+        match sent {
+            Ok(()) => {
+                self.approval = None;
+                if let Some(c) = &mut self.claim {
+                    c.locally_approved = true;
+                }
+                if subject == ApprovalSubject::Recovery {
+                    self.recovery_phase(RecoveryPhase::Reviewing, None, wall_ms);
+                }
+                self.recovery_due = mono_ms;
+                self.log(
+                    "CLOUD_LOCAL_APPROVAL_SENT",
+                    format!("subject={}", subject.as_str()),
+                );
+                self.succeeded(mono_ms, 0);
+            }
+            Err(Problem::Server(Failure::AccountNotSupported)) => {
+                self.cancel_remote(wall_ms);
+                self.close("account_not_supported");
+            }
+            Err(Problem::Server(
+                f @ (Failure::WrongApproval | Failure::PairingClosed | Failure::RecoveryClosed),
+            )) => {
+                self.approval = None;
+                self.recovery_due = mono_ms;
+                self.succeeded(mono_ms, 0);
+                if f == Failure::WrongApproval {
+                    self.approval_unusable("wrong_approval");
+                }
+            }
+            Err(e) => self.failed(e, mono_ms),
+        }
+    }
+
+    /// Kurtarma başvurusunun adımı. `true`: bu turda ağ isteği yapıldı.
+    fn tick_recovery(&mut self, key: &str, wall_ms: u64, mono_ms: u64) -> bool {
+        if let Some(account) = self.want_recovery.take() {
+            self.start_recovery(key, account, wall_ms, mono_ms);
+            return true;
+        }
+        let Some(id) = self.recovery.as_ref().map(|r| r.id.clone()) else {
+            return false;
+        };
+        if mono_ms < self.recovery_due || self.approval.is_some() {
+            return false;
+        }
+        let state = self
+            .send(
+                key,
+                Action::RecoveryStatus,
+                &RecoveryBody { recovery_id: &id },
+                wall_ms,
+            )
+            .and_then(|(s, b)| protocol::read_recovery_status(s, &b).map_err(Problem::Server));
+        self.recovery_due = mono_ms + STATUS_POLL_MS;
+        match state {
+            Ok(RecoveryState::Pending) => {
+                self.recovery_phase(RecoveryPhase::Pending, None, wall_ms)
+            }
+            Ok(RecoveryState::Claimed(c)) => {
+                self.recovery_phase(RecoveryPhase::Claimed, Some(c), wall_ms);
+            }
+            Ok(RecoveryState::Reviewing) => {
+                self.recovery_phase(RecoveryPhase::Reviewing, None, wall_ms);
+                self.recovery_due = mono_ms + RECOVERY_REVIEW_POLL_MS;
+            }
+            Ok(RecoveryState::Released) => {
+                // Tek ayrılma yolu eşitlemedir: hemen eşitle.
+                self.released = true;
+                self.next_due = mono_ms;
+            }
+            Ok(RecoveryState::Denied) => self.end_recovery("denied"),
+            Ok(RecoveryState::Cancelled) => self.end_recovery("cancelled"),
+            Ok(RecoveryState::Expired) | Err(Problem::Server(Failure::UnknownRecovery)) => {
+                self.end_recovery("expired");
+            }
+            // Sahiplik ve eşitleme etkilenmez; başvuru sonra yeniden sorulur.
+            Err(_) => self.recovery_due = mono_ms + RETRY_MAX_PAIRING_MS,
+        }
+        true
+    }
+
+    fn recovery_phase(&mut self, phase: RecoveryPhase, claim: Option<Claim>, wall_ms: u64) {
+        if let Some(r) = &mut self.recovery {
+            r.phase = phase;
+            if phase != RecoveryPhase::Pending {
+                r.code = None;
+                r.expires_wall_ms = claim
+                    .as_ref()
+                    .and_then(|c| c.expires_in_secs)
+                    .map(|s| wall_ms + u64::from(s) * 1000);
+            }
+            r.owner_hint = claim.and_then(|c| c.owner_hint);
+        }
+    }
+
+    fn end_recovery(&mut self, result: &'static str) {
+        if let Err(e) = self.store.set_recovery(None) {
+            self.detail = Some(e.0);
+            return;
+        }
+        self.recovery = None;
+        self.approval = None;
+        self.approval_problem = None;
+        self.recovery_result = Some(result);
+        self.log("CLOUD_RECOVERY_CLOSED", format!("result={result}"));
+    }
+
+    fn start_recovery(&mut self, key: &str, account: AccountKind, wall_ms: u64, mono_ms: u64) {
+        let started = self
+            .send(key, Action::RecoveryStart, &EmptyBody {}, wall_ms)
+            .and_then(|(s, b)| protocol::read_recovery_start(s, &b).map_err(Problem::Server))
+            .and_then(|s| {
+                self.store
+                    .set_recovery(Some((&s.pairing_id, account.as_str())))
+                    .map_err(Problem::Store)?;
+                Ok(s)
+            });
+        match started {
+            Ok(s) => {
+                self.recovery = Some(Recovery {
+                    id: s.pairing_id,
+                    account: account.as_str().into(),
+                    phase: RecoveryPhase::Pending,
+                    code: Some(s.code),
+                    owner_hint: None,
+                    expires_wall_ms: Some(wall_ms + u64::from(s.expires_in_secs) * 1000),
+                });
+                self.approval_problem = None;
+                self.recovery_due = mono_ms + STATUS_POLL_MS;
+                self.detail = None;
+                self.log("CLOUD_RECOVERY_STARTED", String::new());
+            }
+            // Bağ zaten kapanmış: eşitleme bunu kesinleştirir.
+            Err(Problem::Server(Failure::DeviceRevoked)) => self.next_due = mono_ms,
+            Err(p) => {
+                // Eşitlemenin geri çekilme süresini değiştirmez.
+                self.log("CLOUD_REQUEST_FAILED", format!("code={}", p.code()));
+                self.detail = Some(p.code());
+            }
         }
     }
 
@@ -327,6 +648,7 @@ impl CloudMachine {
             key_name,
             pairing_id: s.pairing_id,
             expires_wall_ms: wall_ms + u64::from(s.expires_in_secs) * 1000,
+            account: self.start_account.as_str().into(),
         };
         self.store.set_pending(&pending).map_err(Problem::Store)?;
         Ok((pending, s.code, check_number(&public)))
@@ -341,11 +663,15 @@ impl CloudMachine {
             .and_then(|(s, b)| protocol::read_status(s, &b).map_err(Problem::Server));
         match state {
             Ok(PairingState::Pending) => {
-                self.claimed = false;
+                self.claim = None;
                 self.succeeded(mono_ms, STATUS_POLL_MS);
             }
-            Ok(PairingState::Claimed) => {
-                self.claimed = true;
+            Ok(PairingState::Claimed(c)) => {
+                // Kod kullanılınca sunucu onay için süreyi bir kez yeniler.
+                if let (Phase::Pending(p), Some(s)) = (&mut self.phase, c.expires_in_secs) {
+                    p.expires_wall_ms = wall_ms + u64::from(s) * 1000;
+                }
+                self.claim = Some(c);
                 self.code = None; // kod tükendi
                 self.succeeded(mono_ms, STATUS_POLL_MS);
             }
@@ -364,7 +690,10 @@ impl CloudMachine {
                 }
                 self.phase = Phase::Paired(paired);
                 self.code = None;
-                self.claimed = false;
+                self.claim = None;
+                self.approval = None;
+                self.approval_problem = None;
+                self.recovery_result = None;
                 self.log("CLOUD_PAIRED", String::new());
                 self.succeeded(mono_ms, 0); // hemen ilk eşitleme
             }
@@ -407,14 +736,44 @@ impl CloudMachine {
                 }
             }
             Ok(_) => self.failed(Problem::Server(Failure::InvalidReply), mono_ms),
-            Err(Problem::Server(Failure::DeviceRevoked)) => self.close("revoked"),
+            Err(Problem::Server(Failure::DeviceRevoked)) => {
+                self.close(if self.released {
+                    "recovered"
+                } else {
+                    "revoked"
+                });
+            }
             Err(Problem::Key(KeyError(KEY_NOT_FOUND))) => self.close("key_lost"),
             Err(e) => self.failed(e, mono_ms),
         }
     }
 
+    fn recovery_status(&self, wall_ms: u64) -> Option<RecoveryStatus> {
+        if self.want_recovery.is_some() {
+            return Some(RecoveryStatus {
+                phase: RecoveryPhase::Starting,
+                code: None,
+                expires_in_secs: None,
+                owner_hint: None,
+            });
+        }
+        let r = self.recovery.as_ref()?;
+        let left = r
+            .expires_wall_ms
+            .map(|at| (at.saturating_sub(wall_ms).min(3_600_000) / 1000) as u32);
+        Some(RecoveryStatus {
+            phase: r.phase,
+            code: r.code.clone().filter(|_| left.is_some_and(|l| l > 0)),
+            expires_in_secs: left,
+            owner_hint: r.owner_hint.clone(),
+        })
+    }
+
     pub fn status(&self, wall_ms: u64) -> PairingStatus {
-        let mut s = PairingStatus::inactive(PairingPhase::Unpaired, self.detail);
+        let mut s = PairingStatus::inactive(
+            PairingPhase::Unpaired,
+            self.detail.or(self.approval_problem),
+        );
         s.computed_at_ms = wall_ms;
         s.last_result = self.store.last_result();
         match &self.phase {
@@ -422,11 +781,12 @@ impl CloudMachine {
             Phase::Unpaired => {}
             Phase::Pending(p) => {
                 let left = p.expires_wall_ms.saturating_sub(wall_ms).min(3_600_000) / 1000;
-                s.phase = if self.claimed {
-                    PairingPhase::Claimed
-                } else {
-                    PairingPhase::Pending
-                };
+                s.phase = PairingPhase::Pending;
+                if let Some(c) = &self.claim {
+                    s.phase = PairingPhase::Claimed;
+                    s.owner_hint = c.owner_hint.clone();
+                    s.locally_approved = c.locally_approved;
+                }
                 s.expires_in_secs = Some(left as u32);
                 s.code = self.code.clone().filter(|_| left > 0);
                 s.check_number = self.check.clone();
@@ -438,6 +798,11 @@ impl CloudMachine {
                 s.family_name = Some(p.identity.family_name.clone());
                 s.child_name = Some(p.identity.child_name.clone());
                 s.last_sync_ms = p.last_sync_wall_ms;
+                s.recovery_result = self.recovery_result.map(str::to_owned);
+                s.recovery = self.recovery_status(wall_ms);
+                if s.recovery.is_some() {
+                    s.check_number = self.check.clone();
+                }
             }
         }
         s

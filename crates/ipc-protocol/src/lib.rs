@@ -14,10 +14,12 @@
 pub mod bridge;
 pub mod frame;
 pub mod message;
+pub mod ownership;
 pub mod pairing;
 pub mod policy_admin;
 pub mod transport;
 
 pub use message::*;
+pub use ownership::*;
 pub use pairing::*;
 pub use policy_admin::*;

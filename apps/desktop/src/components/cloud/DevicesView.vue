@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import { reactive, ref } from "vue";
 import type { Tone } from "../../agent/presentation";
-import { cleanName, connection, parsePairingCode, type Connection } from "../../cloud/model";
-import type { CloudSource, Device, Family, PendingPairing } from "../../cloud/types";
+import {
+  cleanName,
+  connection,
+  formatKey,
+  parsePairingCode,
+  type Connection,
+} from "../../cloud/model";
+import type {
+  CloudSource,
+  Device,
+  Family,
+  PendingPairing,
+  RecoveryNotice,
+} from "../../cloud/types";
 import { trCloud } from "../../i18n/trCloud";
 import KdStatusChip from "../KdStatusChip.vue";
 
@@ -11,6 +23,7 @@ const props = defineProps<{
   family: Family | null;
   busy: boolean;
   now: number;
+  notices: RecoveryNotice[];
   run: (op: () => Promise<void>, done: string) => Promise<boolean>;
 }>();
 const t = trCloud;
@@ -18,6 +31,10 @@ const t = trCloud;
 const code = ref("");
 const invalid = ref<string | null>(null);
 const removing = ref<string | null>(null);
+// Bir kez gösterilen anahtarlar yalnız bu ekranın belleğindedir; oturum
+// kapanınca bileşenle birlikte silinir.
+const approvalKeys = reactive<Record<string, string>>({});
+const recoveryKey = ref<string | null>(null);
 /** İstek kimliği → ebeveynin seçimi. Çocuk kendiliğinden seçilmez. */
 const choices = reactive<Record<string, { child: string; name: string }>>({});
 function choice(p: PendingPairing) {
@@ -38,8 +55,11 @@ async function claim(familyId: string) {
   const parsed = parsePairingCode(code.value);
   invalid.value = parsed === null ? t.errors.invalid_code : null;
   if (parsed === null) return;
-  if (await props.run(() => props.source.claimCode(familyId, parsed), t.pair.claimed))
-    code.value = "";
+  const claimed = await props.run(async () => {
+    const c = await props.source.claimCode(familyId, parsed);
+    approvalKeys[c.requestId] = c.approvalKey;
+  }, t.pair.claimed);
+  if (claimed) code.value = "";
 }
 async function approve(p: PendingPairing) {
   const { child, name } = choice(p);
@@ -48,9 +68,18 @@ async function approve(p: PendingPairing) {
   else if (clean === null) invalid.value = t.errors.invalid_name;
   else {
     invalid.value = null;
-    await props.run(() => props.source.approvePairing(p.id, child, clean), t.pair.approved);
+    await props.run(async () => {
+      recoveryKey.value = await props.source.approvePairing(p.id, child, clean);
+    }, t.pair.approved);
   }
 }
+async function rotate(id: string) {
+  await props.run(async () => {
+    recoveryKey.value = await props.source.rotateRecoveryKey(id);
+  }, t.devices.rotated);
+}
+const noticeFor = (d: Device) =>
+  d.status === "active" ? props.notices.find((n) => n.deviceId === d.id) : undefined;
 async function remove(id: string) {
   removing.value = null;
   await props.run(() => props.source.revokeDevice(id), t.devices.removed);
@@ -70,6 +99,21 @@ async function remove(id: string) {
     <p v-if="invalid" class="kd-cloud-msg kd-cloud-msg--warning" role="alert" data-testid="invalid">
       {{ invalid }}
     </p>
+    <section v-if="recoveryKey" class="kd-card kd-cloud-sec" data-testid="recovery-key">
+      <h2>{{ t.keys.recovery }}</h2>
+      <p>
+        <strong class="kd-key">{{ formatKey(recoveryKey) }}</strong>
+      </p>
+      <p class="kd-cloud-msg kd-cloud-msg--warning">{{ t.keys.recoveryHint }} {{ t.keys.once }}</p>
+      <button
+        type="button"
+        class="btn btn-primary align-self-start"
+        data-testid="recovery-key-saved"
+        @click="recoveryKey = null"
+      >
+        {{ t.keys.saved }}
+      </button>
+    </section>
     <section
       v-if="family.pending.length > 0"
       class="kd-card kd-cloud-sec"
@@ -86,6 +130,19 @@ async function remove(id: string) {
           >
         </p>
         <p class="kd-cloud-msg kd-cloud-msg--warning">{{ t.pair.compare }}</p>
+        <p v-if="p.locallyApproved" data-testid="local-done">{{ t.pair.localDone }}</p>
+        <template v-else>
+          <p data-testid="local-wait">{{ t.pair.waitLocal }}</p>
+          <template v-if="approvalKeys[p.id]">
+            <p>
+              {{ t.keys.approval }}:
+              <strong class="kd-key" data-testid="approval-key">{{
+                formatKey(approvalKeys[p.id] ?? "")
+              }}</strong>
+            </p>
+            <p class="kd-cloud-muted">{{ t.keys.approvalHint }} {{ t.keys.once }}</p>
+          </template>
+        </template>
         <form class="kd-cloud-row" novalidate @submit.prevent="approve(p)">
           <label>
             <span>{{ t.pair.deviceName }}</span>
@@ -98,7 +155,11 @@ async function remove(id: string) {
               <option v-for="c in family.children" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </label>
-          <button class="btn btn-primary" :disabled="busy" data-testid="approve">
+          <button
+            class="btn btn-primary"
+            :disabled="busy || !p.locallyApproved"
+            data-testid="approve"
+          >
             {{ t.pair.approve }}
           </button>
           <button
@@ -134,6 +195,16 @@ async function remove(id: string) {
             data-testid="connection"
           />
           <button
+            v-if="d.status === 'active'"
+            type="button"
+            class="btn btn-sm btn-outline-secondary"
+            :disabled="busy"
+            data-testid="rotate"
+            @click="rotate(d.id)"
+          >
+            {{ t.devices.rotate }}
+          </button>
+          <button
             v-if="d.status === 'active' && removing !== d.id"
             type="button"
             class="btn btn-sm btn-outline-secondary"
@@ -143,6 +214,20 @@ async function remove(id: string) {
           >
             {{ t.devices.remove }}
           </button>
+          <div v-if="noticeFor(d)" class="kd-cloud-confirm" role="alert" data-testid="notice">
+            <p>{{ t.devices.notice }}</p>
+            <span v-if="noticeFor(d)?.objected">{{ t.devices.objected }}</span>
+            <button
+              v-else
+              type="button"
+              class="btn btn-sm btn-primary"
+              :disabled="busy"
+              data-testid="object"
+              @click="run(() => source.objectRecovery(noticeFor(d)?.id ?? ''), t.devices.objected)"
+            >
+              {{ t.devices.object }}
+            </button>
+          </div>
           <div v-if="removing === d.id" class="kd-cloud-confirm" role="alertdialog">
             <p>{{ t.devices.removeAsk }}</p>
             <button
@@ -190,6 +275,12 @@ async function remove(id: string) {
 .kd-check-number {
   font-size: 24px;
   letter-spacing: 2px;
+}
+.kd-key {
+  font-size: 18px;
+  letter-spacing: 1px;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 .kd-code-input {
   text-transform: uppercase;

@@ -10,6 +10,7 @@ pub mod auth;
 pub mod connection;
 pub mod handler;
 
+use ipc_protocol::transport::AccountKind;
 use ipc_protocol::{
     ActivityReport, HealthCheckResult, PairingStatus, PolicyAdminStatus, PolicyPreview,
     PolicyRules, RestrictionStatus, RunMode, ScreenTimeStatus,
@@ -67,11 +68,13 @@ pub trait PolicyAdminQuery: Send + Sync + std::fmt::Debug {
 
 /// Cihaz eşleştirme (P2.B, ADR-0019). Komutlar yalnız istek bırakır; ağ işlemi
 /// ayrı iş parçacığındadır. Hiçbiri politika, kısıtlama veya var olan bir
-/// eşleştirmeyi değiştirmez.
+/// eşleştirmeyi değiştirmez. `account`: isteyen sürecin işletim sisteminden
+/// okunan hesap türü (P2.C, ADR-0020). Sahiplik onayı veren işlem **yoktur**.
 pub trait PairingService: Send + Sync + std::fmt::Debug {
     fn pairing_status(&self) -> PairingStatus;
-    fn start_pairing(&self) -> PairingStatus;
+    fn start_pairing(&self, account: AccountKind) -> PairingStatus;
     fn cancel_pairing(&self) -> PairingStatus;
+    fn start_recovery(&self, account: AccountKind) -> PairingStatus;
 }
 
 /// Agent süreci genelinde paylaşılan durum.

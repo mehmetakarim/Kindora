@@ -29,7 +29,7 @@ pub mod service;
 use agent_core::auth::{Authorizer, HelperPolicy};
 use agent_core::connection::serve_connection;
 use agent_core::{AgentState, ConnectionLimits, AGENT_VERSION};
-use ipc_protocol::transport::PeerIdentity;
+use ipc_protocol::transport::{PeerAccount, PeerIdentity};
 use ipc_protocol::RunMode;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -123,7 +123,7 @@ struct Ctx {
 
 fn spawn_connection<S>(ctx: &Ctx, mut stream: S, peer: PeerIdentity) -> Option<JoinHandle<()>>
 where
-    S: Read + Write + Send + 'static,
+    S: Read + Write + PeerAccount + Send + 'static,
 {
     if ctx.active.load(Ordering::SeqCst) >= ctx.max_connections {
         log::event("connection_rejected", &[("reason", "capacity".into())]);

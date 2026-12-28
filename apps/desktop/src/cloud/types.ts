@@ -23,6 +23,41 @@ export interface PendingPairing {
   deviceName: string;
   checkNumber: string;
   expiresAt: number;
+  /** Çocuğun bilgisayarında yönetici izniyle onaylandı (P2.C, ADR-0020). */
+  locallyApproved: boolean;
+}
+
+/**
+ * Yalnız bu hesaba bir kez gösterilen anahtar. Cihazda yönetici izniyle
+ * girilince onay tamamlanır; kod ya da QR'ın yerine geçmez.
+ */
+export interface Claimed {
+  requestId: string;
+  approvalKey: string;
+}
+
+export type RecoveryStatus =
+  "claimed" | "reviewing" | "released" | "denied" | "cancelled" | "expired";
+
+/** Bu hesabın açtığı kurtarma başvurusu. Karşı aile hakkında bilgi taşımaz. */
+export interface Recovery {
+  id: string;
+  status: RecoveryStatus;
+  checkNumber: string;
+  createdAt: number;
+}
+
+/** Bu ailenin bir cihazı için başkasının açtığı başvuru. */
+export interface RecoveryNotice {
+  id: string;
+  deviceId: string;
+  createdAt: number;
+  objected: boolean;
+}
+
+export interface Recoveries {
+  mine: Recovery[];
+  notices: RecoveryNotice[];
 }
 
 export interface Family {
@@ -50,10 +85,18 @@ export interface CloudSource {
   createFamily(name: string): Promise<void>;
   addChild(familyId: string, name: string): Promise<void>;
   renameChild(childId: string, name: string): Promise<void>;
-  claimCode(familyId: string, code: string): Promise<void>;
-  approvePairing(requestId: string, childId: string, deviceName: string): Promise<void>;
+  claimCode(familyId: string, code: string): Promise<Claimed>;
+  /** Cihazın kurtarma anahtarını döndürür; bir daha gösterilmez. */
+  approvePairing(requestId: string, childId: string, deviceName: string): Promise<string>;
   rejectPairing(requestId: string): Promise<void>;
   revokeDevice(deviceId: string): Promise<void>;
+  /** Yeni kurtarma anahtarı; eskisi geçersizleşir. */
+  rotateRecoveryKey(deviceId: string): Promise<string>;
+  recoveries(): Promise<Recoveries>;
+  claimRecovery(code: string): Promise<Claimed>;
+  recoverWithKey(requestId: string, recoveryKey: string): Promise<void>;
+  withdrawRecovery(requestId: string): Promise<void>;
+  objectRecovery(requestId: string): Promise<void>;
 }
 
 /** Yalnız kod taşır: sunucu iletisi arayüze ve kayda geçmez. */

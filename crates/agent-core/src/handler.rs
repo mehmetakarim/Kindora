@@ -1,6 +1,7 @@
 //! Bağlantı başına istek işleyici.
 
 use crate::{AgentState, ClientInfo, ConnectionLimits, AGENT_VERSION};
+use ipc_protocol::transport::AccountKind;
 use ipc_protocol::{
     decode_request, CommandType, ErrorCode, HealthCheckResult, PairingPhase, PairingStatus,
     Payload, Request, Response, RestrictionStatus,
@@ -76,7 +77,19 @@ impl SessionHandler {
         true
     }
 
+    /// Hesap türü bilinmeden işler: eşleştirme istekleri reddedilir.
     pub fn handle(&mut self, state: &AgentState, body: &[u8]) -> (Response, Disposition) {
+        self.handle_from(state, body, &|| AccountKind::Unknown)
+    }
+
+    /// `account`: istemcinin işletim sisteminden okunan hesap türü; yalnız
+    /// eşleştirme ve kurtarma isteklerinde sorulur.
+    pub fn handle_from(
+        &mut self,
+        state: &AgentState,
+        body: &[u8],
+        account: &dyn Fn() -> AccountKind,
+    ) -> (Response, Disposition) {
         let req: Request = match decode_request(body) {
             Ok(r) => r,
             Err(e) => return self.fail(e.message_id, e.code),
@@ -140,7 +153,10 @@ impl SessionHandler {
                 }
             }
             // Bulut yapılandırılmamışsa hata değil, `DISABLED` durumudur.
-            CommandType::GetPairing | CommandType::StartPairing | CommandType::CancelPairing => {
+            CommandType::GetPairing
+            | CommandType::StartPairing
+            | CommandType::CancelPairing
+            | CommandType::StartRecovery => {
                 let status = match (state.pairing(), req.command) {
                     (None, command) => PairingStatus {
                         // Yapılmayan istek yanıtsız kalmaz.
@@ -148,7 +164,8 @@ impl SessionHandler {
                             .then(|| "not_available".to_owned()),
                         ..PairingStatus::inactive(PairingPhase::Disabled, None)
                     },
-                    (Some(p), CommandType::StartPairing) => p.start_pairing(),
+                    (Some(p), CommandType::StartPairing) => p.start_pairing(account()),
+                    (Some(p), CommandType::StartRecovery) => p.start_recovery(account()),
                     (Some(p), CommandType::CancelPairing) => p.cancel_pairing(),
                     (Some(p), _) => p.pairing_status(),
                 };
@@ -457,6 +474,7 @@ mod tests {
             ("GET_PAIRING", None),
             ("START_PAIRING", Some("not_available")),
             ("CANCEL_PAIRING", Some("not_available")),
+            ("START_RECOVERY", Some("not_available")),
         ] {
             let (r, _) = h.handle(&s, &req(command, command));
             let Some(Payload::Pairing(p)) = &r.payload else {

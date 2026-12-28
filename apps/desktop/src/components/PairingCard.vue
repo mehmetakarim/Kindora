@@ -11,10 +11,13 @@ const props = withDefaults(defineProps<{ source?: PairingSource }>(), {
   source: () => createPairingSource(),
 });
 const POLL_MS = 3000;
+const REFUSALS = ["account_not_supported", "account_unverified", "recovery_open"];
 
 const status = shallowRef<PairingStatus | null>(null);
 const error = ref<string | null>(null);
 const busy = ref(false);
+/** Son isteğin reddi; sonraki istek ya da durum değişikliğine kadar kalır. */
+const refused = ref<string | null>(null);
 const receivedAt = ref(0);
 const now = ref(Date.now());
 
@@ -35,7 +38,10 @@ async function call(op: () => Promise<PairingStatus>) {
 }
 async function act(op: () => Promise<PairingStatus>) {
   busy.value = true;
+  refused.value = null;
   await call(op);
+  const r = status.value?.request_result;
+  if (error.value === null && r != null && REFUSALS.includes(r)) refused.value = r;
   busy.value = false;
 }
 let poll: ReturnType<typeof setInterval> | undefined;
@@ -63,11 +69,15 @@ const code = computed(() =>
 const qr = computed(() => (code.value === null ? null : qrPath(pairingUri(code.value))));
 const waiting = computed(() => ["PENDING", "CLAIMED"].includes(status.value?.phase ?? ""));
 const problem = computed(() => {
-  const c = error.value ?? status.value?.detail;
-  return c == null ? null : (t.detail[c] ?? `${t.problem} (${c}).`);
+  const c = error.value ?? refused.value ?? status.value?.detail;
+  return c == null ? null : (t.detail[c] ?? t.problem);
 });
 const previous = computed(() =>
   status.value?.phase === "UNPAIRED" ? (t.result[status.value.last_result ?? ""] ?? null) : null,
+);
+const recovery = computed(() => status.value?.recovery ?? null);
+const recoveryResult = computed(() =>
+  recovery.value ? null : (t.recovery.result[status.value?.recovery_result ?? ""] ?? null),
 );
 const lastSync = computed(() => {
   const ms = status.value?.last_sync_ms;
@@ -120,7 +130,16 @@ const lastSync = computed(() => {
         {{ left > 0 ? t.noCode : t.expired }}
       </p>
 
-      <p v-if="waiting && status.check_number">
+      <template v-if="status.phase === 'CLAIMED'">
+        <p data-testid="pairing-step">
+          {{ status.locally_approved ? t.waitParent : t.waitLocal }}
+        </p>
+        <p v-if="status.owner_hint" class="kd-cloud-msg" data-testid="pairing-owner">
+          {{ t.owner(status.owner_hint) }}<br />{{ t.ownerWarning }}
+        </p>
+      </template>
+
+      <p v-if="(waiting || recovery) && status.check_number">
         {{ t.check }}:
         <strong class="kd-pairing__check" data-testid="pairing-check"
           >{{ status.check_number.slice(0, 3) }} {{ status.check_number.slice(3) }}</strong
@@ -138,6 +157,39 @@ const lastSync = computed(() => {
         <dt>{{ t.lastSync }}</dt>
         <dd>{{ lastSync }}</dd>
       </dl>
+
+      <details
+        v-if="status.phase === 'PAIRED'"
+        class="kd-pairing__recovery"
+        :open="recovery !== null || recoveryResult !== null"
+        data-testid="recovery"
+      >
+        <summary>{{ t.recovery.summary }}</summary>
+        <p>{{ t.recovery.intro }}</p>
+        <p v-if="recoveryResult" class="kd-cloud-msg" data-testid="recovery-result">
+          {{ recoveryResult }}
+        </p>
+        <template v-if="recovery">
+          <p data-testid="recovery-phase">{{ t.recovery.phase[recovery.phase] }}</p>
+          <p v-if="recovery.code">
+            {{ t.recovery.code }}:
+            <strong class="kd-pairing__check" data-testid="recovery-code">{{
+              formatCode(recovery.code)
+            }}</strong>
+          </p>
+          <p v-if="recovery.owner_hint" class="kd-cloud-msg">{{ t.owner(recovery.owner_hint) }}</p>
+        </template>
+        <button
+          v-if="recovery === null || recovery.phase === 'PENDING'"
+          type="button"
+          class="btn btn-outline-secondary"
+          :disabled="busy"
+          data-testid="recovery-start"
+          @click="act(() => source.startRecovery())"
+        >
+          {{ recovery ? t.recovery.renew : t.recovery.start }}
+        </button>
+      </details>
 
       <div class="kd-pairing__actions">
         <button
@@ -212,6 +264,13 @@ const lastSync = computed(() => {
   margin: 0;
   font-weight: 700;
   overflow-wrap: anywhere;
+}
+.kd-pairing__recovery > * + * {
+  margin-top: 10px;
+}
+.kd-pairing__recovery summary {
+  font-weight: 600;
+  color: var(--kd-ink-2);
 }
 .kd-pairing__actions {
   display: flex;

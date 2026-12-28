@@ -21,7 +21,7 @@ pub mod parent;
 pub mod supervisor;
 pub mod view;
 
-use ipc_protocol::{PairingStatus, PolicyAdminStatus, PolicyPreview, PolicyRules};
+use ipc_protocol::{ApprovalSubject, PairingStatus, PolicyAdminStatus, PolicyPreview, PolicyRules};
 use logging::Logger;
 use parent::{AppMode, SaveReceipt};
 use std::path::PathBuf;
@@ -139,6 +139,34 @@ async fn pairing_cancel(state: State<'_, AppState>) -> Result<PairingStatus, Str
     r
 }
 
+/// Kurtarma kodu ister (P2.C, ADR-0020). Sahipliği değiştirmez.
+#[tauri::command]
+async fn recovery_start(state: State<'_, AppState>) -> Result<PairingStatus, String> {
+    let r = parent::pairing(&state.helper, "recovery-start");
+    log_pairing(&state.log, "recovery", &r);
+    r
+}
+
+/// Cihazdaki sahiplik onayı: yalnız ebeveyn kipinde ve yalnız yönetici izniyle
+/// yazılabilen dosyayla. Anahtar kayda yazılmaz.
+#[tauri::command]
+async fn parent_approve_ownership(
+    state: State<'_, AppState>,
+    subject: ApprovalSubject,
+    check_number: String,
+    approval_key: String,
+) -> Result<(), String> {
+    require_parent(&state)?;
+    let dir = parent::request_dir(&state.helper)?;
+    let result = parent::write_ownership_approval(&dir, subject, &check_number, &approval_key);
+    let code = match &result {
+        Ok(()) => "written".to_string(),
+        Err(code) => code.clone(),
+    };
+    state.log.event("ownership_approval", &[("result", code)]);
+    result
+}
+
 fn log_pairing(log: &Logger, op: &str, r: &Result<PairingStatus, String>) {
     let result = match r {
         Ok(s) => s.request_result.clone().unwrap_or_default(),
@@ -170,7 +198,9 @@ pub fn run() {
             parent_save_policy,
             pairing_status,
             pairing_start,
-            pairing_cancel
+            pairing_cancel,
+            recovery_start,
+            parent_approve_ownership
         ])
         .setup(|app| {
             let log = Arc::new(Logger::open_in(app.path().app_log_dir().ok()));

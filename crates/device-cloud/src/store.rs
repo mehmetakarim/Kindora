@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 
 pub const CLOUD_DB_FILE_NAME: &str = "kindora-cloud.db";
-pub const CLOUD_STORE_SCHEMA_VERSION: u32 = 1;
+pub const CLOUD_STORE_SCHEMA_VERSION: u32 = 2;
 
 const SCHEMA_V1: &str = "
     CREATE TABLE cloud_state (
@@ -34,6 +34,13 @@ const SCHEMA_V1: &str = "
     CREATE TABLE retired_keys (key_name TEXT PRIMARY KEY);
 ";
 
+/// P2.C: isteyen hesabın türü ve açık kurtarma başvurusu. Var olan satır korunur.
+const SCHEMA_V2: &str = "
+    ALTER TABLE cloud_state ADD COLUMN account_kind TEXT;
+    ALTER TABLE cloud_state ADD COLUMN recovery_id TEXT;
+    ALTER TABLE cloud_state ADD COLUMN recovery_account TEXT;
+";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError(pub &'static str);
 
@@ -43,6 +50,8 @@ pub struct Pending {
     pub key_name: String,
     pub pairing_id: String,
     pub expires_wall_ms: u64,
+    /// Kodu isteyen Windows hesabının türü (`AccountKind::as_str`).
+    pub account: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,9 +108,12 @@ impl CloudStore {
         if version > CLOUD_STORE_SCHEMA_VERSION {
             return Err(StoreError("cloud_store_newer_schema"));
         }
-        if version == 0 {
+        if version < CLOUD_STORE_SCHEMA_VERSION {
             let tx = conn.transaction().map_err(|_| WRITE)?;
-            tx.execute_batch(SCHEMA_V1).map_err(|_| WRITE)?;
+            if version == 0 {
+                tx.execute_batch(SCHEMA_V1).map_err(|_| WRITE)?;
+            }
+            tx.execute_batch(SCHEMA_V2).map_err(|_| WRITE)?;
             tx.execute_batch(&format!(
                 "PRAGMA user_version = {CLOUD_STORE_SCHEMA_VERSION};"
             ))
@@ -123,7 +135,8 @@ impl CloudStore {
             .conn
             .query_row(
                 "SELECT phase, server, key_name, pairing_id, expires_wall_ms, device_id, device_name,
-                        family_name, child_name, paired_wall_ms, last_sync_wall_ms, policy_version
+                        family_name, child_name, paired_wall_ms, last_sync_wall_ms, policy_version,
+                        account_kind
                    FROM cloud_state WHERE id = 1",
                 [],
                 |r| {
@@ -137,6 +150,7 @@ impl CloudStore {
                                 key_name: s(2).ok()??,
                                 pairing_id: s(3).ok()??,
                                 expires_wall_ms: u(r, 4).ok()??,
+                                account: s(12).ok()?.unwrap_or_else(|| "unknown".into()),
                             }))
                         })(),
                         _ => (|| {
@@ -184,8 +198,15 @@ impl CloudStore {
             "UPDATE cloud_state SET phase='pending', server=?1, key_name=?2, pairing_id=?3,
                 expires_wall_ms=?4, device_id=NULL, device_name=NULL, family_name=NULL,
                 child_name=NULL, paired_wall_ms=NULL, last_sync_wall_ms=NULL, policy_version=0,
-                last_result=NULL WHERE id=1",
-            params![p.server, p.key_name, p.pairing_id, ms(p.expires_wall_ms)],
+                last_result=NULL, account_kind=?5, recovery_id=NULL, recovery_account=NULL
+              WHERE id=1",
+            params![
+                p.server,
+                p.key_name,
+                p.pairing_id,
+                ms(p.expires_wall_ms),
+                p.account
+            ],
         )
         .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
@@ -225,11 +246,31 @@ impl CloudStore {
             "UPDATE cloud_state SET phase='unpaired', server=NULL, key_name=NULL, pairing_id=NULL,
                 expires_wall_ms=NULL, device_id=NULL, device_name=NULL, family_name=NULL,
                 child_name=NULL, paired_wall_ms=NULL, last_sync_wall_ms=NULL, policy_version=0,
-                last_result=?1 WHERE id=1",
+                last_result=?1, account_kind=NULL, recovery_id=NULL, recovery_account=NULL
+              WHERE id=1",
             [result],
         )
         .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
+    }
+
+    /// Açık kurtarma başvurusu: (kimlik, isteyen hesabın türü).
+    pub fn recovery(&self) -> Option<(String, String)> {
+        self.conn
+            .query_row(
+                "SELECT recovery_id, recovery_account FROM cloud_state
+                  WHERE id = 1 AND phase = 'paired' AND recovery_id IS NOT NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    }
+
+    pub fn set_recovery(&mut self, open: Option<(&str, &str)>) -> Result<(), StoreError> {
+        self.replace(
+            "UPDATE cloud_state SET recovery_id=?1, recovery_account=?2 WHERE id=1",
+            params![open.map(|o| o.0), open.map(|o| o.1)],
+        )
     }
 
     pub fn retired_keys(&self) -> Vec<String> {

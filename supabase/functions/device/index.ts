@@ -40,6 +40,11 @@ const STATUS: Record<string, number> = {
   pairing_closed: 409,
   unknown_device: 401,
   device_revoked: 403,
+  wrong_approval: 403,
+  account_not_supported: 403,
+  recovery_open: 409,
+  recovery_closed: 409,
+  unknown_recovery: 404,
 };
 
 function reply(status: number, body: Json): Response {
@@ -137,10 +142,10 @@ async function handle(req: Request): Promise<Response> {
   ) return deny(401, "invalid_signature");
 
   const base = { p_thumbprint: signed.key, p_nonce: signed.nonce };
-  const pairingId = typeof body.pairing_id === "string" &&
-      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.pairing_id)
-    ? body.pairing_id
-    : null;
+  const uuid = (v: unknown) =>
+    typeof v === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v) ? v : null;
+  const pairingId = uuid(body.pairing_id);
+  const recoveryId = uuid(body.recovery_id);
   const version = text(body.agent_version, 32);
   let result: unknown;
   switch (action) {
@@ -177,6 +182,32 @@ async function handle(req: Request): Promise<Response> {
     case "sync":
       if (!version || !hasOnly(body, ["agent_version"])) return deny(400, "invalid_body");
       result = await rpc("device_api_sync", { ...base, p_agent_version: version });
+      break;
+    case "local-approval": {
+      const key = text(body.approval_key, 32);
+      const account = text(body.account_kind, 16);
+      if (
+        !key || !account || (body.subject !== "pairing" && body.subject !== "recovery") ||
+        !hasOnly(body, ["subject", "approval_key", "account_kind"])
+      ) return deny(400, "invalid_body");
+      result = await rpc("device_api_local_approval", {
+        ...base,
+        p_subject: body.subject,
+        p_approval_key: key,
+        p_account_kind: account,
+      });
+      break;
+    }
+    case "recovery-start":
+      if (!hasOnly(body, [])) return deny(400, "invalid_body");
+      result = await rpc("device_api_recovery_start", {
+        ...base,
+        p_check_number: await checkNumber(publicKey),
+      });
+      break;
+    case "recovery-status":
+      if (!recoveryId || !hasOnly(body, ["recovery_id"])) return deny(400, "invalid_body");
+      result = await rpc("device_api_recovery_status", { ...base, p_recovery_id: recoveryId });
       break;
   }
   const out = result as Json;

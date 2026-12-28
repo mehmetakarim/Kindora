@@ -220,7 +220,8 @@ fn usual(req: &Request) -> Vec<u8> {
         | CommandType::PreviewPolicy
         | CommandType::GetPairing
         | CommandType::StartPairing
-        | CommandType::CancelPairing => err(req, ErrorCode::UnknownCommand),
+        | CommandType::CancelPairing
+        | CommandType::StartRecovery => err(req, ErrorCode::UnknownCommand),
     }
 }
 
@@ -554,6 +555,7 @@ fn snapshot_polling_only_reads_and_does_not_disturb_screen_time() {
         CommandType::GetPairing,
         CommandType::StartPairing,
         CommandType::CancelPairing,
+        CommandType::StartRecovery,
     ];
     for c in CommandType::ALL {
         let expected = if never.contains(&c) { 0 } else { 5 };

@@ -18,6 +18,9 @@ pub enum Action {
     PairingStatus,
     PairingCancel,
     Sync,
+    LocalApproval,
+    RecoveryStart,
+    RecoveryStatus,
 }
 
 impl Action {
@@ -27,7 +30,24 @@ impl Action {
             Action::PairingStatus => "pairing-status",
             Action::PairingCancel => "pairing-cancel",
             Action::Sync => "sync",
+            Action::LocalApproval => "local-approval",
+            Action::RecoveryStart => "recovery-start",
+            Action::RecoveryStatus => "recovery-status",
         }
+    }
+
+    pub const ALL: [Action; 7] = [
+        Action::PairingStart,
+        Action::PairingStatus,
+        Action::PairingCancel,
+        Action::Sync,
+        Action::LocalApproval,
+        Action::RecoveryStart,
+        Action::RecoveryStatus,
+    ];
+
+    pub fn from_name(name: &str) -> Option<Action> {
+        Self::ALL.into_iter().find(|a| a.as_str() == name)
     }
 }
 
@@ -103,6 +123,23 @@ pub struct SyncBody<'a> {
     pub agent_version: &'a str,
 }
 
+#[derive(Debug, Serialize)]
+pub struct EmptyBody {}
+
+/// Cihazda yönetici izniyle girilen onay anahtarı (P2.C). `account_kind`:
+/// eşleştirmeyi isteyen Windows hesabının türü.
+#[derive(Serialize)]
+pub struct ApprovalBody<'a> {
+    pub subject: &'a str,
+    pub approval_key: &'a str,
+    pub account_kind: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryBody<'a> {
+    pub recovery_id: &'a str,
+}
+
 /// Sunucu yanıtı. Bütün alanlar isteğe bağlı okunur; hangi alanın zorunlu
 /// olduğunu ve biçimini aşağıdaki denetimler belirler.
 #[derive(Debug, Default, Deserialize)]
@@ -119,6 +156,9 @@ struct RawReply {
     family_name: Option<String>,
     child_name: Option<String>,
     policy_version: Option<u32>,
+    recovery_id: Option<String>,
+    owner_hint: Option<String>,
+    locally_approved: Option<bool>,
 }
 
 /// Sunucunun bilinen ret kodları. Tanınmayan her şey [`Failure::Unavailable`]:
@@ -132,6 +172,13 @@ pub enum Failure {
     DeviceRevoked,
     UnknownPairing,
     PairingClosed,
+    /// Onay anahtarı bu isteğe ait değil.
+    WrongApproval,
+    /// Günlük Windows hesabı bu sürümde sahiplenmeye uygun değil.
+    AccountNotSupported,
+    RecoveryOpen,
+    RecoveryClosed,
+    UnknownRecovery,
     /// Yanıt geldi ama biçimi geçersiz.
     InvalidReply,
 }
@@ -145,6 +192,11 @@ impl Failure {
             Failure::DeviceRevoked => "device_revoked",
             Failure::UnknownPairing => "unknown_pairing",
             Failure::PairingClosed => "pairing_closed",
+            Failure::WrongApproval => "wrong_approval",
+            Failure::AccountNotSupported => "account_not_supported",
+            Failure::RecoveryOpen => "recovery_open",
+            Failure::RecoveryClosed => "recovery_closed",
+            Failure::UnknownRecovery => "unknown_recovery",
             Failure::InvalidReply => "invalid_reply",
         }
     }
@@ -165,10 +217,31 @@ pub struct Identity {
     pub child_name: String,
 }
 
+/// Kod kullanıldı; cihazda onay bekleniyor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    /// Hesabın maskelenmiş adresi.
+    pub owner_hint: Option<String>,
+    pub locally_approved: bool,
+    pub expires_in_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryState {
+    Pending,
+    Claimed(Claim),
+    Reviewing,
+    /// Eski bağ sunucuda kapatıldı.
+    Released,
+    Denied,
+    Cancelled,
+    Expired,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairingState {
     Pending,
-    Claimed,
+    Claimed(Claim),
     Approved(Identity),
     Rejected,
     Cancelled,
@@ -232,6 +305,11 @@ fn read(status: u16, body: &[u8]) -> Result<RawReply, Failure> {
             (403, "device_revoked", _) => Failure::DeviceRevoked,
             (404, "unknown_pairing", _) => Failure::UnknownPairing,
             (409, "pairing_closed", _) => Failure::PairingClosed,
+            (403, "wrong_approval", _) => Failure::WrongApproval,
+            (403, "account_not_supported", _) => Failure::AccountNotSupported,
+            (409, "recovery_open", _) => Failure::RecoveryOpen,
+            (409, "recovery_closed", _) => Failure::RecoveryClosed,
+            (404, "unknown_recovery", _) => Failure::UnknownRecovery,
             _ => Failure::Unavailable,
         },
     )
@@ -242,7 +320,10 @@ fn checked(v: Option<String>, valid: fn(&str) -> bool) -> Result<String, Failure
 }
 
 pub fn read_start(status: u16, body: &[u8]) -> Result<Started, Failure> {
-    let r = read(status, body)?;
+    started(read(status, body)?)
+}
+
+fn started(r: RawReply) -> Result<Started, Failure> {
     Ok(Started {
         pairing_id: checked(r.pairing_id, is_uuid)?,
         code: checked(r.code, is_code)?,
@@ -253,11 +334,43 @@ pub fn read_start(status: u16, body: &[u8]) -> Result<Started, Failure> {
     })
 }
 
+/// `recovery-start` yanıtı; `pairing_id` yerine `recovery_id` taşır.
+pub fn read_recovery_start(status: u16, body: &[u8]) -> Result<Started, Failure> {
+    let mut r = read(status, body)?;
+    r.pairing_id = r.recovery_id.take();
+    started(r)
+}
+
+fn claim(r: RawReply) -> Result<Claim, Failure> {
+    if r.owner_hint.as_deref().is_some_and(|h| !is_display_name(h)) {
+        return Err(Failure::InvalidReply);
+    }
+    Ok(Claim {
+        owner_hint: r.owner_hint,
+        locally_approved: r.locally_approved == Some(true),
+        expires_in_secs: r.expires_in_secs.map(|s| s.min(3600)),
+    })
+}
+
+pub fn read_recovery_status(status: u16, body: &[u8]) -> Result<RecoveryState, Failure> {
+    let r = read(status, body)?;
+    Ok(match r.status.as_deref() {
+        Some("pending") => RecoveryState::Pending,
+        Some("claimed") => RecoveryState::Claimed(claim(r)?),
+        Some("reviewing") => RecoveryState::Reviewing,
+        Some("released") => RecoveryState::Released,
+        Some("denied") => RecoveryState::Denied,
+        Some("cancelled") => RecoveryState::Cancelled,
+        Some("expired") => RecoveryState::Expired,
+        _ => return Err(Failure::InvalidReply),
+    })
+}
+
 pub fn read_status(status: u16, body: &[u8]) -> Result<PairingState, Failure> {
     let r = read(status, body)?;
     Ok(match r.status.as_deref() {
         Some("pending") => PairingState::Pending,
-        Some("claimed") => PairingState::Claimed,
+        Some("claimed") => PairingState::Claimed(claim(r)?),
         Some("rejected") => PairingState::Rejected,
         Some("cancelled") => PairingState::Cancelled,
         Some("expired") => PairingState::Expired,

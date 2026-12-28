@@ -6,6 +6,12 @@
 #   B-02  a configuration writable by Users, or plain http without the DEV
 #         switch, is refused; local features keep working
 #   B-03  trusted configuration: UNPAIRED and silent until a code is asked for
+#   B-10  (P2.C) administrator is not parent: the elevated runner account is
+#         refused before any network request (account_not_supported)
+#   B-11  (P2.C) from a STANDARD Windows account: a code; an approval file
+#         writable by Users is ignored; an administrator-written file with a
+#         wrong key does not pair; the right key alone does not pair either.
+#         A standard user cannot write the approval file
 #   B-04  code -> claimed -> approved -> PAIRED -> first signed sync; a parent
 #         policy version seen on the server is recorded but never applied
 #   B-05  a paired device refuses a new pairing and a cancel from the child side
@@ -13,6 +19,8 @@
 #         the device syncs again by itself when the server is back
 #   B-07  revocation: UNPAIRED, identity and key gone, no more requests, local
 #         policy and usage untouched; pairing again uses a NEW key
+#   B-12  (P2.C) recovery: a denied application changes nothing; a released one
+#         removes the identity and nothing else
 #   B-08  the desktop app starts no pairing on its own
 #   B-09  logs hold no code, name, id, key or signature; nothing was restricted
 #
@@ -31,6 +39,8 @@ $FakeCloud = (Resolve-Path $FakeCloud).Path
 $DesktopExe = (Resolve-Path $DesktopExe).Path
 $desk = Join-Path $dir 'kindora-desktop.exe'
 $configFile = Join-Path $dir 'kindora-cloud.json'
+$approvalFile = Join-Path $dir 'kindora-ownership-approval.json'
+$script:testUser = $null
 $requestFile = Join-Path $dir 'kindora-parent-policy-request.json'
 $policyDb = Join-Path $dataDir 'kindora-policy.db'
 $cloudDb = Join-Path $dataDir 'kindora-cloud.db'
@@ -66,6 +76,36 @@ function Wait-Phase([string]$phase, [int]$ms = 25000) {
     $null = Wait-Until { $script:pairing = Get-Pairing; $script:pairing -and $script:pairing.phase -eq $script:wantPhase } $ms "phase $phase" 400
     # The code is a secret of this run: never print it.
     Write-Host ("OK: phase={0} detail={1} last_result={2}" -f $script:pairing.phase, $script:pairing.detail, $script:pairing.last_result)
+    return $script:pairing
+}
+# Runs a helper command as the temporary STANDARD Windows user.
+function Invoke-AsChild([string]$arguments) {
+    $out = Join-Path $env:PUBLIC ("kdp2c-$PID-" + (Get-Random -Maximum 999999) + '.txt')
+    $proc = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c $arguments > `"$out`" 2>&1" -Credential $script:childCred -WorkingDirectory $env:PUBLIC -WindowStyle Hidden -PassThru
+    if (-not $proc.WaitForExit(30000)) { throw 'the standard-user process did not finish' }
+    $text = ''
+    if (Test-Path $out) { $text = (Get-Content $out -Raw); Remove-Item $out -Force -ErrorAction SilentlyContinue }
+    return "$text".Trim()
+}
+function Get-ChildPairing([string]$cmd) {
+    $text = Invoke-AsChild "`"`"$helper`" $cmd`""
+    try { return ($text | ConvertFrom-Json).payload }
+    catch { throw "FAILED: the helper gave no answer as a standard user: $text" }
+}
+function Write-Approval([string]$check, [string]$key, [string]$subject = 'pairing', [switch]$Untrusted) {
+    $json = '{"kind":"kindora-ownership-approval","format_version":1,"subject":"' + $subject + '","check_number":"' + $check + '","approval_key":"' + $key + '"}'
+    $tmp = "$approvalFile.tmp"
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    if ($Untrusted) {
+        & icacls.exe $tmp /grant '*S-1-5-32-545:(M)' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'icacls failed' }
+    }
+    Move-Item -LiteralPath $tmp -Destination $approvalFile -Force
+}
+function Wait-Pairing([scriptblock]$cond, [string]$what, [int]$ms = 25000) {
+    $script:pairing = $null
+    $script:pairingCond = $cond
+    $null = Wait-Until { $script:pairing = Get-Pairing; $script:pairing -and (& $script:pairingCond $script:pairing) } $ms $what 400
     return $script:pairing
 }
 function Restart-Agent { Stop-Agent; Start-Agent }
@@ -140,8 +180,25 @@ try {
     Step 'B-03' 'unpaired and silent'
 
     Write-Host ''
-    Write-Host '== B-04 pairing with a real CNG key =='
+    Write-Host '== B-10 administrator is not parent =='
     $r = Get-Pairing 'pairing-start'
+    Assert-True ($r.phase -eq 'UNPAIRED' -and $r.request_result -eq 'account_not_supported') 'an administrator account is refused'
+    Start-Sleep -Seconds 4
+    Assert-True ((Get-CloudState).requests -eq 0) 'no code was asked for, nothing was sent'
+    Step 'B-10' 'administrator account refused, no network'
+
+    $name = 'kdp2c' + (Get-Random -Maximum 99999)
+    $chars = [char[]]'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    $secret = -join (1..20 | ForEach-Object { $chars | Get-Random }) + '!aA1'
+    $secure = ConvertTo-SecureString $secret -AsPlainText -Force
+    $null = New-LocalUser -Name $name -Password $secure -AccountNeverExpires -ErrorAction Stop
+    $script:testUser = $name
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name -ErrorAction SilentlyContinue
+    $script:childCred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $secure)
+
+    Write-Host ''
+    Write-Host '== B-04 pairing with a real CNG key, asked for by a standard account =='
+    $r = Get-ChildPairing 'pairing-start'
     Assert-True ($r.request_result -eq 'accepted') 'the pairing request was accepted'
     $p = Wait-Phase 'PENDING'
     Assert-True ($p.code -cmatch '^[2-9A-HJ-NP-Z]{8}$' -and $p.check_number -match '^\d{6}$') 'a code and a check number are shown'
@@ -154,6 +211,31 @@ try {
     Set-Cloud '{"status":"claimed"}'
     $p = Wait-Phase 'CLAIMED'
     Assert-True ($null -eq $p.code -and $p.check_number -eq $check) 'claimed: the code is gone, the check number stays'
+    Assert-True ($p.owner_hint -eq 't***t@example.test' -and -not $p.locally_approved) 'the device shows which account it would join'
+
+    Write-Host '== B-11 the approval on the device =='
+    $right = 'ABCD2345EFGH6789'
+    $wrong = 'WWWW2345EFGH6789'
+    $secrets.Add($right)
+    $secrets.Add($wrong)
+    Set-Cloud ('{"approval_key":"' + $right + '"}')
+    $text = Invoke-AsChild "(echo x> `"$approvalFile`")"
+    Assert-True (-not (Test-Path $approvalFile)) 'a standard user cannot write the approval file'
+    Write-Approval $check $right 'pairing' -Untrusted
+    $p = Wait-Pairing { param($x) $x.detail -eq 'approval_untrusted' } 'the file writable by Users is refused'
+    Assert-True (-not (Get-CloudState).locally_approved) 'the right key in an untrusted file was not sent'
+    Write-Approval $check $wrong
+    $p = Wait-Pairing { param($x) $x.detail -eq 'wrong_approval' } 'an administrator without the key is refused'
+    $s = Get-CloudState
+    Assert-True ($s.wrong_approvals -eq 1 -and -not $s.locally_approved -and $p.phase -eq 'CLAIMED') 'administrator rights alone do not approve; one attempt per file'
+    Assert-True ($s.account -eq 'standard') 'the server was told the kind of the asking account'
+    Write-Approval $check $right
+    $p = Wait-Pairing { param($x) $x.locally_approved } 'the right key from the trusted file is accepted'
+    Start-Sleep -Seconds 4
+    Assert-True ((Get-Pairing).phase -eq 'CLAIMED') 'the approval on the device alone does not pair'
+    Remove-Item $approvalFile -Force
+    Step 'B-11' 'device approval needs the parent key AND a trusted file; it does not pair alone'
+
     Set-Cloud '{"status":"approved"}'
     $p = Wait-Phase 'PAIRED'
     Assert-True ($p.family_name -eq 'KdTestFamily' -and $p.child_name -eq 'KdTestChild' -and $p.device_name -eq 'KdTestPc') 'the child screen can show family, profile and device name'
@@ -198,16 +280,57 @@ try {
     Start-Sleep -Seconds 8
     Assert-True ((Get-CloudState).requests -eq $n) 'no request after the revocation'
     Assert-LocalKept 'revoked'
-    $r = Get-Pairing 'pairing-start'
+    $r = Get-ChildPairing 'pairing-start'
     Assert-True ($r.request_result -eq 'accepted') 'a new pairing can be asked for'
     $p = Wait-Phase 'PENDING'
     $key2 = (Get-CloudState).key
     $secrets.Add($key2)
     Assert-True ($key2 -ne $key1) 'the new pairing uses a new key'
-    $r = Get-Pairing 'pairing-cancel'
+    $r = Get-ChildPairing 'pairing-cancel'
     $p = Wait-Phase 'UNPAIRED'
     Assert-True ($p.last_result -eq 'cancelled') 'cancelled'
     Step 'B-07' 'revocation removes the identity and nothing else'
+
+    Write-Host ''
+    Write-Host '== B-12 recovery =='
+    Start-Sleep -Seconds 6
+    $r = Get-ChildPairing 'pairing-start'
+    Assert-True ($r.request_result -eq 'accepted') 'third pairing asked for'
+    $p = Wait-Phase 'PENDING'
+    $secrets.Add($p.code)
+    $key3 = (Get-CloudState).key
+    $secrets.Add($key3)
+    Set-Cloud '{"status":"claimed"}'
+    $p = Wait-Phase 'CLAIMED'
+    Write-Approval $p.check_number $right
+    $p = Wait-Pairing { param($x) $x.locally_approved } 'approved on the device'
+    Set-Cloud '{"status":"approved"}'
+    $p = Wait-Phase 'PAIRED'
+    foreach ($outcome in @('denied', 'released')) {
+        $r = Get-ChildPairing 'recovery-start'
+        Assert-True ($r.request_result -eq 'accepted') "recovery ($outcome): an application can be opened"
+        $p = Wait-Pairing { param($x) $x.recovery.phase -eq 'PENDING' } 'a recovery code is shown'
+        $secrets.Add($p.recovery.code)
+        Assert-True ($p.phase -eq 'PAIRED') 'opening an application changes nothing'
+        Set-Cloud '{"recovery":"claimed"}'
+        $p = Wait-Pairing { param($x) $x.recovery.phase -eq 'CLAIMED' } 'the application was claimed'
+        Write-Approval $p.check_number $right 'recovery'
+        $p = Wait-Pairing { param($x) $x.recovery.phase -eq 'REVIEWING' } 'the application waits for proof'
+        Assert-True ($p.phase -eq 'PAIRED') 'still paired while it is reviewed'
+        Remove-Item $approvalFile -Force
+        Set-Cloud ('{"recovery":"' + $outcome + '"}')
+        Restart-Agent
+        if ($outcome -eq 'denied') {
+            $p = Wait-Pairing { param($x) $x.recovery_result -eq 'denied' } 'the refusal is reported'
+            Assert-True ($p.phase -eq 'PAIRED' -and $p.family_name -eq 'KdTestFamily' -and (Get-CloudState).key -eq $key3) 'a refused application leaves the ownership as it was'
+        }
+        else {
+            $p = Wait-Phase 'UNPAIRED'
+            Assert-True ($p.last_result -match '^(recovered|revoked)$' -and $null -eq $p.family_name) 'released: identity removed'
+        }
+        Assert-LocalKept "recovery $outcome"
+    }
+    Step 'B-12' 'recovery never transfers; a refusal changes nothing'
 
     Write-Host ''
     Write-Host '== B-08 the desktop starts no pairing on its own =='
@@ -223,7 +346,7 @@ try {
 
     Write-Host ''
     Write-Host '== B-09 nothing secret in the logs; nothing restricted =='
-    foreach ($x in @('KdTestFamily', 'KdTestChild', 'KdTestPc', '0b7e1a52', '1b7e1a52', 'x-kindora', 'KindoraDevice-')) { $secrets.Add($x) }
+    foreach ($x in @('KdTestFamily', 'KdTestChild', 'KdTestPc', 'example.test', '0b7e1a52', '1b7e1a52', 'x-kindora', 'KindoraDevice-')) { $secrets.Add($x) }
     $all = @(Get-AgentLog) + @(Get-Content $dlog)
     foreach ($x in $secrets) {
         $hits = @($all | Where-Object { $_.Contains($x) }).Count
@@ -245,6 +368,7 @@ catch {
     Get-AgentLog | Where-Object { $_ -match 'cloud|device_key|AGENT_ST|error' } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
 }
 finally {
+    if ($script:testUser) { Remove-LocalUser -Name $script:testUser -ErrorAction SilentlyContinue }
     Stop-SafetyNet
     Remove-Kindora { Remove-Item $dlog, ($dlog + '.1') -Force -ErrorAction SilentlyContinue }
     Write-Host ''

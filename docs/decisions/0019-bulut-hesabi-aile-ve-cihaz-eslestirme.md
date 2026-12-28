@@ -95,6 +95,8 @@ Sonuçlar ve NOT RUN listesi [TASK-014](../tasks.md) içindedir. Veritabanı, Au
 
 **Durum: AÇIK** (2026-12-28, kullanıcı kararıyla engel olarak kaydedildi). Bu engel kapanmadan bulut eşleştirme üretimde açılmaz.
 
+> **P2.C (2026-12-28):** standart Windows hesabı için teknik çözüm [ADR-0020](0020-cihaz-sahipligi-ve-kurtarma.md) ile uygulandı; yönetici hesabında eşleştirme güvenli biçimde reddedilir. §3'teki akışa cihazda onay adımı eklendi. Engelin kapatılması ADR-0020'nin kabulüne ve oradaki açık kararlara bağlıdır.
+
 - **Risk:** ilk eşleştirmede cihazı, kodu ilk kullanan ve onaylayan hesap sahiplenir. Kodu çocuk ekranı gösterdiği için çocuk (veya koda erişen başka biri) cihazı kendi açtığı bir hesaba bağlayabilir. Sunucu bunu gerçek ebeveynden ayıramaz; denetim sayısı yalnız iki ekranın aynı cihaza ait olduğunu gösterir, kişinin yetkisini değil.
 - **Bugünkü azaltma (yeterli değil):** çocuk ekranı bağlı aile adını gösterir; bulut varsayılan kapalıdır; sunucudan gelen politika uygulanmaz.
 - **Kapanma koşulu:** ilk sahiplenmeyi cihazda ebeveyn / yönetici yetkisine bağlayan ve yanlış sahiplenmeden kurtarma yolunu tanımlayan, onaylanmış bir karar (ayrı ADR) ve onun testleri. Yöntem henüz seçilmedi. Çocuğun hesabı yöneticiyse kalan risk ayrıca yazılır ([ADR-0012](0012-mevcut-windows-hesabinda-calisma.md)).

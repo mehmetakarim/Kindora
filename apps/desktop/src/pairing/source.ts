@@ -16,6 +16,8 @@ function createDemo(): PairingSource {
         device_name: "Örnek bilgisayar",
       }),
     cancel: () => set({ phase: "UNPAIRED", last_result: "cancelled" }),
+    startRecovery: () => set({ ...s, recovery: { phase: "PENDING", code: "DEMA6789" } }),
+    approve: () => Promise.resolve(),
   };
 }
 
@@ -26,5 +28,8 @@ export function createPairingSource(inTauri: boolean = isTauri()): PairingSource
     status: () => invoke<PairingStatus>("pairing_status"),
     start: () => invoke<PairingStatus>("pairing_start"),
     cancel: () => invoke<PairingStatus>("pairing_cancel"),
+    startRecovery: () => invoke<PairingStatus>("recovery_start"),
+    approve: (subject, checkNumber, approvalKey) =>
+      invoke("parent_approve_ownership", { subject, checkNumber, approvalKey }),
   };
 }

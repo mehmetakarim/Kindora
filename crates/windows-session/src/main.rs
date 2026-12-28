@@ -57,6 +57,9 @@ Kullanım:
       Cihaz eşleştirme durumu; eşleştirilmemiş cihazda kısa ömürlü kod ister
       ya da bekleyen isteği iptal eder. Yetki vermez: cihazı aileye yalnız
       ebeveynin sunucudaki onayı bağlar. Eşleştirmeyi kaldıran komut yoktur.
+  kindora-helper recovery-start [--socket PATH]
+      Yalnız eşleştirilmiş cihazda kurtarma kodu ister. Sahipliği DEĞİŞTİRMEZ.
+      Cihazdaki sahiplik onayını veren komut yoktur (ADR-0020).
   kindora-helper report-activity [--socket PATH]
       Bu oturumun son girdiden bu yana geçen süresini bir kez bildirir.
   kindora-helper idle
@@ -419,6 +422,7 @@ fn main() -> ExitCode {
         "pairing" => one_shot(&cfg, CommandType::GetPairing),
         "pairing-start" => one_shot(&cfg, CommandType::StartPairing),
         "pairing-cancel" => one_shot(&cfg, CommandType::CancelPairing),
+        "recovery-start" => one_shot(&cfg, CommandType::StartRecovery),
         "policy" => one_shot(&cfg, CommandType::GetPolicy),
         "policy-preview" => policy_preview(&cfg),
         "report-activity" => {

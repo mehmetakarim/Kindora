@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import { trCloud } from "../i18n/trCloud";
-import { CloudError, type CloudSource, type Family } from "./types";
+import { CloudError, type CloudSource, type Family, type Recoveries } from "./types";
 
 /** Çocuk aynı bilgisayardaysa açık kalan panel yetki olmamalı. */
 export const IDLE_SIGN_OUT_MS = 15 * 60_000;
@@ -13,6 +13,7 @@ export function errorCode(e: unknown): string {
 export function useCloud(source: CloudSource) {
   const email = ref<string | null>(null);
   const families = shallowRef<Family[] | null>(null);
+  const recoveries = shallowRef<Recoveries>({ mine: [], notices: [] });
   const selectedId = ref<string | null>(null);
   const busy = ref(false);
   /** Son işlemin sonucu. `tone` yalnız sunucu yanıtı geldiyse "success" olur. */
@@ -29,9 +30,10 @@ export function useCloud(source: CloudSource) {
   async function load(): Promise<void> {
     const mine = epoch;
     try {
-      const data = await source.families();
+      const [data, open] = await Promise.all([source.families(), source.recoveries()]);
       if (mine !== epoch) return;
       families.value = data;
+      recoveries.value = open;
       loadError.value = null;
     } catch (e) {
       if (mine !== epoch) return;
@@ -53,6 +55,7 @@ export function useCloud(source: CloudSource) {
     email.value = address;
     epoch++;
     families.value = null;
+    recoveries.value = { mine: [], notices: [] };
     selectedId.value = null;
     loadError.value = null;
     idleSince = Date.now();
@@ -103,7 +106,19 @@ export function useCloud(source: CloudSource) {
     }
   }
 
-  return { email, families, family, selectedId, busy, message, loadError, now, load, run };
+  return {
+    email,
+    families,
+    family,
+    recoveries,
+    selectedId,
+    busy,
+    message,
+    loadError,
+    now,
+    load,
+    run,
+  };
 }
 
 export function errorText(code: string): string {

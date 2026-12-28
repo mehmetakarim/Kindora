@@ -7,7 +7,7 @@ use crate::auth::{Authorizer, DenyReason};
 use crate::handler::{Disposition, SessionHandler};
 use crate::{AgentState, ClientInfo, ConnectionLimits};
 use ipc_protocol::frame::{read_frame, write_frame, FrameError};
-use ipc_protocol::transport::PeerIdentity;
+use ipc_protocol::transport::{PeerAccount, PeerIdentity};
 use ipc_protocol::{ErrorCode, Response};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +38,7 @@ fn write_response<S: Write>(stream: &mut S, r: &Response) -> Result<(), FrameErr
     write_frame(stream, &r.to_bytes())
 }
 
-pub fn serve_connection<S: Read + Write>(
+pub fn serve_connection<S: Read + Write + PeerAccount>(
     stream: &mut S,
     peer: &PeerIdentity,
     state: &AgentState,
@@ -74,7 +74,8 @@ pub fn serve_connection<S: Read + Write>(
             Ok(body) => {
                 last_activity = Instant::now();
                 requests += 1;
-                let (resp, disposition) = handler.handle(state, &body);
+                let (resp, disposition) =
+                    handler.handle_from(state, &body, &|| stream.account_kind());
                 if let Err(e) = write_response(stream, &resp) {
                     break ConnectionOutcome::Broken(e.to_string());
                 }

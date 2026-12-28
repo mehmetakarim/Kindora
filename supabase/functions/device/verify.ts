@@ -6,7 +6,15 @@ export const SIGNATURE_VERSION = "KINDORA-DEVICE-V1";
 export const MAX_SKEW_MS = 5 * 60 * 1000;
 export const MAX_BODY_BYTES = 2048;
 
-export const ACTIONS = ["pairing-start", "pairing-status", "pairing-cancel", "sync"] as const;
+export const ACTIONS = [
+  "pairing-start",
+  "pairing-status",
+  "pairing-cancel",
+  "sync",
+  "local-approval",
+  "recovery-start",
+  "recovery-status",
+] as const;
 export type Action = (typeof ACTIONS)[number];
 
 export function b64url(bytes: Uint8Array): string {

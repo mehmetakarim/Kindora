@@ -40,6 +40,12 @@ insert into device_credentials (device_id, public_key, key_thumbprint) values
 insert into device_pairing_requests (id, status, public_key, key_thumbprint, check_number, device_name, platform, family_id, expires_at) values
   ('ae000000-0000-0000-0000-000000000001', 'claimed', repeat('C', 87), repeat('C', 43), '123456', 'Yeni A', 'windows', 'aa000000-0000-0000-0000-000000000001', now() + interval '5 min'),
   ('be000000-0000-0000-0000-000000000001', 'claimed', repeat('D', 87), repeat('D', 43), '123456', 'Yeni B', 'windows', 'bb000000-0000-0000-0000-000000000001', now() + interval '5 min');
+update device_pairing_requests set claimed_by = case device_name
+  when 'Yeni A' then 'a0000000-0000-0000-0000-000000000001'::uuid
+  else 'b0000000-0000-0000-0000-000000000001' end;
+select throws_ok($$insert into device_policy_assignments (device_id, family_id, version, rules) values ('ad000000-0000-0000-0000-000000000001','aa000000-0000-0000-0000-000000000001',1,'{}')$$,
+  '23514', 'ownership_not_confirmed', 'sahipliği doğrulanmamış cihaza politika atanamaz');
+update devices set ownership_confirmed_at = now();
 insert into device_policy_assignments (device_id, family_id, version, rules) values
   ('ad000000-0000-0000-0000-000000000001', 'aa000000-0000-0000-0000-000000000001', 1, '{}'),
   ('bd000000-0000-0000-0000-000000000001', 'bb000000-0000-0000-0000-000000000001', 1, '{}');
@@ -82,6 +88,7 @@ select is((select count(*)::int from profiles), 1, 'A yalnız kendi profilini g�
 
 select throws_ok('select * from device_credentials', '42501', null, 'cihaz anahtar kayıtları ebeveyne kapalı');
 select throws_ok('select code_hash from device_pairing_requests', '42501', null, 'kod özeti ebeveyne kapalı');
+select throws_ok('select approval_hash from device_pairing_requests', '42501', null, 'onay anahtarı özeti ebeveyne kapalı');
 select throws_ok('select public_key from device_pairing_requests', '42501', null, 'anahtar ebeveyne kapalı');
 select throws_ok('select * from private.rate_events', '42501', null, 'private tablolar kapalı');
 

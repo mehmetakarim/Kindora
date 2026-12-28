@@ -5,10 +5,11 @@ import { trCloud } from "../../i18n/trCloud";
 import AuthCard from "./AuthCard.vue";
 import DevicesView from "./DevicesView.vue";
 import FamilyView from "./FamilyView.vue";
+import RecoveryCard from "./RecoveryCard.vue";
 
 const props = defineProps<{ source: CloudSource; view: "family" | "devices" }>();
 const c = useCloud(props.source);
-const { email, families, family, selectedId, busy, message, loadError, now } = c;
+const { email, families, family, recoveries, selectedId, busy, message, loadError, now } = c;
 </script>
 
 <template>
@@ -72,14 +73,18 @@ const { email, families, family, selectedId, busy, message, loadError, now } = c
           :busy="busy"
           :run="c.run"
         />
-        <DevicesView
-          v-else
-          :source="source"
-          :family="family"
-          :busy="busy"
-          :now="now"
-          :run="c.run"
-        />
+        <template v-else>
+          <DevicesView
+            :source="source"
+            :family="family"
+            :busy="busy"
+            :now="now"
+            :notices="recoveries.notices"
+            :run="c.run"
+          />
+          <!-- Aile kurmamış ebeveyn de başvurabilir. -->
+          <RecoveryCard :source="source" :mine="recoveries.mine" :busy="busy" :run="c.run" />
+        </template>
       </template>
     </template>
   </div>

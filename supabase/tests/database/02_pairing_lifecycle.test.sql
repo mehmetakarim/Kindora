@@ -15,6 +15,8 @@ end $$;
 -- Cihaz uçlarını service_role gibi çağırır. n: anahtarı ve istek numarasını türetir.
 create function tap.start(k text, n text, ip text default 'ip1') returns jsonb language sql as $$
   select public.device_api_pairing_start(repeat(k, 43), n, repeat(k, 87), '000123', 'PC', 'windows', '0.1.0', ip) $$;
+create function tap.approve_here(k text, n text, p_key text, kind text default 'standard') returns jsonb language sql as $$
+  select public.device_api_local_approval(repeat(k, 43), n, 'pairing', p_key, kind) $$;
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('a0000000-0000-0000-0000-000000000001', 'a@example.test', now()),
@@ -62,7 +64,22 @@ reset role;
 select is((select count(*)::int from devices), 0, 'kodun kullanılması cihaz oluşturmaz');
 select is(device_api_sync(repeat('A',43), 'n6', '0.1.0') ->> 'error', 'unknown_device', 'onay beklerken cihaz yetkisizdir');
 
--- ── Onay ──
+-- ── Onay: hesap + cihazda girilen anahtar birlikte ──
+select matches((select v->>'approval_key' from r where k='c1'), '^[2-9A-HJ-NP-Z]{16}$', 'onay anahtarı yalnız kodu kullanan hesaba döner');
+select is((select count(*)::int from device_pairing_requests q where row_to_json(q)::text like '%' || (select v->>'approval_key' from r where k='c1') || '%'), 0, 'onay anahtarının kendisi saklanmaz');
+select tap.act_as('a0000000-0000-0000-0000-000000000001');
+select is(approve_pairing((select (v->>'request_id')::uuid from r where k='c1'), (select id from children), 'PC') ->> 'error', 'local_approval_required', 'cihazda onay olmadan hesap tek başına sahiplenemez');
+reset role;
+select is((select count(*)::int from devices), 0, 'cihaz oluşmadı');
+select is(tap.approve_here('A', 'p1', (select v->>'approval_key' from r where k='c1'), 'administrator') ->> 'error', 'account_not_supported', 'yönetici hesap türü doğru anahtarla da kabul edilmez');
+select is(tap.approve_here('A', 'p2', (select v->>'approval_key' from r where k='c1'), 'unknown') ->> 'error', 'account_not_supported', 'bilinmeyen hesap türü reddedilir');
+select is(tap.approve_here('A', 'p3', (select v->>'approval_key' from r where k='c1'), 'dev') ->> 'error', 'account_not_supported', 'Windows cihazı geliştirme türünü kullanamaz');
+select is(tap.approve_here('A', 'p4', (select v->>'code' from r where k='s1')) ->> 'error', 'wrong_approval', 'eşleştirme kodu onay anahtarı yerine geçmez');
+select is(tap.approve_here('Z', 'p5', (select v->>'approval_key' from r where k='c1')) ->> 'error', 'pairing_closed', 'anahtar başka cihazdan gönderilemez');
+select is((select locally_approved_at from device_pairing_requests where key_thumbprint = repeat('A',43)), null, 'reddedilen denemeler onay sayılmaz');
+select is(tap.approve_here('A', 'p6', lower((select v->>'approval_key' from r where k='c1'))) ->> 'ok', 'true', 'doğru anahtar cihazdan gelince onaylanır');
+select is(tap.approve_here('A', 'p6', (select v->>'approval_key' from r where k='c1')) ->> 'error', 'replayed', 'aynı imzalı onay isteği yeniden oynatılamaz');
+select is((select count(*)::int from devices), 0, 'cihazdaki onay tek başına sahiplik vermez');
 select tap.act_as('a0000000-0000-0000-0000-000000000001');
 insert into r select 'a1', approve_pairing((v->>'request_id')::uuid, (select id from children), 'Oda PC') from r where k='c1';
 select is((select v->>'ok' from r where k='a1'), 'true', 'onaylandı');
@@ -72,6 +89,9 @@ reset role;
 insert into r select 'st', device_api_pairing_status(repeat('A',43), 'n7', (v->>'pairing_id')::uuid) from r where k='s1';
 select is((select v->>'device_id' from r where k='st'), (select v->>'device_id' from r where k='a1'), 'cihaz kimliğini öğrenir');
 select is((select v->>'child_name' from r where k='st'), 'Çocuk A', 'çocuk adı döner');
+select is((select v->>'owner_hint' from r where k='st'), 'a***@example.test', 'cihaz bağlandığı hesabı maskeli görür');
+select is(tap.approve_here('A', 'p7', (select v->>'approval_key' from r where k='c1')) ->> 'error', 'pairing_closed', 'kullanılmış onay anahtarı yeniden geçmez');
+select is((select ownership_confirmed_at is not null and account_kind = 'standard' from devices), true, 'sahiplik kanıtı cihaz kaydındadır');
 select is(device_api_pairing_cancel(repeat('A',43), 'n8', (select (v->>'pairing_id')::uuid from r where k='s1')) ->> 'error', 'pairing_closed', 'onaydan sonra iptal edilemez');
 
 -- ── Eşitleme ve politika sürümü ──

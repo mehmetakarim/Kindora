@@ -12,6 +12,8 @@ fn main() {
             "pairing_status",
             "pairing_start",
             "pairing_cancel",
+            "recovery_start",
+            "parent_approve_ownership",
         ]),
     ))
     .expect("tauri-build failed");

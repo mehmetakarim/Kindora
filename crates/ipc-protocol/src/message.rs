@@ -21,6 +21,9 @@ pub const MAX_MESSAGE_ID_LEN: usize = 64;
 /// - P2.B: `GET_PAIRING` (salt okunur), `START_PAIRING` ve `CANCEL_PAIRING`
 ///   (yalnız eşleştirilmemiş cihazda kod ister / iptal eder; ADR-0019). Yetki
 ///   vermez: cihazı aileye yalnız ebeveynin sunucudaki onayı bağlar.
+/// - P2.C: `START_RECOVERY` (yalnız eşleştirilmiş cihazda kurtarma kodu ister;
+///   ADR-0020). Sahipliği değiştirmez. Cihazdaki sahiplik onayını veren komut
+///   **yoktur**: onay yalnız yöneticinin yazabildiği dosyayla verilir.
 ///
 /// Kilit, süreç sonlandırma veya kural değiştirme komutu **yoktur**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,10 +40,11 @@ pub enum CommandType {
     GetPairing,
     StartPairing,
     CancelPairing,
+    StartRecovery,
 }
 
 impl CommandType {
-    pub const ALL: [CommandType; 11] = [
+    pub const ALL: [CommandType; 12] = [
         CommandType::Ping,
         CommandType::GetStatus,
         CommandType::HealthCheck,
@@ -52,6 +56,7 @@ impl CommandType {
         CommandType::GetPairing,
         CommandType::StartPairing,
         CommandType::CancelPairing,
+        CommandType::StartRecovery,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -67,6 +72,7 @@ impl CommandType {
             CommandType::GetPairing => "GET_PAIRING",
             CommandType::StartPairing => "START_PAIRING",
             CommandType::CancelPairing => "CANCEL_PAIRING",
+            CommandType::StartRecovery => "START_RECOVERY",
         }
     }
 

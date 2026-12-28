@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-parent-approve-ownership"
+description = "Enables the parent_approve_ownership command without any pre-configured scope."
+commands.allow = ["parent_approve_ownership"]
+
+[[permission]]
+identifier = "deny-parent-approve-ownership"
+description = "Denies the parent_approve_ownership command without any pre-configured scope."
+commands.deny = ["parent_approve_ownership"]

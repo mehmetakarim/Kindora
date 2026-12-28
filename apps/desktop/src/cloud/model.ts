@@ -21,6 +21,17 @@ export function formatCode(code: string): string {
   return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
 
+/** Uzun anahtarlar dörderli gruplarla gösterilir. */
+export function formatKey(key: string): string {
+  return key.match(/.{1,4}/g)?.join("-") ?? key;
+}
+
+/** Elle yazılan onay (16) ya da kurtarma (20) anahtarı; biçimi uymazsa null. */
+export function parseKey(input: string, length: 16 | 20): string | null {
+  const key = input.replace(/[\s-]/g, "").toUpperCase();
+  return key.length === length && /^[2-9A-HJ-NP-Z]+$/.test(key) ? key : null;
+}
+
 /** Sunucudaki kısıtla aynı: 1–60 karakter, denetim karakteri yok. */
 export function cleanName(input: string): string | null {
   const name = input.trim();

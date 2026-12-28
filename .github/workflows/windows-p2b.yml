@@ -12,7 +12,7 @@ name: windows-p2b
 
 on:
   push:
-    branches: [main, wp-p2b]
+    branches: [main, wp-p2b, wp-p2c]
   workflow_dispatch:
 
 permissions:

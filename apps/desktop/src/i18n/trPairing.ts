@@ -10,7 +10,7 @@ export const trPairing = {
       "Bir kod oluştur ve ebeveynine göster. Ebeveynin kendi hesabından onay verince bilgisayar ailene eklenir.",
     STARTING: "Kod hazırlanıyor…",
     PENDING: "Ebeveynin bu kodu Kindora ebeveyn panelinde “Cihazlarım” bölümüne yazsın.",
-    CLAIMED: "Ebeveynin kodu girdi. Şimdi aşağıdaki sayıyı karşılaştırıp onaylamasını bekliyoruz.",
+    CLAIMED: "Kod kullanıldı. Ebeveynin bu bilgisayarda ve kendi hesabında onay verecek.",
     PAIRED: "Bu bilgisayar ailene bağlı.",
     UNAVAILABLE: "Eşleştirme şu anda kullanılamıyor. Kindora yerel olarak çalışmaya devam eder.",
   },
@@ -19,6 +19,10 @@ export const trPairing = {
   cancel: "Vazgeç",
   code: "Kod",
   qr: "Eşleştirme kodunun QR görüntüsü",
+  owner: (who: string) => `Bağlanılacak hesap: ${who}`,
+  ownerWarning: "Bu adresi tanımıyorsan “Vazgeç”e bas ve ebeveynine haber ver.",
+  waitLocal: "Ebeveyninin bu bilgisayarda onay vermesi bekleniyor.",
+  waitParent: "Bu bilgisayardaki onay tamam. Ebeveyninin son adımı bekleniyor.",
   check: "Denetim sayısı",
   checkHint: "Ebeveynin ekranında aynı sayı görünmeli.",
   left: (secs: number) => `Kalan süre: ${String(Math.floor(secs / 60))} dk ${String(secs % 60)} sn`,
@@ -34,14 +38,43 @@ export const trPairing = {
     expired: "Önceki kodun süresi doldu.",
     cancelled: "Önceki kod iptal edildi.",
     revoked: "Ebeveynin eşleştirmeyi kaldırdı. Yerel kurallar ve kullanım bilgilerin değişmedi.",
+    recovered:
+      "Eski aile bağlantısı kaldırıldı. Ebeveyninle yeni kod oluşturabilirsiniz. Yerel kurallar ve kullanım bilgilerin değişmedi.",
+    account_not_supported: "Bu Windows hesabıyla eşleştirme yapılamıyor. Ebeveyninden yardım iste.",
     key_lost: "Cihaz kimliği bulunamadı; yeniden eşleştirmek gerekiyor.",
   } as Record<string, string>,
   detail: {
     offline: "Sunucuya şu anda ulaşılamıyor. Bağlantı gelince kendiliğinden denenecek.",
     rate_limited: "Çok fazla deneme yapıldı. Biraz sonra yeniden dene.",
+    wrong_approval: "Ebeveyninin girdiği onay anahtarı kabul edilmedi. Yeniden denemesi gerekiyor.",
+    recovery_open: "Zaten açık bir başvuru var; sonucu bekleniyor.",
+    account_not_supported:
+      "Bu Windows hesabı yönetici olduğu için eşleştirme güvenli biçimde yapılamıyor. Ebeveynin senin için standart bir Windows hesabı ayarlayabilir. Kindora yerel olarak çalışmaya devam eder.",
+    account_unverified:
+      "Windows hesabının türü doğrulanamadığı için eşleştirme başlatılmadı. Bilgisayarı yeniden başlatıp dene.",
     throttled: "Yeni kod için birkaç saniye bekle.",
     agent_unreachable: "Kindora servisine ulaşılamıyor.",
     agent_unsupported: "Kindora servisi bu özelliği desteklemiyor; güncelleme gerekiyor.",
   } as Record<string, string>,
-  problem: "Geçici bir sorun var",
+  // Çocuk ekranında teknik kod gösterilmez.
+  problem: "Geçici bir sorun var. Kindora yerel olarak çalışmaya devam ediyor.",
+  recovery: {
+    summary: "Bu aile yanlış mı?",
+    intro:
+      "Bilgisayarın yanlış bir hesaba bağlandıysa ebeveyninle birlikte bir kurtarma kodu oluşturabilirsiniz. Kod tek başına hiçbir şeyi değiştirmez.",
+    start: "Kurtarma kodu oluştur",
+    renew: "Yeni kurtarma kodu",
+    code: "Kurtarma kodu",
+    phase: {
+      STARTING: "Kurtarma kodu hazırlanıyor…",
+      PENDING: "Ebeveynin bu kodu kendi hesabında “Cihazlarım” bölümüne yazsın.",
+      CLAIMED: "Kod kullanıldı. Ebeveyninin bu bilgisayarda onay vermesi bekleniyor.",
+      REVIEWING: "Başvuru inceleniyor. Sonuçlanana kadar bilgisayar bugünkü ailesine bağlı kalır.",
+    },
+    result: {
+      denied: "Kurtarma başvurusu kabul edilmedi. Hiçbir şey değişmedi.",
+      cancelled: "Kurtarma başvurusu geri çekildi. Hiçbir şey değişmedi.",
+      expired: "Kurtarma başvurusunun süresi doldu. Hiçbir şey değişmedi.",
+    } as Record<string, string>,
+  },
 };

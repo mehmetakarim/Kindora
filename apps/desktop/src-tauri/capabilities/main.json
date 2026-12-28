@@ -14,6 +14,8 @@
     "allow-parent-save-policy",
     "allow-pairing-status",
     "allow-pairing-start",
-    "allow-pairing-cancel"
+    "allow-pairing-cancel",
+    "allow-recovery-start",
+    "allow-parent-approve-ownership"
   ]
 }

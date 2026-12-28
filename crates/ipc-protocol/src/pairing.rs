@@ -30,6 +30,38 @@ pub enum PairingPhase {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RecoveryPhase {
+    Starting,
+    /// Kurtarma kodu gösteriliyor.
+    Pending,
+    /// Bir hesap kodu kullandı; cihazda onay bekleniyor.
+    Claimed,
+    /// Cihazda onaylandı; kanıt ya da karar bekleniyor.
+    Reviewing,
+}
+
+/// Açık kurtarma başvurusu (P2.C, ADR-0020). Sonuçlanana kadar cihaz mevcut
+/// ailesine bağlı kalır.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryStatus {
+    pub phase: RecoveryPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_secs: Option<u32>,
+    /// Kodu kullanan hesabın maskelenmiş adresi (yalnız `CLAIMED`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_hint: Option<String>,
+}
+
+fn is_shown_code(c: &str) -> bool {
+    c.len() == 8
+        && c.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingStatus {
     pub snapshot_version: u16,
@@ -40,7 +72,8 @@ pub struct PairingStatus {
     /// Yalnız `PENDING`. Agent yeniden başladıysa yoktur (diske yazılmaz).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// `PENDING` / `CLAIMED`: ebeveyn ekranındakiyle karşılaştırılacak sayı.
+    /// `PENDING` / `CLAIMED` ve açık kurtarma: ebeveyn ekranındakiyle
+    /// karşılaştırılacak sayı.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_number: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,15 +84,30 @@ pub struct PairingStatus {
     pub family_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_name: Option<String>,
+    /// Yalnız `CLAIMED`: bağlanılacak hesabın maskelenmiş adresi (yanlış hesap
+    /// uyarısı için; ör. `a***e@example.test`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_hint: Option<String>,
+    /// Cihazdaki ebeveyn onayı alındı (P2.C).
+    #[serde(default)]
+    pub locally_approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryStatus>,
+    /// Son kurtarma başvurusunun sonucu: `denied`, `cancelled`, `expired`.
+    /// Üçünde de sahiplik değişmemiştir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_result: Option<String>,
     /// Son başarılı eşitleme (Unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_ms: Option<u64>,
     /// Önceki eşleştirmenin sonucu: `paired`, `rejected`, `expired`,
-    /// `cancelled`, `revoked`, `key_lost`.
+    /// `cancelled`, `revoked`, `recovered`, `account_not_supported`, `key_lost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_result: Option<String>,
-    /// Yalnız `START_PAIRING` / `CANCEL_PAIRING` yanıtında: `accepted`,
-    /// `already_paired`, `throttled`, `not_pending`, `not_available`.
+    /// Yalnız istek komutlarının yanıtında: `accepted`, `already_paired`,
+    /// `not_paired`, `throttled`, `not_pending`, `not_available`,
+    /// `recovery_open`, `account_not_supported` (günlük Windows hesabı
+    /// yönetici), `account_unverified` (hesap türü okunamadı).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_result: Option<String>,
     pub computed_at_ms: u64,
@@ -77,6 +125,10 @@ impl PairingStatus {
             device_name: None,
             family_name: None,
             child_name: None,
+            owner_hint: None,
+            locally_approved: false,
+            recovery: None,
+            recovery_result: None,
             last_sync_ms: None,
             last_result: None,
             request_result: None,
@@ -89,22 +141,42 @@ impl PairingStatus {
         if self.snapshot_version != PAIRING_SNAPSHOT_VERSION {
             return Err("unsupported_snapshot_version");
         }
-        if [&self.detail, &self.last_result, &self.request_result]
-            .into_iter()
-            .flatten()
-            .any(|c| !is_restriction_code(c))
+        if [
+            &self.detail,
+            &self.last_result,
+            &self.request_result,
+            &self.recovery_result,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|c| !is_restriction_code(c))
         {
             return Err("invalid_code");
         }
-        if self.code.as_ref().is_some_and(|c| {
-            self.phase != PairingPhase::Pending
-                || c.len() != 8
-                || !c
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        }) {
+        if self
+            .code
+            .as_ref()
+            .is_some_and(|c| self.phase != PairingPhase::Pending || !is_shown_code(c))
+        {
             return Err("invalid_pairing_code");
         }
+        if self.owner_hint.is_some() && self.phase != PairingPhase::Claimed {
+            return Err("unexpected_owner_hint");
+        }
+        let recovery_hint = match &self.recovery {
+            None => &None,
+            Some(r) => {
+                if self.phase != PairingPhase::Paired
+                    || (r.owner_hint.is_some() && r.phase != RecoveryPhase::Claimed)
+                    || r.code
+                        .as_ref()
+                        .is_some_and(|c| r.phase != RecoveryPhase::Pending || !is_shown_code(c))
+                {
+                    return Err("invalid_recovery");
+                }
+                &r.owner_hint
+            }
+        };
         if self
             .check_number
             .as_ref()
@@ -112,10 +184,16 @@ impl PairingStatus {
         {
             return Err("invalid_check_number");
         }
-        if [&self.device_name, &self.family_name, &self.child_name]
-            .into_iter()
-            .flatten()
-            .any(|n| n.is_empty() || n.chars().count() > 60 || n.chars().any(char::is_control))
+        if [
+            &self.device_name,
+            &self.family_name,
+            &self.child_name,
+            &self.owner_hint,
+            recovery_hint,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|n| n.is_empty() || n.chars().count() > 60 || n.chars().any(char::is_control))
         {
             return Err("invalid_name");
         }
@@ -155,8 +233,17 @@ mod tests {
 
     #[test]
     fn inconsistent_statuses_are_refused() {
-        let cases: [fn(&mut PairingStatus); 5] = [
-            |s| s.phase = PairingPhase::Paired, // kod yalnız PENDING'de
+        let cases: [fn(&mut PairingStatus); 7] = [
+            |s| s.owner_hint = Some("a***e@example.test".into()), // yalnız CLAIMED'de
+            |s| {
+                s.recovery = Some(RecoveryStatus {
+                    phase: RecoveryPhase::Starting,
+                    code: None,
+                    expires_in_secs: None,
+                    owner_hint: None,
+                })
+            }, // yalnız PAIRED'de
+            |s| s.phase = PairingPhase::Paired,                   // kod yalnız PENDING'de
             |s| s.code = Some("abcd2345".into()),
             |s| s.check_number = Some("12345".into()),
             |s| s.family_name = Some("a\nb".into()),

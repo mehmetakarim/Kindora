@@ -23,6 +23,26 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 
 ## Aktif / son görevler
 
+### TASK-015 — P2.C: Güvenli cihaz sahipliği ve kurtarma
+
+- **Öncelik:** Yüksek
+- **Durum:** Kodlandı (2026-12-28, dal `wp-p2c`). CI sonuçları aşağıda; `main`'e birleştirilmedi. Barındırılan proje ve Lenovo NOT RUN.
+- **Amaç ve kapsam:** TASK-014'teki üretim engelini (yanlış aile sahiplenmesi) çözmek ve kurtarma yolu eklemek. [Tehdit modeli](security/ownership-threat-model.md), [ADR-0020](decisions/0020-cihaz-sahipligi-ve-kurtarma.md). Kapsam dışı: barındırılan proje, Lenovo, otomatik kısıtlama, sunucudan politika uygulama.
+- **Kabul kriterleri:**
+  - [x] Kod / QR, hesap, yönetici izni veya onay dosyası tek başına sahiplik vermez; üçü birlikte gerekir.
+  - [x] Yönetici veya belirsiz Windows hesabında eşleştirme ağa çıkmadan reddedilir.
+  - [x] Onay, kod ve iptal edilen anahtar yeniden kullanılamaz; beş yanlış denemede istek kapanır.
+  - [x] Kurtarma devretmez; başarısız başvuru sahipliği değiştirmez; veri aileler arasında taşınmaz; adımlar denetim kaydında.
+  - [x] Kesinti, kurtarma ve iptal yerel kuralları ve kullanım verisini değiştirmez.
+  - [x] Çocuk ekranında teknik kod yok; yanlış hesap uyarısı ve sonuçlar Türkçe.
+  - [ ] **Açık karar:** yönetici hesaplı bilgisayarlar (ADR-0012 ile gerilim) — ADR-0020.
+  - [ ] **Açık karar:** kurtarma yetkilisi; tanımlanana kadar elle inceleme kapalı — ADR-0020.
+  - [ ] Barındırılan Supabase, Lenovo, ekranların Windows görünümü — NOT RUN.
+- **Bağımlılıklar:** TASK-014.
+- **Doğrulama sonucu:**
+  - CI sonuçları bekleniyor.
+- **Yayın durumu:** Yayınlanmadı; `main`'e birleştirilmedi.
+
 ### TASK-014 — P2.B: Supabase Auth, aile yönetimi ve güvenli cihaz eşleştirme
 
 - **Öncelik:** Yüksek

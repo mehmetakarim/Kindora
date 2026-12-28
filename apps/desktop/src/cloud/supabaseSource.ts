@@ -1,5 +1,12 @@
 import { createClient, isAuthError } from "@supabase/supabase-js";
-import { CloudError, type CloudSource, type Device, type Family } from "./types.ts";
+import {
+  type Claimed,
+  CloudError,
+  type CloudSource,
+  type Device,
+  type Family,
+  type RecoveryStatus,
+} from "./types.ts";
 
 const AUTH_CODES: Record<string, string> = {
   invalid_credentials: "invalid_credentials",
@@ -48,7 +55,13 @@ interface FamilyRow {
     check_number: string;
     expires_at: string;
     status: string;
+    locally_approved_at: string | null;
   }[];
+}
+
+interface RecoveryRows {
+  mine: { id: string; status: RecoveryStatus; check_number: string; created_at: string }[];
+  notices: { id: string; device_id: string; created_at: string; objected: boolean }[];
 }
 
 /**
@@ -84,11 +97,28 @@ export function createSupabaseSource(url: string, publishableKey: string): Cloud
     return r;
   }
 
-  async function rpc(name: string, args: Record<string, unknown>): Promise<void> {
+  async function rpc(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
     const r = await client.rpc(name, args);
     if (r.error) throw dbError(r.error, r.status);
     const body = r.data as { ok?: boolean; error?: string } | null;
     if (body?.ok !== true) throw new CloudError(body?.error ?? "unknown");
+    return body;
+  }
+  const command = async (name: string, args: Record<string, unknown>) => {
+    await rpc(name, args);
+  };
+  /** Bir kez dönen anahtar; gelmediyse işlem başarılı sayılmaz. */
+  function secret(body: Record<string, unknown>, name: string): string {
+    const v = body[name];
+    if (typeof v !== "string" || v === "") throw new CloudError("unknown");
+    return v;
+  }
+  async function claim(name: string, args: Record<string, unknown>): Promise<Claimed> {
+    const body = await rpc(name, args);
+    return { requestId: secret(body, "request_id"), approvalKey: secret(body, "approval_key") };
   }
 
   return {
@@ -161,7 +191,7 @@ export function createSupabaseSource(url: string, publishableKey: string): Cloud
         .select(
           "id,name,children(id,display_name)," +
             "devices(id,child_id,name,status,agent_version,paired_at,last_seen_at)," +
-            "device_pairing_requests(id,device_name,check_number,expires_at,status)",
+            "device_pairing_requests(id,device_name,check_number,expires_at,status,locally_approved_at)",
         )
         .order("created_at");
       if (r.error) throw dbError(r.error, r.status);
@@ -185,10 +215,11 @@ export function createSupabaseSource(url: string, publishableKey: string): Cloud
             deviceName: p.device_name,
             checkNumber: p.check_number,
             expiresAt: Date.parse(p.expires_at),
+            locallyApproved: p.locally_approved_at !== null,
           })),
       }));
     },
-    createFamily: (name) => rpc("create_family", { p_name: name }),
+    createFamily: (name) => command("create_family", { p_name: name }),
     async addChild(familyId, name) {
       const r = await client.from("children").insert({ family_id: familyId, display_name: name });
       if (r.error) throw dbError(r.error, r.status);
@@ -203,14 +234,42 @@ export function createSupabaseSource(url: string, publishableKey: string): Cloud
       if (r.data.length === 0) throw new CloudError("not_authorized");
     },
     claimCode: (familyId, code) =>
-      rpc("claim_pairing_code", { p_family_id: familyId, p_code: code }),
-    approvePairing: (requestId, childId, deviceName) =>
-      rpc("approve_pairing", {
+      claim("claim_pairing_code", { p_family_id: familyId, p_code: code }),
+    async approvePairing(requestId, childId, deviceName) {
+      const body = await rpc("approve_pairing", {
         p_request_id: requestId,
         p_child_id: childId,
         p_device_name: deviceName,
-      }),
-    rejectPairing: (requestId) => rpc("reject_pairing", { p_request_id: requestId }),
-    revokeDevice: (deviceId) => rpc("revoke_device", { p_device_id: deviceId }),
+      });
+      return secret(body, "recovery_key");
+    },
+    rejectPairing: (requestId) => command("reject_pairing", { p_request_id: requestId }),
+    revokeDevice: (deviceId) => command("revoke_device", { p_device_id: deviceId }),
+    rotateRecoveryKey: async (deviceId) =>
+      secret(await rpc("rotate_recovery_key", { p_device_id: deviceId }), "recovery_key"),
+    async recoveries() {
+      const r = await client.rpc("recovery_overview");
+      if (r.error) throw dbError(r.error, r.status);
+      const rows = r.data as RecoveryRows;
+      return {
+        mine: rows.mine.map((m) => ({
+          id: m.id,
+          status: m.status,
+          checkNumber: m.check_number,
+          createdAt: Date.parse(m.created_at),
+        })),
+        notices: rows.notices.map((n) => ({
+          id: n.id,
+          deviceId: n.device_id,
+          createdAt: Date.parse(n.created_at),
+          objected: n.objected,
+        })),
+      };
+    },
+    claimRecovery: (code) => claim("claim_recovery_code", { p_code: code }),
+    recoverWithKey: (requestId, recoveryKey) =>
+      command("recover_with_key", { p_request_id: requestId, p_recovery_key: recoveryKey }),
+    withdrawRecovery: (requestId) => command("withdraw_recovery", { p_request_id: requestId }),
+    objectRecovery: (requestId) => command("object_recovery", { p_request_id: requestId }),
   };
 }

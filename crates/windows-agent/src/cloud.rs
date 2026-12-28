@@ -8,6 +8,9 @@
 //!   (127.0.0.1) http yalnız ayarda açıkça istenirse kullanılır (DEV/CI).
 //! - Kendi iş parçacığı ve kendi veritabanı vardır; ağ sorunu ölçümü, yerel
 //!   kuralları ve IPC'yi bekletmez. Sunucudan gelen hiçbir şey uygulanmaz.
+//! - Cihazdaki sahiplik onayı (P2.C, ADR-0020) yalnız agent klasöründeki, yalnız
+//!   yöneticinin yazabildiği dosyadan okunur; IPC'de onay komutu yoktur. Dosya
+//!   yalnız onay beklenirken yoklanır.
 
 mod keys;
 #[cfg(windows)]
@@ -19,7 +22,11 @@ use device_cloud::machine::{CloudConfig, CloudMachine};
 use device_cloud::protocol::{is_display_name, MAX_REPLY_BYTES};
 use device_cloud::store::CloudStore;
 use device_cloud::{HttpReply, Offline, Transport};
-use ipc_protocol::{now_ms, PairingPhase, PairingStatus};
+use ipc_protocol::transport::AccountKind;
+use ipc_protocol::{
+    now_ms, OwnershipApproval, PairingPhase, PairingStatus, RecoveryPhase, RecoveryStatus,
+    MAX_OWNERSHIP_APPROVAL_BYTES, OWNERSHIP_APPROVAL_FILE_NAME,
+};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,6 +111,30 @@ fn load_config(setup: &CloudSetup) -> Result<Option<String>, &'static str> {
     bytes.map(|b| parse_config(&b)).transpose()
 }
 
+/// Onay dosyası. `Ok(None)`: henüz yok. `Err`: var ama kullanılamaz.
+fn load_approval(setup: &CloudSetup) -> Result<Option<OwnershipApproval>, &'static str> {
+    let bytes = match setup {
+        CloudSetup::Disabled => None,
+        CloudSetup::BesideExe => {
+            let dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .ok_or("approval_unavailable")?;
+            restriction_control::load_bytes(
+                &dir,
+                OWNERSHIP_APPROVAL_FILE_NAME,
+                MAX_OWNERSHIP_APPROVAL_BYTES,
+            )
+            .map_err(|_| "approval_untrusted")?
+        }
+        // Yalnız konsol (DEV/CI): ayar dosyasının yanında, güven denetimi yok.
+        CloudSetup::DevFile(p) => {
+            std::fs::read(p.with_file_name(OWNERSHIP_APPROVAL_FILE_NAME)).ok()
+        }
+    };
+    bytes.map(|b| OwnershipApproval::parse(&b)).transpose()
+}
+
 struct HttpTransport {
     agent: ureq::Agent,
     base: String,
@@ -182,8 +213,9 @@ fn device_name() -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
-    Start,
+    Start(AccountKind),
     Cancel,
+    Recover(AccountKind),
 }
 
 #[derive(Debug)]
@@ -191,6 +223,7 @@ struct Shared {
     status: PairingStatus,
     pending: Option<Command>,
     last_start: Option<Instant>,
+    last_recovery: Option<Instant>,
 }
 
 /// IPC'nin gördüğü yüz: durum anlık görüntüsü ve istek kutusu. Ağ beklemez.
@@ -200,6 +233,13 @@ pub struct CloudRuntime {
 }
 
 const START_GAP: Duration = Duration::from_secs(5);
+const APPROVAL_POLL: Duration = Duration::from_secs(2);
+const RECOVERY_STARTING: RecoveryStatus = RecoveryStatus {
+    phase: RecoveryPhase::Starting,
+    code: None,
+    expires_in_secs: None,
+    owner_hint: None,
+};
 
 impl CloudRuntime {
     fn new(status: PairingStatus) -> Self {
@@ -208,6 +248,7 @@ impl CloudRuntime {
                 status,
                 pending: None,
                 last_start: None,
+                last_recovery: None,
             }),
         }
     }
@@ -227,8 +268,14 @@ impl CloudRuntime {
         let mut s = self.lock();
         s.status = status;
         // Komut bu görüntüden sonra geldiyse arayüz onu görmeye devam etmeli.
-        if s.pending == Some(Command::Start) {
-            s.status.phase = PairingPhase::Starting;
+        match s.pending {
+            Some(Command::Start(_)) => {
+                s.status = PairingStatus::inactive(PairingPhase::Starting, None);
+            }
+            Some(Command::Recover(_)) if s.status.phase == PairingPhase::Paired => {
+                s.status.recovery = Some(RECOVERY_STARTING);
+            }
+            _ => {}
         }
     }
 }
@@ -238,16 +285,20 @@ impl PairingService for CloudRuntime {
         self.lock().status.clone()
     }
 
-    fn start_pairing(&self) -> PairingStatus {
+    fn start_pairing(&self, account: AccountKind) -> PairingStatus {
         let mut s = self.lock();
         let result = match s.status.phase {
             PairingPhase::Disabled | PairingPhase::Unavailable => "not_available",
             PairingPhase::Paired => "already_paired",
+            // Güvenli ret: ağa çıkılmaz, kod istenmez.
+            _ if CloudMachine::account_problem(account).is_some() => {
+                CloudMachine::account_problem(account).unwrap_or_default()
+            }
             _ if s.pending.is_some() || s.last_start.is_some_and(|t| t.elapsed() < START_GAP) => {
                 "throttled"
             }
             _ => {
-                s.pending = Some(Command::Start);
+                s.pending = Some(Command::Start(account));
                 s.last_start = Some(Instant::now());
                 s.status = PairingStatus::inactive(PairingPhase::Starting, None);
                 "accepted"
@@ -265,6 +316,29 @@ impl PairingService for CloudRuntime {
             }
             PairingPhase::Disabled | PairingPhase::Unavailable => "not_available",
             _ => "not_pending",
+        };
+        Self::answer(&s, result)
+    }
+
+    fn start_recovery(&self, account: AccountKind) -> PairingStatus {
+        let mut s = self.lock();
+        let phase = s.status.recovery.as_ref().map(|r| r.phase);
+        let result = match s.status.phase {
+            PairingPhase::Disabled | PairingPhase::Unavailable => "not_available",
+            PairingPhase::Paired if phase == Some(RecoveryPhase::Reviewing) => "recovery_open",
+            PairingPhase::Paired
+                if s.pending.is_some()
+                    || s.last_recovery.is_some_and(|t| t.elapsed() < START_GAP) =>
+            {
+                "throttled"
+            }
+            PairingPhase::Paired => {
+                s.pending = Some(Command::Recover(account));
+                s.last_recovery = Some(Instant::now());
+                s.status.recovery = Some(RECOVERY_STARTING);
+                "accepted"
+            }
+            _ => "not_paired",
         };
         Self::answer(&s, result)
     }
@@ -315,20 +389,34 @@ pub fn start(
     let thread_rt = rt.clone();
     let handle = thread::spawn(move || {
         let epoch = Instant::now();
+        let mut approval_checked: Option<Instant> = None;
         while !shutdown.load(Ordering::SeqCst) {
             let mono = epoch.elapsed().as_millis() as u64;
             let command = thread_rt.lock().pending.take();
             match command {
-                Some(Command::Start) => {
-                    machine.request_start(mono);
+                Some(Command::Start(account)) => {
+                    machine.request_start(mono, account);
                 }
                 Some(Command::Cancel) => {
                     machine.request_cancel(now_ms());
+                }
+                Some(Command::Recover(account)) => {
+                    machine.request_recovery(mono, account);
                 }
                 None => {}
             }
             if command.is_some() {
                 thread_rt.publish(machine.status(now_ms()));
+            }
+            if machine.wants_approval().is_some()
+                && approval_checked.is_none_or(|t| t.elapsed() >= APPROVAL_POLL)
+            {
+                approval_checked = Some(Instant::now());
+                match load_approval(&setup) {
+                    Ok(Some(a)) => machine.offer_approval(&a),
+                    Ok(None) => {}
+                    Err(code) => machine.approval_unusable(code),
+                }
             }
             machine.tick(now_ms(), mono);
             thread_rt.publish(machine.status(now_ms()));

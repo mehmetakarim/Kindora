@@ -122,6 +122,10 @@ export class FakeDevice {
     const text = JSON.stringify(body);
     return await post(action, text, headers ?? (await this.sign(action, text)));
   }
+  /** Cihazda yönetici izniyle girilen onay anahtarı. */
+  approve(key: unknown, subject = "pairing", kind = "dev") {
+    return this.send("local-approval", { subject, approval_key: key, account_kind: kind });
+  }
   start() {
     return this.send("pairing-start", {
       public_key: this.publicKey,

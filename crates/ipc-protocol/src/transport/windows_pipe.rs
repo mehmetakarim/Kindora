@@ -19,7 +19,7 @@
 //!   DACL'ine yalnız sorgu hakkı ekler: [`grant_agent_process_query`] (BUG-003).
 //! - Zaman aşımı: overlapped G/Ç + `WaitForSingleObject` + `CancelIoEx`.
 
-use super::PeerIdentity;
+use super::{AccountKind, PeerAccount, PeerIdentity};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -40,7 +40,10 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    CreateWellKnownSid, EqualSid, GetTokenInformation, RevertToSelf, TokenGroups,
+    WinBuiltinAdministratorsSid, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_GROUPS,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -49,12 +52,13 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
-    GetNamedPipeServerProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_WAIT,
+    GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, ResetEvent,
-    WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, OpenThreadToken,
+    QueryFullProcessImageNameW, ResetEvent, WaitForSingleObject, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -355,6 +359,77 @@ impl PipeServer {
             },
             peer,
         )))
+    }
+}
+
+/// İstemcinin belirteci. İstemci `SECURITY_IDENTIFICATION` ile bağlandığından
+/// belirteç yalnız **okunabilir**; onun adına işlem yapılamaz.
+fn client_token(pipe: HANDLE) -> Result<OwnedHandle, u32> {
+    // SAFETY: geçerli sunucu ucu; taklit bu işlevde her yolda geri alınır.
+    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+        return Err(last_error());
+    }
+    let mut token: HANDLE = null_mut();
+    // SAFETY: sözde iş parçacığı tanıtıcısı ve çıktı işaretçisi. Erişim denetimi
+    // istemcinin değil, bu sürecin kimliğiyle yapılır (OpenAsSelf).
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
+    let err = last_error();
+    // SAFETY: parametresiz.
+    if unsafe { RevertToSelf() } == 0 {
+        // Başka kimlikle sürdürmek güvenli değildir.
+        std::process::abort();
+    }
+    if opened == 0 {
+        return Err(err);
+    }
+    Ok(OwnedHandle(token))
+}
+
+/// Belirteçte Administrators grubu var mı? UAC ile kısıtlanmış belirteçte grup
+/// "yalnız ret" olarak durur; o da yönetici hesabıdır.
+fn is_administrator(token: &OwnedHandle) -> Result<bool, u32> {
+    let mut admins = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+    let admins: PSID = admins.as_mut_ptr().cast();
+    let mut size = SECURITY_MAX_SID_SIZE;
+    // SAFETY: arabellek SECURITY_MAX_SID_SIZE büyüklüğünde ve hizalı.
+    if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), admins, &mut size) }
+        == 0
+    {
+        return Err(last_error());
+    }
+    let mut len = 0u32;
+    // SAFETY: yalnız gereken boyut sorulur.
+    unsafe { GetTokenInformation(token.0, TokenGroups, null_mut(), 0, &mut len) };
+    if len == 0 || len > 1 << 20 {
+        return Err(last_error());
+    }
+    // u64: TOKEN_GROUPS için yeterli hizalama.
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: arabellek en az `len` bayt.
+    if unsafe { GetTokenInformation(token.0, TokenGroups, buf.as_mut_ptr().cast(), len, &mut len) }
+        == 0
+    {
+        return Err(last_error());
+    }
+    let groups = buf.as_ptr().cast::<TOKEN_GROUPS>();
+    // SAFETY: başarıda arabellek `GroupCount` öğeli bir TOKEN_GROUPS taşır; SID
+    // işaretçileri aynı arabelleğin içini gösterir.
+    unsafe {
+        let count = (*groups).GroupCount as usize;
+        let first = std::ptr::addr_of!((*groups).Groups).cast();
+        let list: &[windows_sys::Win32::Security::SID_AND_ATTRIBUTES] =
+            std::slice::from_raw_parts(first, count);
+        Ok(list.iter().any(|g| EqualSid(g.Sid, admins) != 0))
+    }
+}
+
+impl PeerAccount for PipeStream {
+    fn account_kind(&self) -> AccountKind {
+        match client_token(self.handle.0).and_then(|t| is_administrator(&t)) {
+            Ok(true) => AccountKind::Administrator,
+            Ok(false) => AccountKind::Standard,
+            Err(_) => AccountKind::Unknown,
+        }
     }
 }
 

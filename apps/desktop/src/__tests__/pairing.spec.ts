@@ -22,6 +22,9 @@ function source(first: PairingStatus) {
     },
     start: () => Promise.resolve((s.value = pending)),
     cancel: () => Promise.resolve((s.value = { phase: "UNPAIRED", last_result: "cancelled" })),
+    startRecovery: () =>
+      Promise.resolve((s.value = { ...s.value, recovery: { phase: "PENDING", code: "RECV2345" } })),
+    approve: () => Promise.reject(new Error("çocuk ekranı onay veremez")),
   };
   return { s, src };
 }
@@ -58,7 +61,8 @@ describe("çocuk eşleştirme ekranı", () => {
   });
   it("eşleşmiş cihazda kaldırma ya da yeniden eşleştirme düğmesi yoktur", async () => {
     const { w } = await show({ phase: "PAIRED", family_name: "Aile", child_name: "Çocuk" });
-    expect(w.findAll("button")).toHaveLength(0);
+    // Tek düğme kurtarma kodu ister; o da bir şeyi değiştirmez.
+    expect(w.findAll("button").map((b) => b.attributes("data-testid"))).toEqual(["recovery-start"]);
     expect(w.find(id("pairing-facts")).text()).toContain("Aile");
     w.unmount();
   });
@@ -79,6 +83,49 @@ describe("çocuk eşleştirme ekranı", () => {
     s.polls = 0;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(s.polls).toBe(0);
+  });
+  it("bağlanılacak hesabı gösterir ve yanlış hesap için uyarır", async () => {
+    const { w, s } = await show({
+      phase: "CLAIMED",
+      check_number: "012345",
+      owner_hint: "y***n@example.test",
+      locally_approved: false,
+    });
+    expect(w.find(id("pairing-owner")).text()).toContain("y***n@example.test");
+    expect(w.find(id("pairing-owner")).text()).toContain(trPairing.ownerWarning);
+    expect(w.find(id("pairing-step")).text()).toBe(trPairing.waitLocal);
+    s.value = { ...s.value, locally_approved: true };
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(w.find(id("pairing-step")).text()).toBe(trPairing.waitParent);
+    w.unmount();
+  });
+  it("yönetici hesabında reddi anlaşılır yazar; bilinmeyen kodu göstermez", async () => {
+    const { src } = source({ phase: "UNPAIRED" });
+    src.start = () =>
+      Promise.resolve({ phase: "UNPAIRED", request_result: "account_not_supported" });
+    const w = mount(PairingCard, { props: { source: src } });
+    await flushPromises();
+    await w.find(id("pairing-start")).trigger("click");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(w.find(id("problem")).text()).toBe(trPairing.detail.account_not_supported);
+    w.unmount();
+    const other = await show({ phase: "UNPAIRED", detail: "xyz_internal_7" });
+    expect(other.w.find(id("problem")).text()).toBe(trPairing.problem);
+    expect(other.w.text()).not.toContain("xyz_internal_7");
+    other.w.unmount();
+  });
+  it("kurtarma: kod gösterir, başarısız başvuruda bir şey değişmediğini söyler", async () => {
+    const { w, s } = await show({ phase: "PAIRED", family_name: "Aile" });
+    await w.find(id("recovery-start")).trigger("click");
+    await flushPromises();
+    expect(w.find(id("recovery-code")).text()).toBe("RECV-2345");
+    s.value = { phase: "PAIRED", family_name: "Aile", recovery_result: "denied" };
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(w.find(id("recovery-code")).exists()).toBe(false);
+    expect(w.find(id("recovery-result")).text()).toBe(trPairing.recovery.result.denied);
+    expect(w.find(id("pairing-facts")).text()).toContain("Aile");
+    w.unmount();
   });
   it("QR yalnız ekrandaki kodu taşır", () => {
     expect(pairingUri("ABCD2345")).toBe("kindora://pair?v=1&code=ABCD-2345");

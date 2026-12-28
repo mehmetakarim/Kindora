@@ -1,4 +1,7 @@
-import { CloudError, type CloudSource, type Family } from "./types";
+import { CloudError, type CloudSource, type Family, type Recovery } from "./types";
+
+const DEMO_APPROVAL_KEY = "DEMADEMADEMADEMA";
+const DEMO_RECOVERY_KEY = "DEMADEMADEMADEMADEMA";
 
 /**
  * Tarayıcı demosu: bellekteki örnek veri. Ağ yoktur; arayüz her ekranda
@@ -44,6 +47,12 @@ export function createDemoCloudSource(now: () => number = Date.now): CloudSource
     f.pending = f.pending.filter((p) => p.id !== rid);
     return f;
   };
+  const mine: Recovery[] = [];
+  const recovery = (rid: string) => {
+    const r = mine.find((x) => x.id === rid);
+    if (!r) throw new CloudError("recovery_closed");
+    return r;
+  };
   const act = (fn: () => void): Promise<void> => Promise.resolve().then(fn);
   return {
     kind: "demo",
@@ -70,15 +79,18 @@ export function createDemoCloudSource(now: () => number = Date.now): CloudSource
         if (c) c.name = name;
       }),
     claimCode: (fid) =>
-      act(
-        () =>
-          void family(fid).pending.push({
-            id: id(),
-            deviceName: "Örnek yeni cihaz",
-            checkNumber: "042517",
-            expiresAt: now() + 600_000,
-          }),
-      ),
+      Promise.resolve().then(() => {
+        const requestId = id();
+        family(fid).pending.push({
+          id: requestId,
+          deviceName: "Örnek yeni cihaz",
+          checkNumber: "042517",
+          expiresAt: now() + 900_000,
+          // Demo: cihazdaki onay verilmiş varsayılır.
+          locallyApproved: true,
+        });
+        return { requestId, approvalKey: DEMO_APPROVAL_KEY };
+      }),
     approvePairing: (rid, childId, name) =>
       act(
         () =>
@@ -91,12 +103,27 @@ export function createDemoCloudSource(now: () => number = Date.now): CloudSource
             pairedAt: now(),
             lastSeenAt: null,
           }),
-      ),
+      ).then(() => DEMO_RECOVERY_KEY),
     rejectPairing: (rid) => act(() => void withPending(rid)),
     revokeDevice: (did) =>
       act(() => {
         const d = families.flatMap((f) => f.devices).find((x) => x.id === did);
         if (d) d.status = "revoked";
       }),
+    rotateRecoveryKey: () => Promise.resolve(DEMO_RECOVERY_KEY),
+    recoveries: () => Promise.resolve({ mine: structuredClone(mine), notices: [] }),
+    claimRecovery: () => {
+      const requestId = id();
+      mine.unshift({
+        id: requestId,
+        status: "reviewing",
+        checkNumber: "042517",
+        createdAt: now(),
+      });
+      return Promise.resolve({ requestId, approvalKey: DEMO_APPROVAL_KEY });
+    },
+    recoverWithKey: (rid) => act(() => void (recovery(rid).status = "released")),
+    withdrawRecovery: (rid) => act(() => void (recovery(rid).status = "cancelled")),
+    objectRecovery: () => Promise.resolve(),
   };
 }

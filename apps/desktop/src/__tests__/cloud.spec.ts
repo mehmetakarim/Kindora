@@ -2,12 +2,22 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ParentShell from "../ParentShell.vue";
 import { createDemoCloudSource } from "../cloud/demoSource";
-import { cleanName, connection, parsePairingCode, passwordOk } from "../cloud/model";
+import {
+  cleanName,
+  connection,
+  formatKey,
+  parseKey,
+  parsePairingCode,
+  passwordOk,
+} from "../cloud/model";
 import { checkConfig, createCloudSetup, isSecretKey } from "../cloud/source";
-import { CloudError, type CloudSource, type Device } from "../cloud/types";
+import { CloudError, type CloudSource, type Device, type Recovery } from "../cloud/types";
 import { IDLE_SIGN_OUT_MS } from "../cloud/useCloud";
 import CloudPanel from "../components/cloud/CloudPanel.vue";
+import LocalApprovalCard from "../components/cloud/LocalApprovalCard.vue";
 import { trCloud } from "../i18n/trCloud";
+import { createPairingSource } from "../pairing/source";
+import type { PairingSource, PairingStatus } from "../pairing/types";
 
 const id = (n: string) => `[data-testid="${n}"]`;
 
@@ -133,7 +143,7 @@ describe("cihazlar", () => {
   });
 
   it("kod kullanmak yetmez: çocuk seçilip onaylanmalı", async () => {
-    const approvePairing = vi.fn(() => Promise.resolve());
+    const approvePairing = vi.fn(() => Promise.resolve("ABCD2345EFGH6789JKLM"));
     const w = await signedIn(live({ approvePairing }));
     await w.find(id("pair-code")).setValue("abcd-2345");
     await w.find(`${id("pair")} form`).trigger("submit");
@@ -148,6 +158,45 @@ describe("cihazlar", () => {
     await form.trigger("submit");
     await flushPromises();
     expect(approvePairing).toHaveBeenCalledOnce();
+    // Kurtarma anahtarı bir kez gösterilir; not edilince ekrandan silinir.
+    expect(w.find(id("recovery-key")).text()).toContain("ABCD-2345-EFGH-6789-JKLM");
+    await w.find(id("recovery-key-saved")).trigger("click");
+    expect(w.html()).not.toContain("JKLM");
+    w.unmount();
+  });
+
+  it("cihazda onay yoksa anahtarı gösterir ve onay düğmesi kapalıdır", async () => {
+    const source = live();
+    const families = source.families.bind(source);
+    source.families = async () =>
+      (await families()).map((f) => ({
+        ...f,
+        pending: f.pending.map((p) => ({ ...p, locallyApproved: false })),
+      }));
+    const w = await signedIn(source);
+    await w.find(id("pair-code")).setValue("abcd-2345");
+    await w.find(`${id("pair")} form`).trigger("submit");
+    await flushPromises();
+    expect(w.find(id("approval-key")).text()).toMatch(/^.{4}-.{4}-.{4}-.{4}$/);
+    expect(w.find(id("local-wait")).exists()).toBe(true);
+    expect(w.find(id("approve")).attributes("disabled")).toBeDefined();
+    w.unmount();
+  });
+
+  it("başka hesabın başvurusunu sahibine gösterir; itiraz edilebilir", async () => {
+    const objectRecovery = vi.fn(() => Promise.resolve());
+    const source = live({ objectRecovery });
+    const deviceId = (await source.families())[0]?.devices[0]?.id ?? "";
+    source.recoveries = () =>
+      Promise.resolve({
+        mine: [],
+        notices: [{ id: "r1", deviceId, createdAt: 0, objected: false }],
+      });
+    const w = await signedIn(source);
+    expect(w.find(id("notice")).text()).toContain(trCloud.devices.notice);
+    await w.find(id("object")).trigger("click");
+    await flushPromises();
+    expect(objectRecovery).toHaveBeenCalledWith("r1");
     w.unmount();
   });
 
@@ -201,6 +250,88 @@ describe("cihazlar", () => {
     late();
     await flushPromises();
     expect(w.find(id("device")).exists()).toBe(false);
+    w.unmount();
+  });
+});
+
+describe("sahiplik kurtarma", () => {
+  const mine: Recovery[] = [
+    { id: "r1", status: "reviewing", checkNumber: "012345", createdAt: 1_797_000_000_000 },
+  ];
+  it("anahtar biçimi", () => {
+    expect(parseKey(" abcd-2345-efgh-6789 ", 16)).toBe("ABCD2345EFGH6789");
+    expect(parseKey("ABCD2345EFGH6789", 20)).toBeNull();
+    expect(parseKey("ABCD2345EFGH678O", 16)).toBeNull();
+    expect(formatKey("ABCD2345EF")).toBe("ABCD-2345-EF");
+  });
+  it("yanlış anahtar başarı gibi görünmez; destek kapalı olduğu söylenir", async () => {
+    const recoverWithKey = vi.fn(() => Promise.reject(new CloudError("wrong_recovery_key")));
+    const w = await signedIn(
+      live({ recoverWithKey, recoveries: () => Promise.resolve({ mine, notices: [] }) }),
+    );
+    expect(w.find(id("recovery-support")).text()).toContain("henüz açık değil");
+    const form = w.find(`${id("recovery-item")} form`);
+    await form.trigger("submit");
+    expect(recoverWithKey).not.toHaveBeenCalled();
+    await w.find(id("recovery-key-input")).setValue("abcd-2345-efgh-6789-jklm");
+    await form.trigger("submit");
+    await flushPromises();
+    expect(recoverWithKey).toHaveBeenCalledWith("r1", "ABCD2345EFGH6789JKLM");
+    expect(w.find(id("cloud-message")).text()).toBe(trCloud.errors.wrong_recovery_key);
+    w.unmount();
+  });
+});
+
+describe("bu bilgisayardaki onay", () => {
+  const claimed: PairingStatus = {
+    phase: "CLAIMED",
+    check_number: "012345",
+    owner_hint: "y***n@example.test",
+    locally_approved: false,
+  };
+  async function card(first: PairingStatus, over: Partial<PairingSource> = {}) {
+    const s = { value: first };
+    const source: PairingSource = {
+      ...createPairingSource(false),
+      status: () => Promise.resolve(s.value),
+      ...over,
+    };
+    const w = mount(LocalApprovalCard, { props: { source } });
+    await flushPromises();
+    return { s, w };
+  }
+  it("onay beklenmiyorsa görünmez", async () => {
+    const { w } = await card({ phase: "PAIRED" });
+    expect(w.find(id("local-approval")).exists()).toBe(false);
+    w.unmount();
+  });
+  it("hesabı gösterip uyarır; yazmak onaylandı demek değildir", async () => {
+    const approve = vi.fn(() => Promise.resolve());
+    const { s, w } = await card(claimed, { approve });
+    expect(w.find(id("local-owner")).text()).toContain("y***n@example.test");
+    expect(w.text()).toContain(trCloud.local.wrong);
+    await w.find("form").trigger("submit");
+    expect(w.find(id("local-problem")).text()).toBe(trCloud.local.invalid);
+    expect(approve).not.toHaveBeenCalled();
+    await w.find(id("local-key")).setValue("abcd-2345-efgh-6789");
+    await w.find("form").trigger("submit");
+    await flushPromises();
+    expect(approve).toHaveBeenCalledWith("pairing", "012345", "ABCD2345EFGH6789");
+    expect(w.find(id("local-sent")).exists()).toBe(true);
+    expect(w.find(id("local-approved")).exists()).toBe(false);
+    s.value = { ...claimed, locally_approved: true };
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(w.find(id("local-approved")).exists()).toBe(true);
+    w.unmount();
+  });
+  it("yönetici izni yoksa ne yapılacağını söyler", async () => {
+    // Tauri komutları hatayı düz metin kodla reddeder.
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    const { w } = await card(claimed, { approve: () => Promise.reject("write_denied") });
+    await w.find(id("local-key")).setValue("ABCD2345EFGH6789");
+    await w.find("form").trigger("submit");
+    await flushPromises();
+    expect(w.find(id("local-problem")).text()).toBe(trCloud.local.problems.write_denied);
     w.unmount();
   });
 });

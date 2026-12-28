@@ -12,9 +12,10 @@
 //! - Çocuk kipinde bu modülün komutları `not_parent_mode` ile reddedilir.
 
 use ipc_protocol::{
-    decode_response, encode_policy_request, PairingStatus, Payload, PolicyAdminStatus,
-    PolicyPreview, PolicyRules, ResponseStatus, MAX_POLICY_REQUEST_FILE_BYTES,
-    MAX_POLICY_REQUEST_ID, POLICY_REQUEST_FILE_NAME,
+    decode_response, encode_policy_request, ApprovalSubject, OwnershipApproval, PairingStatus,
+    Payload, PolicyAdminStatus, PolicyPreview, PolicyRules, ResponseStatus,
+    MAX_POLICY_REQUEST_FILE_BYTES, MAX_POLICY_REQUEST_ID, OWNERSHIP_APPROVAL_FILE_NAME,
+    POLICY_REQUEST_FILE_NAME,
 };
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -151,11 +152,26 @@ pub fn write_request(
     if text.len() > MAX_POLICY_REQUEST_FILE_BYTES {
         return Err("request_too_large".into());
     }
-    let target = dir.join(POLICY_REQUEST_FILE_NAME);
-    let temp = dir.join(format!(
-        "{POLICY_REQUEST_FILE_NAME}.tmp-{}",
-        std::process::id()
-    ));
+    replace_file(dir, POLICY_REQUEST_FILE_NAME, &text)?;
+    Ok(SaveReceipt { request_id })
+}
+
+/// Cihazdaki sahiplik onayı (P2.C, ADR-0020): onay anahtarını agent klasörüne
+/// yazar. Yazabilmek yönetici izni ister; anahtarı sunucu denetler. Bu işlev
+/// tek başına hiçbir sahiplik vermez ve sonucu bilmez.
+pub fn write_ownership_approval(
+    dir: &Path,
+    subject: ApprovalSubject,
+    check_number: &str,
+    approval_key: &str,
+) -> Result<(), String> {
+    let approval = OwnershipApproval::new(subject, check_number, approval_key)?;
+    replace_file(dir, OWNERSHIP_APPROVAL_FILE_NAME, &approval.encode())
+}
+
+fn replace_file(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    let target = dir.join(name);
+    let temp = dir.join(format!("{name}.tmp-{}", std::process::id()));
     let map = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             "write_denied".to_string()
@@ -174,7 +190,7 @@ pub fn write_request(
         let _ = std::fs::remove_file(&temp);
         return Err(map(e));
     }
-    Ok(SaveReceipt { request_id })
+    Ok(())
 }
 
 /// Helper'ın (ve agent'ın) klasörü: istek dosyasının yazılacağı yer.
@@ -255,6 +271,29 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec![POLICY_REQUEST_FILE_NAME.to_owned()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_ownership_approval_is_checked_and_written_as_one_file() {
+        let dir = temp_dir("approval");
+        let write =
+            |key: &str| write_ownership_approval(&dir, ApprovalSubject::Pairing, "012345", key);
+        assert_eq!(write("kısa").unwrap_err(), "invalid_approval_key");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        write("abcd-2345-efgh-6789").unwrap();
+        let bytes = std::fs::read(dir.join(OWNERSHIP_APPROVAL_FILE_NAME)).unwrap();
+        let a = OwnershipApproval::parse(&bytes).unwrap();
+        assert_eq!(a.approval_key, "ABCD2345EFGH6789");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let gone = dir.join("yok");
+        assert!(write_ownership_approval(
+            &gone,
+            ApprovalSubject::Pairing,
+            "012345",
+            "ABCD2345EFGH6789"
+        )
+        .is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

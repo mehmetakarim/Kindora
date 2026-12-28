@@ -24,6 +24,45 @@ pub struct PeerIdentity {
     pub diagnostics: Vec<String>,
 }
 
+/// Bağlanan sürecin Windows hesabının türü (P2.C, ADR-0020). İşletim
+/// sisteminden okunur; mesaj alanlarından gelmez.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountKind {
+    /// Yönetici grubunda olmayan hesap.
+    Standard,
+    /// Yönetici grubunda (UAC ile kısıtlanmış olsa da).
+    Administrator,
+    /// Yalnız Unix geliştirme taşıması.
+    Dev,
+    /// Okunamadı. Standart **sayılmaz**.
+    #[default]
+    Unknown,
+}
+
+impl AccountKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AccountKind::Standard => "standard",
+            AccountKind::Administrator => "administrator",
+            AccountKind::Dev => "dev",
+            AccountKind::Unknown => "unknown",
+        }
+    }
+}
+
+/// Taşıma, eşin hesap türünü bildirir. Windows'ta yalnız istemciden veri
+/// okunduktan **sonra** çağrılabilir.
+pub trait PeerAccount {
+    fn account_kind(&self) -> AccountKind;
+}
+
+#[cfg(unix)]
+impl PeerAccount for std::os::unix::net::UnixStream {
+    fn account_kind(&self) -> AccountKind {
+        AccountKind::Dev
+    }
+}
+
 pub mod server_identity;
 
 #[cfg(unix)]

@@ -75,6 +75,72 @@ export const trCloud = {
       "Cihaz bu aileden ayrılacak ve sunucuya bağlanamayacak. Cihazdaki yerel kurallar ve kullanım verisi silinmez. Yeniden bağlamak için yeni kod gerekir.",
     removeYes: "Evet, kaldır",
     removed: "Eşleştirme kaldırıldı.",
+    rotate: "Yeni kurtarma anahtarı",
+    rotated: "Yeni kurtarma anahtarı oluşturuldu; eskisi artık geçmez.",
+    notice:
+      "Başka bir hesap bu cihazın kendisine ait olduğunu bildirdi. Cihaz sizinse itiraz edin; sizin değilse eşleştirmeyi kaldırın. Karar verilene kadar hiçbir şey değişmez.",
+    object: "Bu cihaz bizim, itiraz et",
+    objected: "İtirazınız kaydedildi.",
+  },
+  keys: {
+    once: "Bu anahtar yalnız şimdi gösterilir ve hiçbir yerde saklanmaz.",
+    approval: "Onay anahtarı",
+    approvalHint:
+      "Anahtarı çocuğa vermeyin. Çocuğun bilgisayarında Kindora ebeveyn panelini yönetici olarak açın, “Cihazlarım” bölümündeki “Bu bilgisayarda onayla” kutusuna yazın.",
+    recovery: "Kurtarma anahtarı",
+    recoveryHint:
+      "Bu anahtarı not edip çocuğun ulaşamayacağı bir yerde saklayın. Hesabınıza ulaşamazsanız cihazı yalnız bununla geri alabilirsiniz.",
+    saved: "Not ettim",
+  },
+  local: {
+    heading: "Bu bilgisayarda onayla",
+    pairing: (who: string) => `Bu bilgisayar ${who} hesabına bağlanmak üzere.`,
+    recovery: (who: string) => `${who} hesabı bu bilgisayar için kurtarma başvurusu yaptı.`,
+    unknown: "bilinmeyen bir",
+    wrong:
+      "Bu adres sizin hesabınız değilse onaylamayın: bilgisayar yanlış bir aileye bağlanabilir.",
+    key: "Onay anahtarı (16 karakter)",
+    submit: "Bu bilgisayarda onayla",
+    admin:
+      "Onay için paneli yönetici olarak açmanız gerekir. Yönetici izni tek başına yetmez; ebeveyn hesabınızda görünen anahtar da gereklidir.",
+    sent: "Anahtar yazıldı, yanıt bekleniyor…",
+    approved: "Bu bilgisayardaki onay alındı. Şimdi ebeveyn hesabınızdan eşleştirmeyi tamamlayın.",
+    invalid: "Onay anahtarı 16 karakter olmalı. Ebeveyn hesabınızdaki anahtarı kontrol edin.",
+    problems: {
+      write_denied:
+        "Yazma izni yok. Paneli kapatın, simgeye sağ tıklayıp “Yönetici olarak çalıştır”ı seçin.",
+      wrong_approval:
+        "Anahtar bu isteğe ait değil. Beş yanlış denemeden sonra yeni kod istemek gerekir.",
+      approval_untrusted: "Onay dosyasının izinleri güvenli değil; onay kabul edilmedi.",
+      offline: "Sunucuya ulaşılamıyor; bağlantı gelince yeniden denenecek.",
+    } as Record<string, string>,
+    problem: "Onay kaydedilemedi. Yeniden deneyin.",
+  },
+  recovery: {
+    heading: "Cihaz yanlış bir hesaba mı bağlı?",
+    intro:
+      "Çocuğun bilgisayarında “Cihaz eşleştirme” sekmesinden kurtarma kodu isteyin. Başvuru cihazı size devretmez: onaylanırsa yalnız eski bağ kapanır ve cihazı yeni kodla siz eşleştirirsiniz. Süre kuralları ve kullanım bilgileri bilgisayarda kalır.",
+    code: "Kurtarma kodu",
+    submit: "Başvuru aç",
+    claimed: "Başvuru açıldı. Şimdi aynı bilgisayarda onay anahtarını girin.",
+    mine: "Başvurularım",
+    status: {
+      claimed: "Bilgisayarda onay bekleniyor",
+      reviewing: "Kanıt bekleniyor",
+      released: "Eski bağ kaldırıldı; cihazı yeni kodla eşleştirebilirsiniz",
+      denied: "Kabul edilmedi; cihazın bağı değişmedi",
+      cancelled: "Geri çekildi; cihazın bağı değişmedi",
+      expired: "Süresi doldu; cihazın bağı değişmedi",
+    },
+    key: "Kurtarma anahtarı (20 karakter)",
+    useKey: "Anahtarla kurtar",
+    invalidKey: "Kurtarma anahtarı 20 karakter olmalı.",
+    released: "Eski bağ kaldırıldı. Çocuğun bilgisayarından yeni kod isteyip eşleştirin.",
+    withdraw: "Başvuruyu geri çek",
+    withdrawn: "Başvuru geri çekildi.",
+    // Karar verecek destek süreci tanımlı değil (ADR-0020): olduğu gibi söylenir.
+    support:
+      "Kurtarma anahtarınız yoksa: cihazın bağlı olduğu hesabın sahibi eşleştirmeyi kaldırabilir. Kimlik kanıtıyla destek incelemesi bu sürümde henüz açık değil; başvurunuz kayıtlı kalır ama kendiliğinden onaylanmaz.",
   },
   pair: {
     heading: "Yeni cihaz eşleştir",
@@ -82,12 +148,14 @@ export const trCloud = {
       "Çocuğun bilgisayarında Kindora'yı açın, “Cihaz eşleştirme” sekmesinden kod isteyin ve kodu buraya yazın.",
     code: "Eşleştirme kodu",
     submit: "Kodu kullan",
-    claimed: "Kod kabul edildi. Aşağıda cihazı kontrol edip onaylayın.",
+    claimed: "Kod kabul edildi. Şimdi çocuğun bilgisayarında onay gerekiyor.",
     pending: "Eşleştirme bekleyen cihazlar",
     checkNumber: "Denetim sayısı",
     compare:
       "Bu sayı çocuğun ekranındaki denetim sayısıyla aynı değilse onaylamayın: kod başka bir cihaza ait olabilir.",
     deviceName: "Cihaz adı",
+    waitLocal: "Çocuğun bilgisayarında onay bekleniyor.",
+    localDone: "Çocuğun bilgisayarında onaylandı.",
     chooseChild: "Çocuk seçin",
     approve: "Sayılar aynı, onayla",
     reject: "Reddet",
@@ -110,6 +178,10 @@ export const trCloud = {
     family_limit: "Daha fazla aile oluşturulamaz.",
     invalid_code:
       "Kod geçersiz, kullanılmış veya süresi dolmuş. Çocuk ekranından yeni kod isteyin.",
+    local_approval_required:
+      "Önce çocuğun bilgisayarında onay anahtarını girin; bu adım olmadan cihaz eklenmez.",
+    wrong_recovery_key: "Kurtarma anahtarı hatalı. Cihazın bağı değişmedi.",
+    recovery_closed: "Bu başvuru artık açık değil.",
     pairing_closed: "Bu eşleştirme isteği artık geçerli değil. Yeni kod isteyin.",
     child_not_found: "Çocuk profili bulunamadı.",
     already_revoked: "Bu cihazın eşleştirmesi zaten kaldırılmış.",

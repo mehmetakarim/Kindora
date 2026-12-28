@@ -3,13 +3,15 @@ import { onMounted, ref, shallowRef } from "vue";
 import ParentApp from "./ParentApp.vue";
 import { createCloudSetup, type CloudSetup } from "./cloud/source";
 import CloudPanel from "./components/cloud/CloudPanel.vue";
+import LocalApprovalCard from "./components/cloud/LocalApprovalCard.vue";
 import { trCloud } from "./i18n/trCloud";
 import type { ParentSource } from "./parent/types";
+import type { PairingSource } from "./pairing/types";
 
 // P2.B — ebeveyn paneli: yerel süre kuralları (P2.A, değişmedi) + bulut hesabı.
 // İki bölüm birbirinden bağımsızdır: oturum açmak yerel kural yazma yetkisi
 // vermez, oturumu kapatmak yerel kuralları değiştirmez.
-const props = defineProps<{ setup?: CloudSetup; source?: ParentSource }>();
+const props = defineProps<{ setup?: CloudSetup; source?: ParentSource; pairing?: PairingSource }>();
 
 type Tab = keyof typeof trCloud.tabs;
 const tab = ref<Tab>("rules");
@@ -17,6 +19,7 @@ const setup = shallowRef<CloudSetup | null>(props.setup ?? null);
 onMounted(async () => {
   setup.value ??= await createCloudSetup();
 });
+const pairingProps = props.pairing ? { source: props.pairing } : {};
 const parentProps = props.source ? { source: props.source } : {};
 </script>
 
@@ -39,6 +42,8 @@ const parentProps = props.source ? { source: props.source } : {};
       </nav>
     </template>
     <main v-if="setup" v-show="tab !== 'rules'" class="kd-cloud-main" data-testid="cloud-main">
+      <!-- Oturumdan bağımsız: anahtar başka bir cihazdaki hesapta görünebilir. -->
+      <LocalApprovalCard v-if="tab === 'devices'" v-bind="pairingProps" />
       <CloudPanel
         v-if="setup.state === 'ready'"
         :source="setup.source"

@@ -3,7 +3,10 @@
 //! adımlarını betiğin istediği sırayla döndürür. Gerçek sunucu davranışı
 //! (Auth, RLS, onay) `supabase/tests` altında gerçek Supabase'e karşı sınanır.
 //!
-//! `POST /test/set {"status":…,"revoked":…,"down":…}` ve `GET /test/state`
+//! P2.C: `claimed` durumunda yalnız `approval_key` ile eşleşen cihaz onayı kabul
+//! edilir; `approved` cihaz onayı yoksa verilmez (gerçek sunucudaki kural).
+//!
+//! `POST /test/set {"status":…,"revoked":…,"down":…,"approval_key":…,"recovery":…}` ve `GET /test/state`
 //! yalnız CI betiği içindir.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -29,6 +32,13 @@ struct Server {
     syncs: u32,
     starts: u32,
     refused: Vec<&'static str>,
+    approval_key: String,
+    locally_approved: bool,
+    /// Cihazın bildirdiği hesap türü.
+    account: String,
+    wrong_approvals: u32,
+    recovery: String,
+    recoveries: u32,
 }
 
 struct Request {
@@ -69,15 +79,7 @@ impl Server {
     /// İmza, zaman ve nonce doğruysa eylemi döndürür.
     fn verify(&mut self, r: &Request) -> Result<Action, &'static str> {
         let name = r.path.rsplit('/').next().unwrap_or("");
-        let action = [
-            Action::PairingStart,
-            Action::PairingStatus,
-            Action::PairingCancel,
-            Action::Sync,
-        ]
-        .into_iter()
-        .find(|a| a.as_str() == name)
-        .ok_or("unknown_action")?;
+        let action = Action::from_name(name).ok_or("unknown_action")?;
         let get = |n: &str| {
             let h = r.headers.iter().find(|(k, _)| k == n);
             h.map(|(_, v)| v.clone()).ok_or("missing_header")
@@ -131,6 +133,8 @@ impl Server {
                 self.starts += 1;
                 self.status = "pending".into();
                 self.revoked = false;
+                self.locally_approved = false;
+                self.recovery = String::new();
                 (
                     200,
                     json!({"ok": true, "pairing_id": PAIRING, "code": "CDEF2345", "expires_in_secs": 600}),
@@ -139,12 +143,51 @@ impl Server {
             Action::PairingStatus => (
                 200,
                 json!({"ok": true, "status": self.status, "device_id": DEVICE,
+                    "owner_hint": "t***t@example.test", "locally_approved": self.locally_approved,
+                    "expires_in_secs": 900,
                     "device_name": "KdTestPc", "family_name": "KdTestFamily", "child_name": "KdTestChild"}),
             ),
             Action::PairingCancel => {
                 self.status = "cancelled".into();
                 (200, json!({"ok": true}))
             }
+            Action::LocalApproval => {
+                let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+                self.account = body["account_kind"].as_str().unwrap_or("").into();
+                let open = if body["subject"] == "pairing" {
+                    self.status == "claimed"
+                } else {
+                    self.recovery == "claimed"
+                };
+                if !open {
+                    return (409, json!({"ok": false, "error": "pairing_closed"}));
+                }
+                if self.approval_key.is_empty()
+                    || body["approval_key"] != self.approval_key.as_str()
+                {
+                    self.wrong_approvals += 1;
+                    return (403, json!({"ok": false, "error": "wrong_approval"}));
+                }
+                if body["subject"] == "pairing" {
+                    self.locally_approved = true;
+                } else {
+                    self.recovery = "reviewing".into();
+                }
+                (200, json!({"ok": true}))
+            }
+            Action::RecoveryStart => {
+                self.recoveries += 1;
+                self.recovery = "pending".into();
+                (
+                    200,
+                    json!({"ok": true, "recovery_id": PAIRING, "code": "RECV2345", "expires_in_secs": 600}),
+                )
+            }
+            Action::RecoveryStatus => (
+                200,
+                json!({"ok": true, "status": self.recovery, "owner_hint": "t***t@example.test",
+                    "expires_in_secs": 900}),
+            ),
             Action::Sync if self.revoked => (403, json!({"ok": false, "error": "device_revoked"})),
             Action::Sync => {
                 self.syncs += 1;
@@ -161,7 +204,20 @@ impl Server {
         match r.path.as_str() {
             "/test/set" => {
                 let v: Value = serde_json::from_slice(&r.body).ok()?;
+                if let Some(s) = v["approval_key"].as_str() {
+                    self.approval_key = s.into();
+                }
+                if let Some(s) = v["recovery"].as_str() {
+                    self.recovery = s.into();
+                    self.revoked |= s == "released";
+                }
                 if let Some(s) = v["status"].as_str() {
+                    if s == "approved" && !self.locally_approved {
+                        return Some((
+                            409,
+                            json!({"ok": false, "error": "local_approval_required"}),
+                        ));
+                    }
                     self.status = s.into();
                 }
                 self.revoked = v["revoked"].as_bool().unwrap_or(self.revoked);
@@ -172,6 +228,9 @@ impl Server {
                 200,
                 json!({"requests": self.requests, "starts": self.starts, "syncs": self.syncs,
                     "status": self.status, "refused": self.refused,
+                    "locally_approved": self.locally_approved, "account": self.account,
+                    "wrong_approvals": self.wrong_approvals, "recovery": self.recovery,
+                    "recoveries": self.recoveries,
                     "key": self.key.map(|k| thumbprint(&k))}),
             )),
             _ => {
@@ -196,6 +255,12 @@ fn main() -> std::io::Result<()> {
         syncs: 0,
         starts: 0,
         refused: vec![],
+        approval_key: String::new(),
+        locally_approved: false,
+        account: String::new(),
+        wrong_approvals: 0,
+        recovery: String::new(),
+        recoveries: 0,
     };
     for stream in listener.incoming() {
         let Ok(mut s) = stream else { continue };

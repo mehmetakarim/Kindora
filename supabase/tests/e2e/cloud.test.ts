@@ -32,13 +32,14 @@ async function pair(d: FakeDevice, p = a, f = fa) {
   assert.equal(s.status, 200);
   const c = await call(p.client, "claim_pairing_code", { p_family_id: f.family, p_code: s.body.code });
   assert.equal(c.ok, true);
+  assert.equal((await d.approve(c.approval_key)).status, 200);
   const ok = await call(p.client, "approve_pairing", {
     p_request_id: c.request_id,
     p_child_id: f.child,
     p_device_name: "Oda PC",
   });
   assert.equal(ok.ok, true);
-  return { pairingId: s.body.pairing_id, deviceId: ok.device_id as string, code: s.body.code };
+  return { pairingId: s.body.pairing_id, deviceId: ok.device_id as string, code: s.body.code, recoveryKey: ok.recovery_key };
 }
 
 test("hesap: doğrulanmadan oturum açılamaz, zayıf parola reddedilir", async () => {
@@ -136,6 +137,61 @@ test("eşleştirme: uçtan uca, tek kullanım, iptal, başka aileye aktarma", as
   const moved = await pair(d2, b, fb);
   assert.notEqual(moved.deviceId, deviceId);
   assert.equal((await d2.send("sync", { agent_version: "0.1.0" })).status, 200);
+});
+
+test("sahiplenme: kod, hesap, cihaz onayı ve yönetici hesabı tek başına yetmez", async () => {
+  const d = await FakeDevice.create();
+  const s = await d.start();
+  // Kodu bilen ama hesabı olmayan süreç hiçbir şey yapamaz.
+  const anon = await newClient().rpc("claim_pairing_code", { p_family_id: fa.family, p_code: s.body.code });
+  assert.notEqual(anon.error, null);
+  assert.equal((await d.approve("ABCD2345EFGH6789")).body.error, "pairing_closed");
+  const c = await call(a.client, "claim_pairing_code", { p_family_id: fa.family, p_code: s.body.code });
+  const approve = (p: typeof a) =>
+    call(p.client, "approve_pairing", {
+      p_request_id: c.request_id,
+      p_child_id: fa.child,
+      p_device_name: "PC",
+    });
+  assert.equal((await approve(a)).error, "local_approval_required");
+  // Kod onay anahtarı değildir; yönetici türü doğru anahtarla da geçmez.
+  assert.equal((await d.approve(s.body.code)).body.error, "wrong_approval");
+  const admin = await d.approve(c.approval_key, "pairing", "administrator");
+  assert.deepEqual([admin.status, admin.body.error], [403, "account_not_supported"]);
+  // Anahtar başka cihazın imzasıyla işe yaramaz.
+  assert.equal((await (await FakeDevice.create()).approve(c.approval_key)).status, 401);
+  assert.equal((await d.send("sync", { agent_version: "1" })).status, 401);
+  assert.equal((await d.approve(c.approval_key)).status, 200);
+  assert.equal((await approve(b)).error, "not_authorized");
+  assert.equal((await approve(a)).ok, true);
+  assert.equal((await d.approve(c.approval_key)).body.error, "pairing_closed");
+});
+
+test("kurtarma: anahtarla bağ kapanır, cihaz ve veri devredilmez", async () => {
+  const d = await FakeDevice.create();
+  const { deviceId, recoveryKey } = await pair(d);
+  const rec = await d.send("recovery-start", {});
+  assert.equal(rec.status, 200);
+  const c = await call(b.client, "claim_recovery_code", { p_code: rec.body.code });
+  const use = (key: unknown, p = b) =>
+    call(p.client, "recover_with_key", { p_request_id: c.request_id, p_recovery_key: key });
+  assert.equal((await use(recoveryKey)).error, "recovery_closed");
+  assert.equal((await d.approve(c.approval_key, "recovery")).status, 200);
+  assert.equal((await use("ABCD2345EFGH6789JKLM")).error, "wrong_recovery_key");
+  assert.equal((await use(recoveryKey, a)).error, "not_authorized");
+  assert.equal((await d.send("sync", { agent_version: "1" })).status, 200);
+  // Eşzamanlı kullanımda anahtar bir kez geçer.
+  const both = await Promise.all([use(recoveryKey), use(recoveryKey)]);
+  assert.equal(both.filter((x) => x.ok).length, 1);
+  const st = await d.send("recovery-status", { recovery_id: rec.body.recovery_id });
+  assert.equal(st.body.status, "released");
+  assert.equal((await d.send("sync", { agent_version: "1" })).body.error, "device_revoked");
+  assert.equal((await d.start()).body.error, "key_reused");
+  assert.deepEqual((await b.client.from("devices").select("id").eq("id", deviceId)).data, []);
+  const old = await a.client.from("devices").select("status").eq("id", deviceId).single();
+  assert.equal(old.data?.status, "revoked");
+  // Yeni sahiplenme yeni anahtar ve bütün kanıtlarla baştan başlar.
+  assert.notEqual((await pair(await FakeDevice.create(), b, fb)).deviceId, deviceId);
 });
 
 test("cihaz ucu: sahte, bayat, yinelenen ve bozuk istekler reddedilir", async () => {

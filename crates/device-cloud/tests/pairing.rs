@@ -4,7 +4,8 @@ use device_cloud::machine::{CloudConfig, CloudMachine, KEY_NOT_FOUND};
 use device_cloud::protocol::{b64, check_number, signing_text, thumbprint, Action};
 use device_cloud::store::{CloudStore, CLOUD_DB_FILE_NAME};
 use device_cloud::{HttpReply, KeyError, KeyStore, Offline, Transport};
-use ipc_protocol::PairingPhase;
+use ipc_protocol::transport::AccountKind;
+use ipc_protocol::{ApprovalSubject, OwnershipApproval, PairingPhase, RecoveryPhase};
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
@@ -14,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const DEVICE: &str = "0b7e1a52-3c1d-4f5e-8a9b-0c1d2e3f4a5b";
+const KEY: &str = "ABCD2345EFGH6789";
 const PAIRING: &str = "1b7e1a52-3c1d-4f5e-8a9b-0c1d2e3f4a5b";
 const WALL: u64 = 1_798_000_000_000;
 
@@ -72,6 +74,10 @@ struct Cloud {
     policy: u32,
     nonces: HashSet<String>,
     seen: Vec<String>,
+    locally_approved: bool,
+    /// Cihazın gönderdiği (amaç, hesap türü).
+    approvals: Vec<(String, String)>,
+    recovery: &'static str,
     /// Sonraki yanıt yerine döner.
     forced: Option<(u16, &'static str)>,
 }
@@ -112,15 +118,7 @@ impl Transport for Net {
         }
         let raw_body = body;
         let body: Value = serde_json::from_slice(raw_body).unwrap();
-        let act = [
-            Action::PairingStart,
-            Action::PairingStatus,
-            Action::PairingCancel,
-            Action::Sync,
-        ]
-        .into_iter()
-        .find(|a| a.as_str() == action)
-        .unwrap();
+        let act = Action::from_name(action).unwrap();
         if act == Action::PairingStart {
             use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
             let raw = URL_SAFE_NO_PAD
@@ -128,6 +126,8 @@ impl Transport for Net {
                 .unwrap();
             c.key = Some(raw.try_into().unwrap());
             c.status = "pending";
+            c.locally_approved = false;
+            c.recovery = "";
         }
         let key = c.key.unwrap();
         assert_eq!(get("x-kindora-key"), thumbprint(&key));
@@ -157,12 +157,40 @@ impl Transport for Net {
             Action::PairingStatus => reply(
                 200,
                 json!({"ok": true, "status": c.status, "device_id": DEVICE,
+                "owner_hint": "a***e@example.test", "locally_approved": c.locally_approved,
+                "expires_in_secs": 900,
                 "device_name": "Oda PC", "family_name": "Aile", "child_name": "Çocuk"}),
             ),
             Action::PairingCancel => {
                 c.status = "cancelled";
                 reply(200, json!({"ok": true}))
             }
+            Action::LocalApproval => {
+                let field = |n: &str| body[n].as_str().unwrap().to_owned();
+                let (subject, account) = (field("subject"), field("account_kind"));
+                c.approvals.push((subject.clone(), account));
+                if body["approval_key"] != KEY {
+                    return reply(403, json!({"ok": false, "error": "wrong_approval"}));
+                }
+                if subject == "pairing" {
+                    c.locally_approved = true;
+                } else {
+                    c.recovery = "reviewing";
+                }
+                reply(200, json!({"ok": true}))
+            }
+            Action::RecoveryStart => {
+                c.recovery = "pending";
+                reply(
+                    200,
+                    json!({"ok": true, "recovery_id": PAIRING, "code": "RECV2345", "expires_in_secs": 600}),
+                )
+            }
+            Action::RecoveryStatus => reply(
+                200,
+                json!({"ok": true, "status": c.recovery, "owner_hint": "b***f@example.test",
+                    "expires_in_secs": 900}),
+            ),
             Action::Sync if c.revoked => {
                 reply(403, json!({"ok": false, "error": "device_revoked"}))
             }
@@ -240,10 +268,31 @@ impl Lab {
         assert_eq!(s.validate(), Ok(()));
         s
     }
+    fn offer(&mut self, subject: ApprovalSubject, key: &str) {
+        let check = self.status().check_number.unwrap();
+        self.m
+            .offer_approval(&OwnershipApproval::new(subject, &check, key).unwrap());
+    }
+    /// Kod kullanılır, sonra cihazda yönetici izniyle onaylanır.
+    fn approve_here(&mut self, subject: ApprovalSubject) {
+        self.set(|c| match subject {
+            ApprovalSubject::Pairing => c.status = "claimed",
+            ApprovalSubject::Recovery => c.recovery = "claimed",
+        });
+        self.run(4);
+        assert_eq!(self.m.wants_approval(), Some(subject));
+        self.offer(subject, KEY);
+        self.run(1);
+        assert_eq!(self.m.wants_approval(), None);
+    }
     fn pair(&mut self) {
         self.mono += 10_000;
-        assert_eq!(self.m.request_start(self.mono), "accepted");
+        assert_eq!(
+            self.m.request_start(self.mono, AccountKind::Standard),
+            "accepted"
+        );
         self.run(1);
+        self.approve_here(ApprovalSubject::Pairing);
         self.set(|c| c.status = "approved");
         self.run(5);
         assert_eq!(self.status().phase, PairingPhase::Paired);
@@ -267,8 +316,8 @@ fn an_unpaired_device_sends_nothing() {
 #[test]
 fn pairing_runs_from_code_to_first_sync() {
     let mut l = Lab::new();
-    assert_eq!(l.m.request_start(0), "accepted");
-    assert_eq!(l.m.request_start(1), "throttled");
+    assert_eq!(l.m.request_start(0, AccountKind::Standard), "accepted");
+    assert_eq!(l.m.request_start(1, AccountKind::Standard), "throttled");
     assert_eq!(l.status().phase, PairingPhase::Starting);
     l.run(1);
     let s = l.status();
@@ -294,7 +343,10 @@ fn pairing_runs_from_code_to_first_sync() {
     assert_eq!(s.phase, PairingPhase::Paired);
     assert_eq!(s.family_name.as_deref(), Some("Aile"));
     assert!(s.last_sync_ms.is_some());
-    assert_eq!(l.m.request_start(1_000_000), "already_paired");
+    assert_eq!(
+        l.m.request_start(1_000_000, AccountKind::Standard),
+        "already_paired"
+    );
     assert_eq!(l.m.request_cancel(WALL), "not_pending");
     // Atanan politika yalnız kaydedilir.
     let ev = l.m.take_events();
@@ -325,7 +377,7 @@ fn closed_pairings_drop_their_key() {
         ("cancelled", "cancelled"),
     ] {
         let mut l = Lab::new();
-        l.m.request_start(0);
+        l.m.request_start(0, AccountKind::Standard);
         l.run(1);
         assert_eq!(l.keys.count(), 1);
         l.set(|c| c.status = server);
@@ -336,7 +388,7 @@ fn closed_pairings_drop_their_key() {
         assert_eq!(l.keys.count(), 0);
     }
     let mut l = Lab::new();
-    l.m.request_start(0);
+    l.m.request_start(0, AccountKind::Standard);
     l.run(1);
     assert_eq!(l.m.request_cancel(WALL + l.mono), "accepted");
     assert_eq!(l.cloud.lock().unwrap().status, "cancelled");
@@ -346,11 +398,11 @@ fn closed_pairings_drop_their_key() {
 #[test]
 fn a_new_code_uses_a_new_key() {
     let mut l = Lab::new();
-    l.m.request_start(0);
+    l.m.request_start(0, AccountKind::Standard);
     l.run(1);
     let first = l.cloud.lock().unwrap().key;
     l.run(10);
-    assert_eq!(l.m.request_start(l.mono), "accepted");
+    assert_eq!(l.m.request_start(l.mono, AccountKind::Standard), "accepted");
     l.run(1);
     assert_ne!(l.cloud.lock().unwrap().key, first);
     assert_eq!(l.keys.count(), 1);
@@ -413,7 +465,7 @@ fn revocation_unpairs_and_allows_a_new_family() {
 #[test]
 fn a_pending_pairing_survives_restart_without_its_code() {
     let mut l = Lab::new();
-    l.m.request_start(0);
+    l.m.request_start(0, AccountKind::Standard);
     l.run(1);
     l.restart("https://a.test");
     let s = l.status();
@@ -464,4 +516,186 @@ fn a_lost_key_ends_the_pairing_and_a_corrupt_store_is_kept() {
     std::fs::write(&db, &junk).unwrap();
     assert!(CloudStore::open(&other).is_err());
     assert_eq!(std::fs::read(&db).unwrap(), junk, "bozuk dosya silinmez");
+}
+
+#[test]
+fn an_administrator_or_unknown_account_cannot_start_ownership() {
+    let mut l = Lab::new();
+    for (account, code) in [
+        (AccountKind::Administrator, "account_not_supported"),
+        (AccountKind::Unknown, "account_unverified"),
+    ] {
+        assert_eq!(l.m.request_start(0, account), code);
+        l.run(10);
+        assert_eq!(l.calls(), 0, "ret ağa çıkmaz");
+        assert_eq!(l.status().phase, PairingPhase::Unpaired);
+    }
+}
+
+#[test]
+fn a_claimed_code_waits_for_the_approval_on_this_device() {
+    let mut l = Lab::new();
+    l.m.request_start(0, AccountKind::Standard);
+    l.run(1);
+    assert_eq!(l.m.wants_approval(), None, "kod kullanılmadan onay okunmaz");
+    l.set(|c| c.status = "claimed");
+    l.run(3);
+    let s = l.status();
+    assert_eq!(s.phase, PairingPhase::Claimed);
+    assert_eq!(s.owner_hint.as_deref(), Some("a***e@example.test"));
+    assert!(!s.locally_approved);
+    // Başka isteğin ya da başka amacın onayı gönderilmez.
+    let other = if s.check_number.as_deref() == Some("000000") {
+        "000001"
+    } else {
+        "000000"
+    };
+    let wrong = OwnershipApproval::new(ApprovalSubject::Pairing, other, KEY).unwrap();
+    l.m.offer_approval(&wrong);
+    l.offer(ApprovalSubject::Recovery, KEY);
+    l.run(5);
+    assert!(l.cloud.lock().unwrap().approvals.is_empty());
+    // Yanlış anahtar bir kez denenir; aynı dosya yinelenmez.
+    for _ in 0..5 {
+        l.offer(ApprovalSubject::Pairing, "WWWW2345EFGH6789");
+        l.run(3);
+    }
+    assert_eq!(l.cloud.lock().unwrap().approvals.len(), 1);
+    assert_eq!(l.status().detail.as_deref(), Some("wrong_approval"));
+    assert_eq!(l.status().phase, PairingPhase::Claimed);
+    // Kesintide anahtar korunur, bağlantı gelince gider.
+    l.set(|c| c.offline = true);
+    l.offer(ApprovalSubject::Pairing, KEY);
+    l.run(5);
+    l.set(|c| c.offline = false);
+    l.run(20);
+    let s = l.status();
+    assert!(s.locally_approved && s.detail.is_none(), "{s:?}");
+    assert_eq!(
+        s.phase,
+        PairingPhase::Claimed,
+        "cihaz onayı tek başına yetmez"
+    );
+    let sent = l.cloud.lock().unwrap().approvals.last().cloned().unwrap();
+    assert_eq!(sent, ("pairing".into(), "standard".into()));
+    let text = format!("{:?}", l.m.take_events());
+    assert!(
+        !text.contains(KEY) && !text.contains("example.test"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_server_refusing_the_account_closes_the_pairing() {
+    let mut l = Lab::new();
+    l.m.request_start(0, AccountKind::Standard);
+    l.run(1);
+    l.set(|c| c.status = "claimed");
+    l.run(3);
+    l.set(|c| c.forced = Some((403, r#"{"ok":false,"error":"account_not_supported"}"#)));
+    l.offer(ApprovalSubject::Pairing, KEY);
+    l.run(1);
+    let s = l.status();
+    assert_eq!(s.phase, PairingPhase::Unpaired);
+    assert_eq!(s.last_result.as_deref(), Some("account_not_supported"));
+    assert_eq!(l.keys.count(), 0);
+}
+
+#[test]
+fn an_unsuccessful_recovery_changes_nothing() {
+    for result in ["denied", "cancelled", "expired"] {
+        let mut l = Lab::new();
+        assert_eq!(l.m.request_recovery(0, AccountKind::Standard), "not_paired");
+        l.pair();
+        let key = l.cloud.lock().unwrap().key;
+        assert_eq!(
+            l.m.request_recovery(l.mono, AccountKind::Administrator),
+            "accepted"
+        );
+        l.run(1);
+        let r = l.status().recovery.unwrap();
+        assert_eq!(
+            (r.phase, r.code.as_deref()),
+            (RecoveryPhase::Pending, Some("RECV2345"))
+        );
+        l.approve_here(ApprovalSubject::Recovery);
+        l.run(1);
+        assert_eq!(l.status().recovery.unwrap().phase, RecoveryPhase::Reviewing);
+        assert_eq!(
+            l.m.request_recovery(1_000_000_000, AccountKind::Standard),
+            "recovery_open"
+        );
+        // Hesap türü yalnız bilgi olarak bildirilir.
+        let sent = l.cloud.lock().unwrap().approvals.last().cloned().unwrap();
+        assert_eq!(sent, ("recovery".into(), "administrator".into()));
+        l.restart("https://a.test");
+        l.set(|c| c.recovery = result);
+        l.run(61);
+        let s = l.status();
+        assert_eq!(s.phase, PairingPhase::Paired);
+        assert_eq!(s.family_name.as_deref(), Some("Aile"));
+        assert!(s.recovery.is_none());
+        assert_eq!(s.recovery_result.as_deref(), Some(result));
+        assert_eq!(l.cloud.lock().unwrap().key, key);
+        assert_eq!(l.keys.count(), 1);
+    }
+}
+
+#[test]
+fn a_released_device_drops_its_key_and_pairs_again_with_a_new_one() {
+    let mut l = Lab::new();
+    l.pair();
+    let old = l.cloud.lock().unwrap().key;
+    l.m.request_recovery(l.mono, AccountKind::Standard);
+    l.run(1);
+    l.approve_here(ApprovalSubject::Recovery);
+    // Yalnız "released" yanıtı yetmez; ayrılma imzalı eşitlemeyle kesinleşir.
+    l.set(|c| c.recovery = "released");
+    l.run(61);
+    assert_eq!(l.status().phase, PairingPhase::Paired);
+    l.set(|c| c.revoked = true);
+    l.run(10);
+    let s = l.status();
+    assert_eq!(s.phase, PairingPhase::Unpaired);
+    assert_eq!(s.last_result.as_deref(), Some("recovered"));
+    assert_eq!((s.family_name, s.recovery), (None, None));
+    assert_eq!(l.keys.count(), 0);
+    l.set(|c| c.revoked = false);
+    l.pair();
+    assert_ne!(l.cloud.lock().unwrap().key, old);
+}
+
+#[test]
+fn an_outage_during_recovery_keeps_the_pairing() {
+    let mut l = Lab::new();
+    l.pair();
+    l.m.request_recovery(l.mono, AccountKind::Standard);
+    l.run(1);
+    l.set(|c| c.offline = true);
+    l.run(3600);
+    assert_eq!(l.status().phase, PairingPhase::Paired);
+    assert!(l.status().recovery.is_some(), "sonuç uydurulmaz");
+    l.set(|c| c.offline = false);
+    l.run(30);
+    assert_eq!(l.status().recovery.unwrap().phase, RecoveryPhase::Pending);
+}
+
+#[test]
+fn a_first_version_store_is_upgraded_in_place() {
+    let mut l = Lab::new();
+    l.pair();
+    let db = l.dir.join(CLOUD_DB_FILE_NAME);
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch(
+            "ALTER TABLE cloud_state DROP COLUMN account_kind;
+             ALTER TABLE cloud_state DROP COLUMN recovery_id;
+             ALTER TABLE cloud_state DROP COLUMN recovery_account;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    l.restart("https://a.test");
+    assert_eq!(l.status().phase, PairingPhase::Paired);
+    assert_eq!(l.status().family_name.as_deref(), Some("Aile"));
 }
