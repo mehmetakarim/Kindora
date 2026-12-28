@@ -26,7 +26,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 ### TASK-014 — P2.B: Supabase Auth, aile yönetimi ve güvenli cihaz eşleştirme
 
 - **Öncelik:** Yüksek
-- **Durum:** Kodlandı ve test edildi — macOS, yerel Supabase (CI) ve Windows CI (2026-12-28). Dal `wp-p2b`; `main`'e birleştirilmedi. Barındırılan proje ve Lenovo NOT RUN.
+- **Durum:** Kodlandı ve test edildi — macOS, yerel Supabase (CI) ve Windows CI (2026-12-28). `main`'e fast-forward ile birleştirildi. **Açık üretim engeli var** (yanlış aile sahiplenmesi). Barındırılan proje ve Lenovo NOT RUN.
 - **Adlandırma:** "P2.B" kullanıcının görev kodudur; [yol haritasındaki](feasibility/implementation-roadmap.md) P4'ün (Supabase Auth + cihaz eşleştirme) karşılığıdır.
 - **Amaç ve kapsam:** Ebeveyn hesabı, aile ve çocuk profilleri, cihaz kimliği, kod / QR ile eşleştirme ve iptal. Tasarım: [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md). Kapsam dışı: uzaktan kısıtlama veya kural uygulama, Flutter, kurulum paketi, Lenovo, barındırılan proje.
 - **Kabul kriterleri:**
@@ -37,6 +37,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [x] Kesinti, iptal ve ebeveyn çıkışı yerel kuralları ve kullanım verisini değiştirmez; bağlantı gelince kendiliğinden eşitlenir.
   - [x] Kayıtlarda kod, ad, kimlik, anahtar, imza veya belirteç yok.
   - [x] Örnek veri ile gerçek veri arayüzde ayrılır; `--dev-parent-policy` kapısı değişmedi.
+  - [ ] **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazın yanlış aile tarafından sahiplenilmesi — [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) "Açık üretim engeli". Kapanmadan bulut eşleştirme üretimde açılmaz.
   - [ ] Barındırılan Supabase projesi (Auth, SMTP, Edge Function dağıtımı, vekil IP başlığı) — NOT RUN.
   - [ ] Ekranların Windows'taki görünümü (%125 / %150), TPM'li gerçek donanım, Lenovo — NOT RUN.
 - **Bağımlılıklar:** TASK-013, TASK-010 (dosya güven denetimleri).

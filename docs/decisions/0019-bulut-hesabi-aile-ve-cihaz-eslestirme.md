@@ -81,7 +81,7 @@ Cihaz ancak **mevcut ailenin ebeveyni** iptal edince boşa çıkar: agent bir so
 ### 8. Bilinen sınırlar
 
 - **Yönetici veya LocalService olarak çalışan kod** cihaz anahtarını dışarı alamasa da *kullanabilir* ve ayar dosyasını değiştirebilir (ADR-0012).
-- **İlk eşleştirme:** çocuk kendi açtığı hesapla cihazı önce kendi "ailesine" bağlayabilir. Önlenemez; çocuk ekranı aile adını gösterir, ebeveyn kendi panelinde cihazı göremez.
+- **İlk eşleştirme:** çocuk kendi açtığı hesapla cihazı önce kendi "ailesine" bağlayabilir. Bugünkü tasarımda önlenemez (**açık üretim engeli**, aşağıda); çocuk ekranı aile adını gösterir, ebeveyn kendi panelinde cihazı göremez.
 - Anahtar, TPM yoksa yazılım sağlayıcısındadır. Kullanılan sağlayıcı anahtar adına yazılır ve yalnız ona sorulur.
 - Çevrimdışı cihaz iptali öğrenemez; bu süre içinde sunucuda işlem yapamaz ama yerelde "eşleştirilmiş" görünür.
 - IP başına sınır, barındırılan ortamın ilettiği başlığa dayanır; orada doğrulanmadı.
@@ -90,6 +90,14 @@ Cihaz ancak **mevcut ailenin ebeveyni** iptal edince boşa çıkar: agent bir so
 ## Doğrulama
 
 Sonuçlar ve NOT RUN listesi [TASK-014](../tasks.md) içindedir. Veritabanı, Auth ve agent uyumu CI'da **gerçek yerel Supabase** ile (`cloud-p2b`), Windows tarafı gerçek LocalService agent'ı ve CNG anahtarıyla (`windows-p2b`) sınanır.
+
+## Açık üretim engeli — cihazın yanlış aile tarafından sahiplenilmesi
+
+**Durum: AÇIK** (2026-12-28, kullanıcı kararıyla engel olarak kaydedildi). Bu engel kapanmadan bulut eşleştirme üretimde açılmaz.
+
+- **Risk:** ilk eşleştirmede cihazı, kodu ilk kullanan ve onaylayan hesap sahiplenir. Kodu çocuk ekranı gösterdiği için çocuk (veya koda erişen başka biri) cihazı kendi açtığı bir hesaba bağlayabilir. Sunucu bunu gerçek ebeveynden ayıramaz; denetim sayısı yalnız iki ekranın aynı cihaza ait olduğunu gösterir, kişinin yetkisini değil.
+- **Bugünkü azaltma (yeterli değil):** çocuk ekranı bağlı aile adını gösterir; bulut varsayılan kapalıdır; sunucudan gelen politika uygulanmaz.
+- **Kapanma koşulu:** ilk sahiplenmeyi cihazda ebeveyn / yönetici yetkisine bağlayan ve yanlış sahiplenmeden kurtarma yolunu tanımlayan, onaylanmış bir karar (ayrı ADR) ve onun testleri. Yöntem henüz seçilmedi. Çocuğun hesabı yöneticiyse kalan risk ayrıca yazılır ([ADR-0012](0012-mevcut-windows-hesabinda-calisma.md)).
 
 ## Üretime açmadan önce (her biri ayrı onay)
 

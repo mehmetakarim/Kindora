@@ -5,18 +5,18 @@
 ## Son güncelleme
 
 - **Tarih:** 2026-12-28 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P2.B bulut hesabı, aile yönetimi ve cihaz eşleştirme (dal `wp-p2b`)
+- **Güncelleyen:** Claude Code — P2.B bulut hesabı, aile yönetimi ve cihaz eşleştirme, `main` birleştirmesi
 
 ## Git durumu (son kontrol)
 
-- **Branch:** `wp-p2b` (taban `main` `f0534b3`); push edildi, **`main`'e birleştirilmedi** (kullanıcı kararı). `main`'de P1.A–P1.F, P1.E.7 ve P2.A var.
+- **Branch:** `main`; `wp-p2b` fast-forward ile birleştirildi (`f0534b3` → `14243b1`). `main`'de P1.A–P1.F, P1.E.7, P2.A ve P2.B var.
 - **Prerelease'ler:** `p1a-windows-test.2` (`a031ab7`), `p1b-windows-test.1` (`2fb82cf`), `p1c-windows-test.1` (`584f4d1`), `p1d-windows-test.1` (`293e06a`).
 - Güncel HEAD için `git log -1`.
 - **Kimlik (depo-yerel):** `Mehmet Akar <11380904+mehmetakarim@users.noreply.github.com>`; AI attribution kapalı.
 
 ## Aktif hedef
 
-**TASK-014 (P2.B): bulut hesabı ve cihaz eşleştirme kodlandı ve test edildi (`90713c3`: `cloud-p2b`, `windows-p2b` ve 21 regresyon PASS); `main`'e birleştirilmedi.** Karar: [ADR-0019](docs/decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md); sonuçlar ve NOT RUN: [TASK-014](docs/tasks.md).
+**TASK-014 (P2.B): bulut hesabı ve cihaz eşleştirme kodlandı ve test edildi (`90713c3`: `cloud-p2b`, `windows-p2b` ve 21 regresyon PASS); `main`'de. **Açık üretim engeli var.**** Karar: [ADR-0019](docs/decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md); sonuçlar ve NOT RUN: [TASK-014](docs/tasks.md).
 
 - **Sunucu:** `supabase/` — migration + RLS, `functions/device` (cihaz imzasını doğrular), RPC'ler. Yalnız **yerel yığında** (CI) çalıştırıldı; barındırılan proje yok, bağlanılmadı.
 - **Agent:** `crates/device-cloud` + `crates/windows-agent/src/cloud*`. Varsayılan kapalı (`kindora-cloud.json` yoksa ağ yok). Kimlik = CNG anahtarının her istekteki imzası; ayrı `kindora-cloud.db`. Sunucudan gelen politika yalnız sürüm olarak kaydedilir, **uygulanmaz**.
@@ -51,7 +51,7 @@
 ## Açık kararlar ve riskler
 
 - **Yönetici hesap:** servis, görev, dosyalar ve cihaz anahtarının kullanımı korunamaz; tespit edilir, engellenmez (ADR-0012, ADR-0019 §8).
-- **İlk eşleştirme:** çocuk kendi hesabıyla önce eşleştirebilir; önlenemez, çocuk ekranında aile adı görünür (ADR-0019 §8).
+- **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazı yanlış aile (ör. çocuğun kendi hesabı) sahiplenebilir. Kapanmadan bulut eşleştirme üretimde açılmaz (ADR-0019 "Açık üretim engeli").
 - **Üretim öncesi kararlar:** barındırılan proje ve bölge, SMTP, saklama / hesap silme (KVKK) — ADR-0019 son bölüm.
 - **ADR durumları:** 0017, 0018, 0019, 0006, 0007, 0009, 0010, 0011 Önerildi; 0008 yerine 0019.
 - **OBS-016:** tarihsel olayın kök nedeni **kanıtlanmadı** (ADR-0016 §22.5). **OBS-015:** `expired` / `hard_deadline` etiketi ara sıra değişir; semantik önerisi uygulanmadı.
@@ -60,7 +60,7 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. `wp-p2b` → `main` birleştirmesi (kullanıcı onayı).
+1. Üretim engeli: ilk sahiplenmeyi ebeveyn / yönetici yetkisine bağlayan karar (ayrı ADR, kullanıcı onayı).
 2. Barındırılan Supabase geliştirme projesi: kullanıcı oluşturur / onaylar; ardından migration, SMTP ve Edge Function dağıtımı, gerçek bağlantı doğrulaması.
 3. Sonraki ürün aşaması kullanıcıdan gelir (ör. sunucudan imzalı politika dağıtımı — ayrı ADR ve onay; ADR-0018 §1).
 4. Eski uzak `wp-*` / `p1e1-obs011` dalları duruyor; silinmesi kullanıcı kararı.
