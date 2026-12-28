@@ -240,3 +240,41 @@ impl KeyStore for CngKeys {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::Cryptography::BCRYPT_ECCPRIVATE_BLOB;
+
+    #[test]
+    fn a_key_signs_but_its_private_part_cannot_be_exported() {
+        let name = format!("KindoraTest-{}", std::process::id());
+        let public = CngKeys.create(&name).unwrap();
+        assert_eq!(CngKeys.public_key(&name).unwrap(), public);
+        assert_ne!(CngKeys.sign(&name, b"x").unwrap(), [0; 64]);
+        let k = open_key(&name).unwrap();
+        let mut out = [0u8; 256];
+        let mut n = 0u32;
+        // SAFETY: geçerli tanıtıcı; tampon ve uzunluk birbirine uyar.
+        let s = unsafe {
+            NCryptExportKey(
+                k.0,
+                0,
+                BCRYPT_ECCPRIVATE_BLOB,
+                std::ptr::null(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                &mut n,
+                NCRYPT_SILENT_FLAG,
+            )
+        };
+        assert_ne!(s, 0, "özel anahtar dışarı aktarılabildi");
+        drop(k);
+        CngKeys.delete(&name).unwrap();
+        assert_eq!(
+            CngKeys.sign(&name, b"x").unwrap_err(),
+            KeyError(KEY_NOT_FOUND)
+        );
+        CngKeys.delete(&name).unwrap();
+    }
+}
