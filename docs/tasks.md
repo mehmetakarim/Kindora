@@ -26,7 +26,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 ### TASK-015 — P2.C: Güvenli cihaz sahipliği ve kurtarma
 
 - **Öncelik:** Yüksek
-- **Durum:** Kodlandı (2026-12-28, dal `wp-p2c`). CI sonuçları aşağıda; `main`'e birleştirilmedi. Barındırılan proje ve Lenovo NOT RUN.
+- **Durum:** Kodlandı ve test edildi — macOS, yerel Supabase (CI) ve Windows CI (2026-12-28, dal `wp-p2c`). `main`'e birleştirilmedi. Bulut eşleştirme üretimde **kapalı kalır** (iki açık karar). Barındırılan proje ve Lenovo NOT RUN.
 - **Amaç ve kapsam:** TASK-014'teki üretim engelini (yanlış aile sahiplenmesi) çözmek ve kurtarma yolu eklemek. [Tehdit modeli](security/ownership-threat-model.md), [ADR-0020](decisions/0020-cihaz-sahipligi-ve-kurtarma.md). Kapsam dışı: barındırılan proje, Lenovo, otomatik kısıtlama, sunucudan politika uygulama.
 - **Kabul kriterleri:**
   - [x] Kod / QR, hesap, yönetici izni veya onay dosyası tek başına sahiplik vermez; üçü birlikte gerekir.
@@ -40,7 +40,20 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [ ] Barındırılan Supabase, Lenovo, ekranların Windows görünümü — NOT RUN.
 - **Bağımlılıklar:** TASK-014.
 - **Doğrulama sonucu:**
-  - CI sonuçları bekleniyor.
+  - **macOS:** `cargo fmt`; `cargo test --workspace` 344 PASS (son hâl). Masaüstü Rust 29 PASS, Vitest 173 PASS, biçim, lint, tür denetimi. Clippy son düzeltmeden önce çalıştı; clippy'nin son hâli ve ön yüz derlemesi Windows CI'da PASS. Tarayıcı demosu: yatay taşma 1024 ve 640 px'te ölçüldü, yok; ekran görüntüsüyle yalnız 1024 px'te bakıldı.
+  - **CI, dal `wp-p2c`** (FAIL'ler kayıttan silinmez; iki FAIL de test düzeneğindeydi, ürün kodu değişmedi):
+
+    | Commit | `cloud-p2b` | `windows-p2b` |
+    |---|---|---|
+    | `63489c2` | [52340345569](https://github.com/mehmetakarim/Kindora/actions/runs/52340345569) FAIL — yeni pgTAP dosyasında yardımcı işlevin yetkisi eksikti | [52340345606](https://github.com/mehmetakarim/Kindora/actions/runs/52340345606) FAIL — standart kullanıcı komutunun `cmd` tırnakları |
+    | `a07f66b` | [52340851065](https://github.com/mehmetakarim/Kindora/actions/runs/52340851065) PASS | iptal edildi (yerine yenisi) |
+    | `8e586f3` | [52342971555](https://github.com/mehmetakarim/Kindora/actions/runs/52342971555) **PASS** | [52342971362](https://github.com/mehmetakarim/Kindora/actions/runs/52342971362) **PASS** |
+
+  - **`cloud-p2b` (gerçek yerel Supabase, sentetik hesaplar):** pgTAP 175 / 175; uçtan uca 10 / 10; panelin veri katmanı 1 / 1; gerçek agent + helper 1 / 1; sunucu kaydında sır yok.
+  - **`windows-p2b` (gerçek LocalService agent'ı, CNG yazılım anahtarı; geri döngü test sunucusu):** B-01…B-12 PASS. Yeni: B-10 yönetici hesabı ağa çıkmadan reddedildi · B-11 cihaz onayı için ebeveyn anahtarı **ve** güvenilir dosya gerekir, tek başına eşleştirmez · B-12 kurtarma devretmez, ret bir şeyi değiştirmez. B-04 ve B-07 geçici, gerçek bir **standart** Windows hesabından çalıştı.
+  - **Regresyon, `8e586f3` — ilk denemede 21 / 21 PASS:** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/52343007300) · [lenovo-l0](https://github.com/mehmetakarim/Kindora/actions/runs/52343013352) · [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/52343018754) · [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/52343023704) · [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/52343028714) · [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/52343034110) · [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/52343039624) · [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/52343048128) · [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/52343054166) · [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/52343059625) · [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/52343067260) · [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/52343072514) · [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/52343078309) · [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/52343083756) · [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/52343088920) · [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/52343094317) · [p1e6b2](https://github.com/mehmetakarim/Kindora/actions/runs/52343102718) · [p1e6b2-package](https://github.com/mehmetakarim/Kindora/actions/runs/52343099105) · [p1e7](https://github.com/mehmetakarim/Kindora/actions/runs/52343106994) · [p1f](https://github.com/mehmetakarim/Kindora/actions/runs/52343111217) · [p2a](https://github.com/mehmetakarim/Kindora/actions/runs/52343115972). 60 dakikalık dayanıklılık NOT RUN.
+  - **OBS-017** yinelenmedi (tek koşu); açık risk olarak kalır.
+  - **NOT RUN:** barındırılan Supabase; gerçek sunucuya HTTPS; TPM anahtarı; ekranların Windows görünümü; panelin onay düğmesiyle Windows'ta uçtan uca akış (CI dosyayı betikle yazdı); Lenovo.
 - **Yayın durumu:** Yayınlanmadı; `main`'e birleştirilmedi.
 
 ### TASK-014 — P2.B: Supabase Auth, aile yönetimi ve güvenli cihaz eşleştirme
@@ -57,7 +70,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [x] Kesinti, iptal ve ebeveyn çıkışı yerel kuralları ve kullanım verisini değiştirmez; bağlantı gelince kendiliğinden eşitlenir.
   - [x] Kayıtlarda kod, ad, kimlik, anahtar, imza veya belirteç yok.
   - [x] Örnek veri ile gerçek veri arayüzde ayrılır; `--dev-parent-policy` kapısı değişmedi.
-  - [ ] **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazın yanlış aile tarafından sahiplenilmesi — [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) "Açık üretim engeli". Kapanmadan bulut eşleştirme üretimde açılmaz.
+  - [ ] **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazın yanlış aile tarafından sahiplenilmesi — [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) "Açık üretim engeli". Kapanmadan bulut eşleştirme üretimde açılmaz. Çözüm [TASK-015](#task-015--p2c-güvenli-cihaz-sahipliği-ve-kurtarma) içinde; birleştirilmedi.
   - [ ] Barındırılan Supabase projesi (Auth, SMTP, Edge Function dağıtımı, vekil IP başlığı) — NOT RUN.
   - [ ] Ekranların Windows'taki görünümü (%125 / %150), TPM'li gerçek donanım, Lenovo — NOT RUN.
 - **Bağımlılıklar:** TASK-013, TASK-010 (dosya güven denetimleri).
