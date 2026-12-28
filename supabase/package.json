@@ -20,6 +20,6 @@
     "test:unit": "node --test tests/e2e/verify.test.ts",
     "test:e2e": "node --test tests/e2e/cloud.test.ts",
     "test:agent": "node --test tests/e2e/agent.test.ts",
-    "lint": "supabase db lint --workdir .. --level warning --fail-on warning"
+    "lint": "supabase db lint --workdir .. --schema public,private --level warning --fail-on warning"
   }
 }

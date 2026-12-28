@@ -52,10 +52,13 @@ jobs:
       - name: Veritabanı denetimi (lint)
         run: npm run lint
       - name: pgTAP — RLS yalıtımı ve eşleştirme yaşam döngüsü
+        if: ${{ !cancelled() }}
         run: npm run test:db
       - name: Uçtan uca — Auth, RLS, eşleştirme, saldırı senaryoları
+        if: ${{ !cancelled() }}
         run: npm run test:e2e
       - name: Gerçek agent ve helper ile uyum
+        if: ${{ !cancelled() }}
         run: |
           while kill -0 "$(cat "$RUNNER_TEMP/cargo.pid")" 2>/dev/null; do sleep 2; done
           tail -20 "$RUNNER_TEMP/cargo.log"
@@ -71,4 +74,4 @@ jobs:
       - name: Başarısızlıkta sunucu hata satırları
         if: failure()
         run: |
-          for c in edge_runtime rest auth; do n=$(docker ps -a --format '{{.Names}}' | grep "$c" | head -1); echo "== $c"; docker logs "$n" 2>&1 | grep -iE 'error|fail' | sed -E 's/(eyJ|sb_secret_)[A-Za-z0-9._-]+/…/g' | tail -15; done
+          for c in edge_runtime rest auth; do n=$(docker ps -a --format '{{.Names}}' | grep "$c" | head -1 || true); echo "== $c"; docker logs "$n" 2>&1 | grep -iE 'error|fail' | sed -E 's/(eyJ|sb_secret_)[A-Za-z0-9._-]+/…/g' | tail -15 || true; done
