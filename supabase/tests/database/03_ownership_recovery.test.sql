@@ -16,6 +16,7 @@ create table tap.r (k text primary key, v jsonb);
 grant all on tap.r to authenticated;
 create function tap.v(p_k text, p_field text) returns text language sql stable as $$
   select v ->> p_field from tap.r where k = p_k $$;
+grant execute on function tap.v(text, text) to authenticated;
 create function tap.dev(p_action text, p_nonce text, p_arg text default null) returns jsonb
 language sql as $$
   select case p_action
