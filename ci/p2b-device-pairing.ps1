@@ -78,17 +78,19 @@ function Wait-Phase([string]$phase, [int]$ms = 25000) {
     Write-Host ("OK: phase={0} detail={1} last_result={2}" -f $script:pairing.phase, $script:pairing.detail, $script:pairing.last_result)
     return $script:pairing
 }
+# cmd /c drops the first and the last quote, so the whole line is quoted once.
 # Runs a helper command as the temporary STANDARD Windows user.
 function Invoke-AsChild([string]$arguments) {
     $out = Join-Path $env:PUBLIC ("kdp2c-$PID-" + (Get-Random -Maximum 999999) + '.txt')
-    $proc = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c $arguments > `"$out`" 2>&1" -Credential $script:childCred -WorkingDirectory $env:PUBLIC -WindowStyle Hidden -PassThru
+    $proc = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c `"$arguments > `"$out`" 2>&1`"" -Credential $script:childCred -WorkingDirectory $env:PUBLIC -WindowStyle Hidden -PassThru
     if (-not $proc.WaitForExit(30000)) { throw 'the standard-user process did not finish' }
     $text = ''
     if (Test-Path $out) { $text = (Get-Content $out -Raw); Remove-Item $out -Force -ErrorAction SilentlyContinue }
     return "$text".Trim()
 }
 function Get-ChildPairing([string]$cmd) {
-    $text = Invoke-AsChild "`"`"$helper`" $cmd`""
+    $text = Invoke-AsChild "`"$helper`" $cmd"
+    if ($text -eq '') { throw 'FAILED: the helper printed nothing as a standard user' }
     try { return ($text | ConvertFrom-Json).payload }
     catch { throw "FAILED: the helper gave no answer as a standard user: $text" }
 }
