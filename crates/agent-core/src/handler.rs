@@ -142,7 +142,12 @@ impl SessionHandler {
             // Bulut yapılandırılmamışsa hata değil, `DISABLED` durumudur.
             CommandType::GetPairing | CommandType::StartPairing | CommandType::CancelPairing => {
                 let status = match (state.pairing(), req.command) {
-                    (None, _) => PairingStatus::inactive(PairingPhase::Disabled, None),
+                    (None, command) => PairingStatus {
+                        // Yapılmayan istek yanıtsız kalmaz.
+                        request_result: (command != CommandType::GetPairing)
+                            .then(|| "not_available".to_owned()),
+                        ..PairingStatus::inactive(PairingPhase::Disabled, None)
+                    },
                     (Some(p), CommandType::StartPairing) => p.start_pairing(),
                     (Some(p), CommandType::CancelPairing) => p.cancel_pairing(),
                     (Some(p), _) => p.pairing_status(),
@@ -443,6 +448,24 @@ mod tests {
             h.handle(&s, &req("c", "PING")).0.error_code,
             Some(ErrorCode::DuplicateMessageId)
         );
+    }
+
+    #[test]
+    fn without_a_cloud_pairing_requests_are_answered_as_refused() {
+        let (s, mut h) = setup();
+        for (command, result) in [
+            ("GET_PAIRING", None),
+            ("START_PAIRING", Some("not_available")),
+            ("CANCEL_PAIRING", Some("not_available")),
+        ] {
+            let (r, _) = h.handle(&s, &req(command, command));
+            let Some(Payload::Pairing(p)) = &r.payload else {
+                panic!("unexpected {:?}", r.payload);
+            };
+            assert_eq!(p.phase, PairingPhase::Disabled);
+            assert_eq!(p.request_result.as_deref(), result);
+        }
+        assert_eq!(h.errors(), 0);
     }
 
     #[test]

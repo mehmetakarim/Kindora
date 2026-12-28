@@ -149,7 +149,7 @@ try {
     $check = $p.check_number
     $key1 = (Get-CloudState).key
     $secrets.Add($key1)
-    $made = Get-CloudLog 'event=device_key_created'
+    $made = @(Get-CloudLog 'event=device_key_created')
     Assert-True ($made.Count -eq 1) "one device key was created: $($made[-1])"
     Set-Cloud '{"status":"claimed"}'
     $p = Wait-Phase 'CLAIMED'
