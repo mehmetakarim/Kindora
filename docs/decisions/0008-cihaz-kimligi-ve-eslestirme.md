@@ -1,7 +1,7 @@
 # ADR-0008 — Cihaz kimliği ve güvenli eşleştirme
 
 - **Tarih:** 2026-10-28
-- **Durum:** Önerildi
+- **Durum:** Yerine yeni karar alındı → [ADR-0019](0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) (2026-12-28; cihaz Auth kullanıcısı yerine cihaz anahtarıyla imzalı istek)
 - **Karar türü:** Teknik uygulama yöntemi
 - **İlgili T0 belgesi:** [T0-C](../feasibility/T0-C-supabase-architecture.md) §2–§3
 

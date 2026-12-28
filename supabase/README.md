@@ -1,7 +1,15 @@
-# Supabase
+# Kindora — Supabase
 
-This directory holds the local configuration for your Supabase project, along with the migrations, functions, and seed data you add over time. Commit it to version control, but leave out local CLI state such as `.temp/` and any file with secrets, like `functions/.env`.
+Aile modeli, RLS ve cihaz eşleştirme ucu. Karar: [ADR-0019](../docs/decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md).
 
-Run `supabase --help` to see what the CLI can do, or read the [local development guide](https://supabase.com/docs/guides/local-development).
+Buradaki komutlar yalnız **yerel** yığını (Docker) kullanır. Barındırılan projeye bağlanmaz; migration ve dağıtım ayrıca kullanıcı onayı ister. İlk açılış birkaç GB imaj indirir: önce boş disk alanını kontrol edin.
 
-[Supabase](https://supabase.com) is an open source Postgres development platform.
+| Komut | Sınadığı |
+|---|---|
+| `npm run start` / `stop` / `reset` | Yerel yığın; migration boş veritabanına uygulanır |
+| `npm run lint`, `npm run test:db` | Şema denetimi; pgTAP ile RLS yalıtımı ve eşleştirme yaşam döngüsü |
+| `npm run test:e2e` | Auth, API üzerinden yalıtım, imza ve saldırı senaryoları |
+| `npm run test:desktop` | Ebeveyn panelinin gerçek veri katmanı (`apps/desktop` bağımlılıkları kurulu olmalı) |
+| `npm run test:agent` | Gerçek agent ve helper (önce `cargo build -p windows-agent -p windows-session`) |
+
+Panel derlemesi `VITE_SUPABASE_URL` ve `VITE_SUPABASE_PUBLISHABLE_KEY` ister (yayımlanabilir anahtar; gizli anahtar reddedilir).

@@ -46,6 +46,9 @@
       "token_verifications": 30,
       "token_refresh": 150,
     },
+    // Telefonla giriş kapalıdır; doğrulamasının açık sayılması gerekir: Auth, var
+    // olan hesabı yeniden kayıtta ancak iki doğrulama da açıkken gizler.
+    "sms": { "enable_signup": false, "enable_confirmations": true },
     "email": {
       "enabled": true,
       "double_confirm_changes": true,

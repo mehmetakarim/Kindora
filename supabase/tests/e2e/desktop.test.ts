@@ -19,6 +19,8 @@ test("panel: hesap → aile → çocuk → eşleştirme → kaldırma → parola
   await assert.rejects(s.confirmSignUp(email, "000000"), code("invalid_otp"));
   await s.confirmSignUp(email, await mailCode(email));
   assert.equal(seen.at(-1), email);
+  // Var olan adresle yeniden kayıt aynı yanıtı alır (hesap varlığı açıklanmaz).
+  await createSupabaseSource(stack.url, stack.key).signUp(email, PASSWORD, "Panel");
 
   assert.deepEqual(await s.families(), []);
   await s.createFamily("Panel ailesi");

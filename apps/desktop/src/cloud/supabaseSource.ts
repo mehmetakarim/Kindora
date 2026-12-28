@@ -6,6 +6,7 @@ const AUTH_CODES: Record<string, string> = {
   email_not_confirmed: "email_not_confirmed",
   weak_password: "weak_password",
   same_password: "same_password",
+  user_already_exists: "account_exists",
   otp_expired: "invalid_otp",
   validation_failed: "invalid_input",
   email_address_invalid: "invalid_input",
@@ -98,13 +99,19 @@ export function createSupabaseSource(url: string, publishableKey: string): Cloud
       return () => listeners.delete(cb);
     },
     async signUp(address, password, displayName) {
-      await auth(
-        client.auth.signUp({
-          email: address,
-          password,
-          options: { data: { display_name: displayName } },
-        }),
-      );
+      try {
+        await auth(
+          client.auth.signUp({
+            email: address,
+            password,
+            options: { data: { display_name: displayName } },
+          }),
+        );
+      } catch (e) {
+        // Sunucu ayarı bunu zaten gizler; ayar eksikse de arayüz hesabın var
+        // olduğunu açıklamaz.
+        if (!(e instanceof CloudError && e.code === "account_exists")) throw e;
+      }
     },
     async confirmSignUp(address, token) {
       await auth(client.auth.verifyOtp({ email: address, token, type: "signup" }));

@@ -47,7 +47,7 @@ Kindora'nın mimari ve teknik kararlarının geçmişi. Ürün gereksinimleri [K
 | [0005](0005-bootstrap-6-hedef.md) | Bootstrap 6 hedef teknolojidir; 6 kararlı değilken kullanıcı onayıyla 5.3.8 (P1.B) | Kabul edildi (hedef) | Teknoloji tercihi |
 | [0006](0006-agent-surec-ve-hesap-modeli.md) | Windows Agent süreç ve servis hesabı modeli (LocalSystem varsayılan değil) | **Önerildi** | Teknik uygulama yöntemi |
 | [0007](0007-servis-helper-ipc-named-pipe.md) | Servis ↔ helper IPC: oturum başına named pipe | **Önerildi** | Teknik uygulama yöntemi |
-| [0008](0008-cihaz-kimligi-ve-eslestirme.md) | Cihaz kimliği ve güvenli eşleştirme | **Önerildi** | Teknik uygulama yöntemi |
+| [0008](0008-cihaz-kimligi-ve-eslestirme.md) | Cihaz kimliği ve güvenli eşleştirme | Yerine yeni karar alındı → 0019 | Teknik uygulama yöntemi |
 | [0009](0009-kalici-komut-kuyrugu-realtime-uyandirma.md) | Kalıcı komut kuyruğu, Realtime yalnız uyandırma | **Önerildi** | Teknik uygulama yöntemi |
 | [0010](0010-paylasilan-sozlesme-json-schema.md) | Paylaşılan sözleşme: JSON Schema → TS/Dart/Rust | **Önerildi** | Teknik uygulama yöntemi |
 | [0011](0011-p1a-crate-yapisi-ve-gelistirme-tasimasi.md) | P1.A crate yapısı, pipe erişim modeli, Unix geliştirme taşıması | **Önerildi** | Teknik uygulama yöntemi |
@@ -58,3 +58,4 @@ Kindora'nın mimari ve teknik kararlarının geçmişi. Ürün gereksinimleri [K
 | [0016](0016-yerel-kindora-kisitlamasi-poc.md) | Yerel Kindora kısıtlaması PoC: durum/ekran ayrımı, zaman modeli, fail-open, kurtarma sınıflandırması | **Mimari yönü kabul edildi** (2026-12-07); adım adım onayla uygulanıyor | Teknik uygulama yöntemi |
 | [0017](0017-yerel-sure-politikasi-motoru.md) | Yerel süre politikası motoru: haftalık çizelge, izinli saatler, yalnız hesaplanan politika sonucu; şema değişmedi; kısıtlama motoruna bağlı değil | **Önerildi** (2026-12-25; P1.F'de uygulandı, dal `wp-f`) | Teknik uygulama yöntemi |
 | [0018](0018-yerel-ebeveyn-politika-yonetimi.md) | Yerel ebeveyn politika yönetimi: yalnız yöneticinin yazabildiği istek dosyası (DEV kapısı, varsayılan kapalı), ayrı politika deposu ve denetim kaydı, salt okunur `GET_POLICY` / `PREVIEW_POLICY`; ebeveyn kimlik doğrulaması değildir | **Önerildi** (2026-12-25; P2.A'da uygulandı, dal `wp-p2a`) | Teknik uygulama yöntemi |
+| [0019](0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) | Bulut hesabı, aile modeli ve cihaz anahtarıyla eşleştirme: RLS + sunucu denetimi, her istekte cihaz imzası, tek kullanımlık kod + ayrı ebeveyn onayı; yerel kurallar etkilenmez | **Önerildi** (2026-12-28; P2.B'de uygulandı, dal `wp-p2b`) | Teknik uygulama yöntemi |
