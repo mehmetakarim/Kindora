@@ -58,7 +58,9 @@ export interface CloudSource {
 
 /** Yalnız kod taşır: sunucu iletisi arayüze ve kayda geçmez. */
 export class CloudError extends Error {
-  constructor(readonly code: string) {
+  readonly code: string;
+  constructor(code: string) {
     super(code);
+    this.code = code;
   }
 }

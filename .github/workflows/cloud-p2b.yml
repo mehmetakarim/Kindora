@@ -37,7 +37,9 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: supabase/package-lock.json
+          cache-dependency-path: |
+            supabase/package-lock.json
+            apps/desktop/package-lock.json
       - run: npm ci --no-audit --no-fund
       - name: İmza biçimi
         run: npm run test:unit
@@ -49,6 +51,18 @@ jobs:
           echo $! > "$RUNNER_TEMP/cargo.pid"
       - name: Yerel Supabase (migration boş veritabanına uygulanır)
         run: npm run start > "$RUNNER_TEMP/start.log" 2>&1 || { grep -v -iE 'key|secret' "$RUNNER_TEMP/start.log" | tail -60; exit 1; }
+      # Auth, e-posta şablonlarını başlarken ağ geçidinden okur; ağ geçidi o
+      # anda hazır değilse kodsuz varsayılan şablona düşer. Yığın ayaktayken
+      # yeniden başlatmak şablonların yüklenmesini sağlar.
+      - name: Auth şablonları
+        run: |
+          name=$(docker ps --format '{{.Names}}' | grep supabase_auth)
+          docker restart "$name" > /dev/null
+          for i in $(seq 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy ] && exit 0
+            sleep 1
+          done
+          exit 1
       - name: Veritabanı denetimi (lint)
         run: npm run lint
       - name: pgTAP — RLS yalıtımı ve eşleştirme yaşam döngüsü
@@ -57,6 +71,11 @@ jobs:
       - name: Uçtan uca — Auth, RLS, eşleştirme, saldırı senaryoları
         if: ${{ !cancelled() }}
         run: npm run test:e2e
+      - name: Ebeveyn panelinin gerçek veri katmanı
+        if: ${{ !cancelled() }}
+        run: |
+          (cd ../apps/desktop && npm ci --no-audit --no-fund --ignore-scripts)
+          npm run test:desktop
       - name: Gerçek agent ve helper ile uyum
         if: ${{ !cancelled() }}
         run: |

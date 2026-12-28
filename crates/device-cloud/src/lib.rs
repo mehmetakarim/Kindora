@@ -46,8 +46,9 @@ pub struct KeyError(pub &'static str);
 
 /// Cihaz anahtarları. Özel anahtar dışa aktarılmaz.
 pub trait KeyStore: Send {
-    /// Yeni ES256 anahtarı oluşturur; sıkıştırılmamış açık noktayı döndürür.
-    fn create(&self, name: &str) -> Result<[u8; 65], KeyError>;
+    /// Yeni ES256 anahtarı oluşturur; sıkıştırılmamış açık noktayı ve bundan
+    /// sonra kullanılacak adı döndürür (depo, sağlayıcıyı ada ekleyebilir).
+    fn create(&self, name: &str) -> Result<([u8; 65], String), KeyError>;
     fn public_key(&self, name: &str) -> Result<[u8; 65], KeyError>;
     /// `SHA-256(message)` üzerinde ECDSA; `r || s` (64 bayt).
     fn sign(&self, name: &str, message: &[u8]) -> Result<[u8; 64], KeyError>;

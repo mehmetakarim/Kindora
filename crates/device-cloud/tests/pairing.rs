@@ -41,12 +41,13 @@ fn public(k: &SigningKey) -> [u8; 65] {
     p.as_bytes().try_into().unwrap()
 }
 impl KeyStore for Keys {
-    fn create(&self, name: &str) -> Result<[u8; 65], KeyError> {
+    fn create(&self, name: &str) -> Result<([u8; 65], String), KeyError> {
+        let name = format!("store:{name}");
         let mut raw = [1u8; 32];
         raw[..16].copy_from_slice(&random().unwrap());
         let k = SigningKey::from_slice(&raw).unwrap();
-        self.0.lock().unwrap().insert(name.into(), k.clone());
-        Ok(public(&k))
+        self.0.lock().unwrap().insert(name.clone(), k.clone());
+        Ok((public(&k), name))
     }
     fn public_key(&self, name: &str) -> Result<[u8; 65], KeyError> {
         self.get(name).map(|k| public(&k))

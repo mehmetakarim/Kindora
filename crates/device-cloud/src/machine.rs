@@ -307,7 +307,12 @@ impl CloudMachine {
             id.iter().map(|b| format!("{b:02x}")).collect::<String>()
         );
         self.store.retire_key(&key_name).map_err(Problem::Store)?;
-        let public = self.keys.create(&key_name).map_err(Problem::Key)?;
+        let (public, stored) = self.keys.create(&key_name).map_err(Problem::Key)?;
+        if stored != key_name {
+            self.store.retire_key(&stored).map_err(Problem::Store)?;
+            self.store.forget_key(&key_name).map_err(Problem::Store)?;
+        }
+        let key_name = stored;
         let cfg = self.cfg.clone();
         let body = StartBody {
             public_key: protocol::b64(&public),

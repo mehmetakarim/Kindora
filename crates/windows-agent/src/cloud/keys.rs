@@ -55,7 +55,7 @@ mod dev {
     }
 
     impl KeyStore for FileKeys {
-        fn create(&self, name: &str) -> Result<[u8; 65], KeyError> {
+        fn create(&self, name: &str) -> Result<([u8; 65], String), KeyError> {
             crate::platform::prepare_data_dir(&self.0).map_err(|_| IO)?;
             let mut raw = [0u8; 32];
             // Aralık dışı değer (olasılığı ~2^-32) yeniden çekilir.
@@ -74,7 +74,7 @@ mod dev {
                 .open(self.0.join(name))
                 .and_then(|mut f| f.write_all(&raw))
                 .map_err(|_| IO)?;
-            public(&key)
+            Ok((public(&key)?, name.to_owned()))
         }
 
         fn public_key(&self, name: &str) -> Result<[u8; 65], KeyError> {

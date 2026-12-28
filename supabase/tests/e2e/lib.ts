@@ -45,7 +45,7 @@ export async function mailCode(address: string, nth = 1): Promise<string> {
       const id = messages[messages.length - nth]?.ID ?? "";
       const m = (await (await fetch(`${stack.mail}/api/v1/message/${id}`)).json()) as { HTML: string };
       const code = /<strong>(\d{6})<\/strong>/.exec(m.HTML)?.[1];
-      if (!code) throw new Error("e-postada kod yok");
+      if (!code) throw new Error(`e-postada kod yok: ${m.HTML.replace(/\d/g, "#").slice(0, 300)}`);
       return code;
     }
     await sleep(200);

@@ -79,9 +79,26 @@ fn missing(status: i32) -> bool {
     status == NTE_BAD_KEYSET || status == NTE_NO_KEY
 }
 
-/// "Anahtar yok" yalnız **iki** sağlayıcı da kesin olarak yok derse söylenir:
-/// geçici TPM hatası eşleştirmeyi kaldırmamalıdır.
+const TPM: &str = "tpm:";
+const SOFTWARE: &str = "sw:";
+
+/// Anahtarın sağlayıcısı oluşturulurken ada yazılır ve yalnız ona sorulur:
+/// TPM'siz bilgisayarda TPM sağlayıcısının hatası "anahtar yok" demek değildir,
+/// geçici TPM hatası da eşleştirmeyi kaldırmamalıdır.
 fn open_key(name: &str) -> Result<Handle, KeyError> {
+    let known = [(TPM, false), (SOFTWARE, true)]
+        .into_iter()
+        .find_map(|(prefix, software)| Some((software, name.strip_prefix(prefix)?)));
+    if let Some((software, bare)) = known {
+        return open_in(software, bare).map_err(|s| {
+            KeyError(if missing(s) {
+                KEY_NOT_FOUND
+            } else {
+                "key_open_failed"
+            })
+        });
+    }
+    // Yalın ad: oluşturma, sağlayıcı kaydedilemeden kesildi (yalnız temizlik).
     let tpm = match open_in(false, name) {
         Ok(h) => return Ok(h),
         Err(s) => s,
@@ -206,7 +223,7 @@ fn delete_handle(mut k: Handle) -> Result<(), KeyError> {
 }
 
 impl KeyStore for CngKeys {
-    fn create(&self, name: &str) -> Result<[u8; 65], KeyError> {
+    fn create(&self, name: &str) -> Result<([u8; 65], String), KeyError> {
         for software in [false, true] {
             let Ok(k) = create_in(software, name) else {
                 continue;
@@ -216,7 +233,8 @@ impl KeyStore for CngKeys {
                 Ok(public) => {
                     let kind = if software { "software" } else { "tpm" };
                     crate::log::event("device_key_created", &[("provider", kind.into())]);
-                    return Ok(public);
+                    let prefix = if software { SOFTWARE } else { TPM };
+                    return Ok((public, format!("{prefix}{name}")));
                 }
                 Err(_) => delete_handle(k)?,
             }
@@ -249,7 +267,7 @@ mod tests {
     #[test]
     fn a_key_signs_but_its_private_part_cannot_be_exported() {
         let name = format!("KindoraTest-{}", std::process::id());
-        let public = CngKeys.create(&name).unwrap();
+        let (public, name) = CngKeys.create(&name).unwrap();
         assert_eq!(CngKeys.public_key(&name).unwrap(), public);
         assert_ne!(CngKeys.sign(&name, b"x").unwrap(), [0; 64]);
         let k = open_key(&name).unwrap();

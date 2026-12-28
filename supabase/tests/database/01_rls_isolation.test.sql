@@ -124,7 +124,7 @@ reset role;
 -- ── Yapısal kısıtlar (sunucu işlevi hatalı olsa bile) ──
 select throws_ok($$insert into devices (family_id, child_id, name, platform) values ('aa000000-0000-0000-0000-000000000001','bc000000-0000-0000-0000-000000000001','x','windows')$$,
   '23503', null, 'cihaz ile çocuk farklı ailede olamaz');
-select throws_ok($$insert into device_policy_assignments (device_id, family_id, version, rules) values ('ad000000-0000-0000-0000-000000000001','bb000000-0000-0000-0000-000000000001',2,'{}')$$,
+select throws_ok($$insert into device_policy_assignments (device_id, family_id, version, rules, superseded_at) values ('ad000000-0000-0000-0000-000000000001','bb000000-0000-0000-0000-000000000001',2,'{}', now())$$,
   '23503', null, 'politika ataması cihazın ailesiyle uyuşmalı');
 select throws_ok($$insert into device_credentials (device_id, public_key, key_thumbprint) values ('ad000000-0000-0000-0000-000000000001', repeat('E',87), repeat('E',43))$$,
   '23505', null, 'cihazın tek etkin anahtarı olur');

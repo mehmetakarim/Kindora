@@ -1,5 +1,5 @@
 import { createClient, isAuthError } from "@supabase/supabase-js";
-import { CloudError, type CloudSource, type Device, type Family } from "./types";
+import { CloudError, type CloudSource, type Device, type Family } from "./types.ts";
 
 const AUTH_CODES: Record<string, string> = {
   invalid_credentials: "invalid_credentials",
@@ -51,7 +51,7 @@ interface FamilyRow {
 }
 
 /**
- * Gerçek sunucu. Oturum YALNIZ bellekte tutulur (`persistSession: false`):
+ * Gerçek sunucu (gerçek yerel Supabase'e karşı: supabase/tests/e2e/desktop.test.ts). Oturum YALNIZ bellekte tutulur (`persistSession: false`):
  * çocuk aynı Windows hesabını kullanabilir (ADR-0012), diske yazılan bir
  * yenileme belirteci ebeveyn yetkisi demek olurdu. Uygulama kapanınca oturum biter.
  */
