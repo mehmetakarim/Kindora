@@ -1,7 +1,7 @@
 # ADR-0020 — Güvenli cihaz sahipliği ve sahiplik kurtarma
 
 - **Tarih:** 2026-12-28
-- **Durum:** **Önerildi — P2.C'de uygulandı (dal `wp-p2c`)**. `main` birleştirmesi ve aşağıdaki iki açık karar kullanıcıya aittir.
+- **Durum:** **Kabul edildi** (kullanıcı kararı, 2026-12-29); P2.C'de uygulandı ve `main`'e birleştirildi. 2026-12-28'de iki açık kararla önerilmişti; ikisi de aşağıda kapandı.
 - **Karar türü:** Güvenlik kararı ve teknik uygulama yöntemi
 - **Tamamladığı:** [ADR-0019](0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) "Açık üretim engeli". ADR-0019'un anahtar, imza ve RLS kararları değişmedi.
 - **İlgili belgeler:** [Tehdit modeli](../security/ownership-threat-model.md), [ADR-0012](0012-mevcut-windows-hesabinda-calisma.md), [ADR-0018](0018-yerel-ebeveyn-politika-yonetimi.md), [TASK-015](../tasks.md)
@@ -43,7 +43,7 @@ Kurtarma cihazı kimseye **devretmez**; yalnız eski bağı kapatır. Yeni aile 
 |---|---|---|
 | Mevcut sahip kaldırır | Aile üyeliği | Açık |
 | Kurtarma anahtarı | Eşleştirme bitince sahibine bir kez gösterilen, yenilenebilen 20 karakter | Açık |
-| Yetkili inceleme | Başvuru + kimlik kanıtı + 72 saat itiraz süresi + kayıt numarası | **Kapalı:** yetkili listesi boştur, istemciden doldurulamaz |
+| Yetkili inceleme | Başvuru + kimlik kanıtı + 72 saat itiraz süresi + kayıt numarası | **Varsayılan kapalı** (Karar 2): yetkili listesi boştur, istemciden doldurulamaz |
 
 Başvuru, eşleşmiş cihazdan kod istenerek açılır; hesap kodu kullanır ve cihazda aynı dosya yöntemiyle onaylanır. Bunlar sahiplik kanıtı değil, başvuru koşuludur. Reddedilen, geri çekilen veya süresi dolan başvuru hiçbir şeyi değiştirmez. Mevcut sahip başvuruyu görür ve itiraz edebilir; itiraz kaydedilir, başvuruyu kapatmaz.
 
@@ -53,10 +53,22 @@ Bağ kapanınca eski anahtar iptal edilir; cihaz, çocuk ve kural kayıtları es
 
 Bulut ve `--dev-parent-policy` varsayılan kapalı kalır. Barındırılan projeye dağıtım yapılmadı.
 
-## Açık kararlar (kullanıcı)
+## Kapanan kararlar (kullanıcı, 2026-12-29)
 
-1. **Yönetici hesaplı bilgisayarlar.** ADR-0012 ayrı çocuk hesabını zorunlu tutmaz; bu ADR ise eşleştirme için günlük hesabın standart olmasını ister. *Öneri:* yerel Kindora her hesapta çalışsın, bulut eşleştirme standart hesap istesin. Alternatif: yönetici hesapta uyarıyla izin vermek — bu durumda T5 nedeniyle güvenli sahiplik iddia edilemez.
-2. **Kurtarma yetkilisi.** Kimin, hangi kimlik kanıtıyla karar vereceği tanımlı değil. *Öneri:* yayından önce yazılı bir destek süreci; o zamana kadar yol kapalı kalsın. Sonucu: yanlış sahiplenmede sahip iş birliği yapmaz ve anahtar yoksa cihaz geri alınamaz.
+**Karar 1 — Yönetici hesaplar.** Soru: ADR-0012 ayrı çocuk hesabını zorunlu tutmaz; eşleştirme standart hesap istesin mi?
+
+- Yerel Kindora desteklenen bütün Windows hesaplarında çalışır; ADR-0012 yerel kullanım için geçerlidir.
+- Bulut eşleştirme için günlük Windows hesabı **standart olmak zorundadır**. Yönetici veya belirlenemeyen hesapta reddedilir.
+- Reddedilen seçenek: uyarıyla izin vermek. Böyle bir geçiş açılmaz.
+- Standart hesap denetimi, uzaktan güvenilir **cihaz bütünlüğü kanıtı değildir** ve öyle sunulmaz.
+- Yönetici yetkili kullanıcının kurcalama riski (T5) **açık kalır**.
+
+**Karar 2 — Sahiplik kurtarma.** Soru: kurtarma başvurusuna kim, hangi kanıtla karar verir?
+
+- Mevcut sahibin iptali ve kurtarma anahtarıyla eski bağın kapatılması açıktır.
+- Yetkili destek incelemesi **varsayılan kapalı** kalır. Personel, rol, kimlik kanıtları ve inceleme prosedürü **sonra kararlaştırılacaktır**; o karar olmadan açılmaz.
+- Otomatik sahiplik devri yoktur. Eski anahtarın iptali, yeni anahtar ve yerel verinin korunması kuralları değişmez.
+- Kabul edilen sonuç (T10, **açık risk**): sahip iş birliği yapmaz ve kurtarma anahtarı yoksa cihaz geri alınamaz.
 
 ## Bilinen sınırlar
 

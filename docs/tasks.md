@@ -26,7 +26,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
 ### TASK-015 — P2.C: Güvenli cihaz sahipliği ve kurtarma
 
 - **Öncelik:** Yüksek
-- **Durum:** Kodlandı ve test edildi — macOS, yerel Supabase (CI) ve Windows CI (2026-12-28, dal `wp-p2c`). `main`'e birleştirilmedi. Bulut eşleştirme üretimde **kapalı kalır** (iki açık karar). Barındırılan proje ve Lenovo NOT RUN.
+- **Durum:** Kodlandı ve test edildi — macOS, yerel Supabase (CI) ve Windows CI (2026-12-28). 2026-12-29'da kullanıcı onayıyla `main`'e fast-forward ile birleştirildi. Bulut eşleştirme varsayılan ve üretimde **kapalı kalır** (kalan engeller aşağıda). Barındırılan proje ve Lenovo NOT RUN.
 - **Amaç ve kapsam:** TASK-014'teki üretim engelini (yanlış aile sahiplenmesi) çözmek ve kurtarma yolu eklemek. [Tehdit modeli](security/ownership-threat-model.md), [ADR-0020](decisions/0020-cihaz-sahipligi-ve-kurtarma.md). Kapsam dışı: barındırılan proje, Lenovo, otomatik kısıtlama, sunucudan politika uygulama.
 - **Kabul kriterleri:**
   - [x] Kod / QR, hesap, yönetici izni veya onay dosyası tek başına sahiplik vermez; üçü birlikte gerekir.
@@ -35,8 +35,9 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [x] Kurtarma devretmez; başarısız başvuru sahipliği değiştirmez; veri aileler arasında taşınmaz; adımlar denetim kaydında.
   - [x] Kesinti, kurtarma ve iptal yerel kuralları ve kullanım verisini değiştirmez.
   - [x] Çocuk ekranında teknik kod yok; yanlış hesap uyarısı ve sonuçlar Türkçe.
-  - [ ] **Açık karar:** yönetici hesaplı bilgisayarlar (ADR-0012 ile gerilim) — ADR-0020.
-  - [ ] **Açık karar:** kurtarma yetkilisi; tanımlanana kadar elle inceleme kapalı — ADR-0020.
+  - [x] **Karar 1 (2026-12-29):** bulut eşleştirme standart günlük hesap ister; yönetici / belirsiz hesapta ret, uyarıyla geçiş yok — ADR-0020. Yöneticinin kurcalama riski açık kalır.
+  - [x] **Karar 2 (2026-12-29):** sahibin iptali ve kurtarma anahtarı açık; destek incelemesi varsayılan kapalı, otomatik devir yok — ADR-0020.
+  - [ ] Destek incelemesi: personel, rol, kimlik kanıtı ve prosedür — sonra kararlaştırılacak.
   - [ ] Barındırılan Supabase, Lenovo, ekranların Windows görünümü — NOT RUN.
 - **Bağımlılıklar:** TASK-014.
 - **Doğrulama sonucu:**
@@ -54,7 +55,9 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - **Regresyon, `8e586f3` — ilk denemede 21 / 21 PASS:** [bug012](https://github.com/mehmetakarim/Kindora/actions/runs/52343007300) · [lenovo-l0](https://github.com/mehmetakarim/Kindora/actions/runs/52343013352) · [p1a](https://github.com/mehmetakarim/Kindora/actions/runs/52343018754) · [p1b](https://github.com/mehmetakarim/Kindora/actions/runs/52343023704) · [p1c](https://github.com/mehmetakarim/Kindora/actions/runs/52343028714) · [p1d](https://github.com/mehmetakarim/Kindora/actions/runs/52343034110) · [p1e1](https://github.com/mehmetakarim/Kindora/actions/runs/52343039624) · [p1e3](https://github.com/mehmetakarim/Kindora/actions/runs/52343048128) · [p1e4](https://github.com/mehmetakarim/Kindora/actions/runs/52343054166) · [p1e5a](https://github.com/mehmetakarim/Kindora/actions/runs/52343059625) · [p1e5b](https://github.com/mehmetakarim/Kindora/actions/runs/52343067260) · [p1e6a](https://github.com/mehmetakarim/Kindora/actions/runs/52343072514) · [p1e6b0](https://github.com/mehmetakarim/Kindora/actions/runs/52343078309) · [p1e6b0a](https://github.com/mehmetakarim/Kindora/actions/runs/52343083756) · [p1e6b0b](https://github.com/mehmetakarim/Kindora/actions/runs/52343088920) · [p1e6b1](https://github.com/mehmetakarim/Kindora/actions/runs/52343094317) · [p1e6b2](https://github.com/mehmetakarim/Kindora/actions/runs/52343102718) · [p1e6b2-package](https://github.com/mehmetakarim/Kindora/actions/runs/52343099105) · [p1e7](https://github.com/mehmetakarim/Kindora/actions/runs/52343106994) · [p1f](https://github.com/mehmetakarim/Kindora/actions/runs/52343111217) · [p2a](https://github.com/mehmetakarim/Kindora/actions/runs/52343115972). 60 dakikalık dayanıklılık NOT RUN.
   - **OBS-017** yinelenmedi (tek koşu); açık risk olarak kalır.
   - **NOT RUN:** barındırılan Supabase; gerçek sunucuya HTTPS; TPM anahtarı; ekranların Windows görünümü; panelin onay düğmesiyle Windows'ta uçtan uca akış (CI dosyayı betikle yazdı); Lenovo.
-- **Yayın durumu:** Yayınlanmadı; `main`'e birleştirilmedi.
+  - **`main` birleştirmesi (2026-12-29):** fast-forward `66bd340` → `7635b69` (birleştirme commit'i, rebase, force push yok). CI sonucu: koşuyor; sonuç bir sonraki belge commit'inde.
+- **Kalan üretim engelleri:** barındırılan Supabase (proje, bölge, SMTP, Edge Function, HTTPS) ve saklama / hesap silme kararları (ADR-0019); destek incelemesi prosedürü; gerçek cihazda kabul (Lenovo, TPM, Windows görünümü); kurucu ve imzalama. Yönetici kurcalaması (T5) ve OBS-017 açık risktir.
+- **Yayın durumu:** Yayınlanmadı; dağıtım yapılmadı.
 
 ### TASK-014 — P2.B: Supabase Auth, aile yönetimi ve güvenli cihaz eşleştirme
 
@@ -70,7 +73,7 @@ Görevlerin yürütülme, doğrulama ve yayın durumu. Ürün gereksinim envante
   - [x] Kesinti, iptal ve ebeveyn çıkışı yerel kuralları ve kullanım verisini değiştirmez; bağlantı gelince kendiliğinden eşitlenir.
   - [x] Kayıtlarda kod, ad, kimlik, anahtar, imza veya belirteç yok.
   - [x] Örnek veri ile gerçek veri arayüzde ayrılır; `--dev-parent-policy` kapısı değişmedi.
-  - [ ] **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazın yanlış aile tarafından sahiplenilmesi — [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) "Açık üretim engeli". Kapanmadan bulut eşleştirme üretimde açılmaz. Çözüm [TASK-015](#task-015--p2c-güvenli-cihaz-sahipliği-ve-kurtarma) içinde; birleştirilmedi.
+  - [ ] **ÜRETİM ENGELİ (açık):** ilk eşleştirmede cihazın yanlış aile tarafından sahiplenilmesi — [ADR-0019](decisions/0019-bulut-hesabi-aile-ve-cihaz-eslestirme.md) "Açık üretim engeli". Kapanmadan bulut eşleştirme üretimde açılmaz. Çözüm [TASK-015](#task-015--p2c-güvenli-cihaz-sahipliği-ve-kurtarma) içinde, `main`'de (2026-12-29); yönetici hesapta kurcalama riski açık kalır.
   - [ ] Barındırılan Supabase projesi (Auth, SMTP, Edge Function dağıtımı, vekil IP başlığı) — NOT RUN.
   - [ ] Ekranların Windows'taki görünümü (%125 / %150), TPM'li gerçek donanım, Lenovo — NOT RUN.
 - **Bağımlılıklar:** TASK-013, TASK-010 (dosya güven denetimleri).

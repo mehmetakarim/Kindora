@@ -4,12 +4,12 @@
 
 ## Son güncelleme
 
-- **Tarih:** 2026-12-28 (+03, Europe/Istanbul)
-- **Güncelleyen:** Claude Code — P2.C güvenli cihaz sahipliği ve kurtarma (dal `wp-p2c`)
+- **Tarih:** 2026-12-29 (+03, Europe/Istanbul)
+- **Güncelleyen:** Claude Code — P2.C güvenli cihaz sahipliği ve kurtarma, `main` birleştirmesi
 
 ## Git durumu (son kontrol)
 
-- **Branch:** `wp-p2c` (itildi, `main`'e **birleştirilmedi**; çıkış noktası `main` `66bd340`). `main`'de P1.A–P1.F, P1.E.7, P2.A ve P2.B var.
+- **Branch:** `main`; `wp-p2c` fast-forward ile birleştirildi (`66bd340` → `7635b69`). `main`'de P1.A–P1.F, P1.E.7, P2.A, P2.B ve P2.C var.
 - **Prerelease'ler:** `p1a-windows-test.2` (`a031ab7`), `p1b-windows-test.1` (`2fb82cf`), `p1c-windows-test.1` (`584f4d1`), `p1d-windows-test.1` (`293e06a`).
 - Güncel HEAD için `git log -1`.
 - **Kimlik (depo-yerel):** `Mehmet Akar <11380904+mehmetakarim@users.noreply.github.com>`; AI attribution kapalı.
@@ -54,10 +54,10 @@
 ## Açık kararlar ve riskler
 
 - **Yönetici hesap:** servis, görev, dosyalar ve cihaz anahtarının kullanımı korunamaz; tespit edilir, engellenmez (ADR-0012, ADR-0019 §8).
-- **AÇIK KARAR — yönetici hesaplı bilgisayar:** ADR-0012 ile gerilim; öneri: bulut eşleştirme standart hesap istesin (ADR-0020).
-- **AÇIK KARAR — kurtarma yetkilisi:** tanımlanana kadar, sahip iş birliği yapmaz ve anahtar yoksa cihaz geri alınamaz (ADR-0020).
+- **Karar (2026-12-29) — yönetici hesap:** yerel Kindora her hesapta çalışır; bulut eşleştirme standart hesap ister, uyarıyla geçiş yok. Bu denetim cihaz bütünlüğü kanıtı değildir; kurcalama riski **açık** (ADR-0020).
+- **Karar (2026-12-29) — kurtarma:** sahibin iptali ve kurtarma anahtarı açık; destek incelemesi varsayılan kapalı, personel / prosedür **sonra kararlaştırılacak**. O zamana kadar sahip iş birliği yapmaz ve anahtar yoksa cihaz geri alınamaz (açık risk).
 - **Üretim öncesi kararlar:** barındırılan proje ve bölge, SMTP, saklama / hesap silme (KVKK) — ADR-0019 son bölüm.
-- **ADR durumları:** 0017, 0018, 0019, 0020, 0006, 0007, 0009, 0010, 0011 Önerildi; 0008 yerine 0019.
+- **ADR durumları:** 0017, 0018, 0019, 0006, 0007, 0009, 0010, 0011 Önerildi; 0020 Kabul edildi; 0008 yerine 0019.
 - **`main` CI (`de1edf5`):** 21 / 23 ilk denemede, 2'si yeniden denemede PASS; `windows-p1e6a` pencere takılması OBS-017 (kök neden belirlenmedi).
 - **OBS-016:** tarihsel olayın kök nedeni **kanıtlanmadı** (ADR-0016 §22.5). **OBS-015:** `expired` / `hard_deadline` etiketi ara sıra değişir; semantik önerisi uygulanmadı.
 - **E.5A / E.6B açık riskleri:** kurulum klasörü sahipliği, `request_id` işaretinin kalıcı yükselmesi, gözetmen ile ekran sürecinin birlikte donması — TASK-010 ve ADR-0016 §16, §21.
@@ -65,10 +65,9 @@
 
 ## Sonraki somut adım (öneri — otomatik başlatma yetkisi değildir)
 
-1. Kullanıcı kararı: `wp-p2c`'nin `main`'e birleştirilmesi ve yukarıdaki iki açık karar.
+1. Kullanıcının belirttiği sonraki görev: **güvenli uzaktan politika senkronizasyonu** (ayrı ADR, ADR-0018 §1). Başlatılmadı; kullanıcının görev tanımı beklenir.
 2. Barındırılan Supabase geliştirme projesi: kullanıcı oluşturur / onaylar; ardından migration, SMTP ve Edge Function dağıtımı, gerçek bağlantı doğrulaması.
-3. Sonraki ürün aşaması kullanıcıdan gelir (ör. sunucudan imzalı politika dağıtımı — ayrı ADR ve onay; ADR-0018 §1).
-4. Eski uzak `wp-*` / `p1e1-obs011` dalları duruyor; silinmesi kullanıcı kararı.
+3. Eski uzak `wp-*` / `p1e1-obs011` dalları duruyor; silinmesi kullanıcı kararı.
 
 ## İlgili belgeler
 
